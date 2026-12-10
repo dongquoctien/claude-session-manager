@@ -265,6 +265,16 @@
         </button>
         <ul class="dropdown-menu" id="branch-dd-menu" role="listbox" hidden></ul>
       </div>
+      <!-- Jira status of the conversation's task (only when Jira is set up in
+           Task settings). Filters on the page: statuses arrive separately. -->
+      <div id="status-dd" class="dropdown" data-fkey="status">
+        <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Jira status">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg>
+          <span class="dropdown-label">All statuses</span>
+          <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+        </button>
+        <ul class="dropdown-menu" role="listbox" hidden></ul>
+      </div>
       <label class="chip chip-check" data-fkey="orphans">
         <input id="hide-orphans" type="checkbox" /> Hide&nbsp;missing
       </label>
@@ -309,6 +319,16 @@
               </button>
               <ul class="dropdown-menu" role="listbox" hidden></ul>
             </div><button type="button" class="pin-btn" data-pin="branch" aria-pressed="false" title="Show the branch filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="status">
+            <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg>Jira status</span>
+            <div id="status-dd-pop" class="dropdown fp-dd">
+              <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Jira status">
+                <span class="dropdown-label">All statuses</span>
+                <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+              </button>
+              <ul class="dropdown-menu" role="listbox" hidden></ul>
+            </div><button type="button" class="pin-btn" data-pin="status" aria-pressed="false" title="Show the Jira status filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-row" data-fkey="orphans">
             <label class="fp-main" for="hide-orphans-pop"><svg class="icon" viewBox="0 0 24 24"><use href="#i-folder"/></svg>Hide missing folders</label>

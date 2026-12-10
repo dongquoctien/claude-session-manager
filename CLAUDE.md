@@ -328,6 +328,12 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   when it starts with `/`.
 - Without Jira the task head falls back to a PR title, then a session title,
   minus the key (a session renamed to just the key says nothing).
+- **Jira status filter** (Filters popover, pinnable like the others): applied
+  on the page in `render()` like Running, because statuses come from
+  `/api/tasks` after the list. Options = the statuses of the listed
+  conversations' tasks (rolled up; guessed keys count, as the Tasks layout
+  files them) in workflow order with counts, then No task. Hidden in the bar
+  and the popover while Jira is not set up (`.fb-na`).
 
 ## Desktop app = floating widget (`packages/desktop/src/widget.js`)
 
@@ -363,9 +369,10 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   - **Right-click menu** (built per click from `liveSessionMap` + the
     agent's `/api/sessions?running=1` and `/api/tasks?summary=1`): Open the
     list, Switch to (Waiting / Working / Idle (N)), Routines (409 needNew →
-    the list's New session dialog, routine id only), New session…, Button
-    size, Fade, Dock, Notify, Shortcut, theme (the list's own theme button is
-    hidden), back to the corner, Quit.
+    the list's New session dialog, routine id only), New session…, After
+    opening a session (keep the list open / close it), Button size, Fade,
+    Dock, Notify, Shortcut, theme (the list's own theme button is hidden),
+    back to the corner, Quit.
   - **Shortcut** `Ctrl+Alt+Space` (`globalShortcut`); taken by another app →
     the menu says so and offers others / Off. **Notifications** (off by
     default): a session turning `waiting` (registry polled every 2s);
@@ -394,11 +401,18 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
 - **Fixed port 4778:** the page's settings (theme, last folder, layout) live
   in localStorage, which is per origin — on a random port each start they
   were lost. Busy → any free port.
-- X / Escape / a successful Open-Switch-Start fold it back (warnings stay up).
+- X / Escape fold it back. After a successful Open / Switch / Start the page
+  calls `opened` (never `collapse`) and the app decides: menu **After opening
+  a session** → Keep the list open (default) / Close the list
+  (`closeOnOpen` in `widget.json`; the page gets it via `widget:panel` /
+  `widget:prefs` for its toast wording). Warnings never fold it.
 - Links (`target=_blank`, `window.open`: Jira, PRs) open in the default
   browser via `setWindowOpenHandler` → `shell.openExternal` (https only);
   the panel never navigates away from the agent's pages.
-- Terminals opened from the widget: `place: true` + `placeRect` = the full
+- Terminals opened from the widget: `place: true` + `placeRect`, following
+  that option. **Close the list** → `terminalAreaBesideButton`: the work area
+  minus only the button's column when it sits within 160px of a side edge.
+  **Keep the list open** (default) → `terminalArea`: the full
   height beside the **list's column** (the panel window from `panelBounds`),
   on the side with more room; the whole work area only when neither side has
   320px (`terminalArea`, DIP → physical via `screen.dipToScreenRect`). Same
