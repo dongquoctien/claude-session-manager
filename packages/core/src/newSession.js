@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { launch, buildLaunch } from './launcher.js';
 import { placeLaunched } from './open.js';
+import { cleanCommand } from './settings.js';
 
 /** Longest display name passed to `claude --name`. */
 export const MAX_NAME_LENGTH = 80;
@@ -132,10 +133,13 @@ export function recentFolders(sessions, opts = {}) {
  * its window is moved beside the list, exactly like Open.
  *
  * @param {{ cwd: unknown, name?: unknown, skipPermissions?: boolean,
+ *           firstCommand?: string|null,
  *           terminal?: import('./launcher.js').LaunchOptions['terminal'],
  *           place?: boolean, dryRun?: boolean,
  *           position?: import('./launcher.js').LaunchOptions['position'],
  *           placeRect?: { x: number, y: number, w: number, h: number }|null }} opts
+ *   firstCommand — slash command sent as the first message; only one csm built
+ *     from its settings (settings.buildFirstCommand), never text from the page
  *   position — where the new window opens (the free area beside the pinned list)
  *   placeRect — floating layout: the exact area the window is put in
  * @param {Object} [deps]  injection points (testing)
@@ -155,6 +159,8 @@ export async function startNewSession(opts = {}, deps = {}) {
   }
   const id = (deps.uuid || crypto.randomUUID)();
   const name = cleanSessionName(opts.name);
+  // Only a command csm built itself (settings.buildFirstCommand) gets here.
+  const prompt = typeof opts.firstCommand === 'string' && cleanCommand(opts.firstCommand) ? opts.firstCommand : null;
   /** @type {import('./launcher.js').LaunchOptions} */
   const launchOpts = {
     cwd: folder.path,
@@ -162,10 +168,11 @@ export async function startNewSession(opts = {}, deps = {}) {
     newSession: true,
     name: name || undefined,
     skipPermissions: !!opts.skipPermissions,
+    ...(prompt ? { prompt } : {}),
     terminal: opts.terminal || 'auto',
     ...(opts.position ? { position: opts.position } : {}),
   };
-  const base = { id, cwd: folder.path, name };
+  const base = { id, cwd: folder.path, name, firstCommand: prompt };
   if (opts.dryRun) return { action: 'launch', dryRun: true, ...base, ...buildLaunch(launchOpts) };
 
   const launchedAt = Date.now();

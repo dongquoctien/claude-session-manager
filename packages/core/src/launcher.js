@@ -14,6 +14,8 @@ import os from 'node:os';
  *           area beside the pinned Sessions list
  * @property {boolean} [fork]        use --fork-session (new id, keep history)
  * @property {boolean} [skipPermissions] add --dangerously-skip-permissions
+ * @property {string} [prompt]       first message of a new conversation (a
+ *           slash command csm built from its settings), passed last
  * @property {'wt'|'powershell'|'macos'|'linux'|'auto'} [terminal='auto']
  * @property {string} [claudeBin='claude']
  */
@@ -66,11 +68,15 @@ function pickTerminal(pref) {
  * @param {Pick<LaunchOptions, 'sessionId'|'newSession'|'name'|'fork'|'skipPermissions'>} opts
  * @returns {string[]}
  */
-export function claudeArgsFor({ sessionId, newSession = false, name, fork = false, skipPermissions = false }) {
+export function claudeArgsFor({ sessionId, newSession = false, name, fork = false, skipPermissions = false, prompt }) {
   const args = newSession ? ['--session-id', sessionId] : ['--resume', sessionId];
   if (newSession && name) args.push('--name', name);
   if (fork && !newSession) args.push('--fork-session');
   if (skipPermissions) args.push('--dangerously-skip-permissions');
+  // First message of a new session (a slash command built from settings, see
+  // settings.buildFirstCommand): claude's positional prompt, one argv entry,
+  // last. It always starts with "/", so claude never takes it for a flag.
+  if (newSession && typeof prompt === 'string' && prompt.startsWith('/')) args.push(prompt);
   return args;
 }
 

@@ -163,3 +163,13 @@ test('startNewSession: dryRun returns the command, spawns nothing', async () => 
   assert.deepEqual(r.args.slice(sep + 1), ['claude', '--session-id', r.id, '--name', 'n']);
   assert.equal(f.calls.launch.length, 0);
 });
+
+test('startNewSession passes only a clean first command to claude', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-fc-'));
+  const ok = await startNewSession({ cwd: dir, firstCommand: '/todo-ticket ELS-1', dryRun: true, terminal: 'powershell' }, { uuid: () => 'u' });
+  assert.equal(ok.firstCommand, '/todo-ticket ELS-1');
+  assert.match(ok.args.join(' '), /'\/todo-ticket ELS-1'$/);
+  const bad = await startNewSession({ cwd: dir, firstCommand: '/x"; calc', dryRun: true, terminal: 'powershell' }, { uuid: () => 'u' });
+  assert.equal(bad.firstCommand, null);
+  assert.ok(!bad.args.join(' ').includes('calc'));
+});

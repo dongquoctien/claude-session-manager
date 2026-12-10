@@ -1,0 +1,75 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fetchIssues, testJira } from '../src/jira.js';
+
+const cred = { site: 'https://x.atlassian.net', email: 'me@example.com', token: 'tok' };
+const issue = (key, extra = {}) => ({ key, fields: {
+  summary: `Summary ${key}`, status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+  issuetype: { name: 'Story', subtask: false }, issuelinks: [], ...extra,
+} });
+
+function fakeFetch(handler) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const { status = 200, body = {} } = handler(new URL(url), init) || {};
+    return { status, json: async () => body };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test('batches keys through search/jql with GET + Basic auth, no redirects', async () => {
+  const f = fakeFetch((u) => ({ body: { issues: u.searchParams.get('jql').match(/[A-Z]+-\d+/g).map((k) => issue(k)) } }));
+  const keys = Array.from({ length: 60 }, (_, i) => `ELS-${i + 1}`);
+  const out = await fetchIssues(cred, keys, { fetch: f });
+  assert.equal(out.size, 60);
+  assert.equal(f.calls.length, 2);
+  for (const c of f.calls) {
+    assert.equal(c.init.method, 'GET');
+    assert.equal(c.init.redirect, 'manual');
+    assert.equal(c.init.headers.Authorization, `Basic ${Buffer.from('me@example.com:tok').toString('base64')}`);
+    assert.ok(c.url.startsWith('https://x.atlassian.net/rest/api/3/search/jql?'));
+  }
+  assert.equal(out.get('ELS-1').status, 'In Progress');
+});
+
+test('a batch rejected with 400 falls back to one GET per key; missing keys are left out', async () => {
+  const f = fakeFetch((u) => {
+    if (u.pathname.endsWith('/search/jql')) return { status: 400 };
+    const key = u.pathname.split('/').pop();
+    return key === 'ELS-2' ? { status: 404 } : { body: issue(key) };
+  });
+  const out = await fetchIssues(cred, ['ELS-1', 'ELS-2', 'ELS-3'], { fetch: f });
+  assert.deepEqual([...out.keys()], ['ELS-1', 'ELS-3']);
+  assert.ok(f.calls.every((c) => c.init.method === 'GET'));
+});
+
+test('sub-task parent and related links are kept', async () => {
+  const f = fakeFetch(() => ({ body: { issues: [issue('ELS-5121', {
+    issuetype: { name: 'Sub-task', subtask: true },
+    parent: { key: 'ELS-5120', fields: { summary: 'Parent', status: { name: 'Ready for Prod' }, issuetype: { name: 'Story' } } },
+    issuelinks: [{ type: { name: 'Relates' }, outwardIssue: { key: 'BTBS-1702' } }],
+  })] } }));
+  const it = (await fetchIssues(cred, ['ELS-5121'], { fetch: f })).get('ELS-5121');
+  assert.equal(it.subtask, true);
+  assert.equal(it.parent.key, 'ELS-5120');
+  assert.equal(it.parent.status, 'Ready for Prod');
+  assert.deepEqual(it.links, [{ key: 'BTBS-1702', type: 'Relates' }]);
+});
+
+test('auth errors and redirects surface as errors; malformed keys are never sent', async () => {
+  await assert.rejects(fetchIssues(cred, ['ELS-1'], { fetch: fakeFetch(() => ({ status: 401 })) }), /refused/);
+  await assert.rejects(fetchIssues(cred, ['ELS-1'], { fetch: fakeFetch(() => ({ status: 302 })) }), /redirected/);
+  const f = fakeFetch(() => ({ body: { issues: [] } }));
+  await fetchIssues(cred, ['ELS-1) OR project = X', 'bad'], { fetch: f });
+  assert.equal(f.calls.length, 0);
+});
+
+test('testJira calls /myself and reports ok / error only', async () => {
+  const f = fakeFetch(() => ({ body: { displayName: 'Me' } }));
+  assert.deepEqual(await testJira(cred, { fetch: f }), { ok: true, name: 'Me' });
+  assert.ok(f.calls[0].url.endsWith('/rest/api/3/myself'));
+  const bad = await testJira(cred, { fetch: fakeFetch(() => ({ status: 403 })) });
+  assert.equal(bad.ok, false);
+});

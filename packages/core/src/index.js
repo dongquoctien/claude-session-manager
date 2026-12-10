@@ -34,6 +34,33 @@ export {
   MAX_NAME_LENGTH,
 } from './newSession.js';
 export { pickFolder } from './folderPicker.js';
-export { readState, writeState, toggleFavorite, favoriteSet, statePath } from './state.js';
+export { readState, writeState, updateState, toggleFavorite, favoriteSet, statePath } from './state.js';
+export {
+  readSettings,
+  writeSettings,
+  normalizeSettings,
+  defaultSettings,
+  buildFirstCommand,
+  cleanCommand,
+  settingsPath,
+  KEY_SOURCES,
+  RULE_COMMANDS,
+} from './settings.js';
+export {
+  detectTask,
+  parseTaskInput,
+  keyFinder,
+  findKey,
+  routineOf,
+  recordTaskHistory,
+  removedOf,
+  TASK_KEY_RE,
+  MULTI_TASK_BRANCHES,
+} from './tasks.js';
+export { cachedBranches, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
+export { nextStep } from './nextStep.js';
+export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
+export { fetchIssues, testJira } from './jira.js';
+export { ghStatus, fetchMyPrs, parsePrs } from './github.js';
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';

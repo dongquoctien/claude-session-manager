@@ -1,0 +1,251 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { configDir } from './paths.js';
+
+/**
+ * Task settings, kept on this machine only (`~/.claude/csm-settings.json`).
+ *
+ * The repository is public: nothing company-specific (Jira site, project
+ * keys, repositories, statuses, commands) is written in the code — the
+ * defaults below are empty or generic, and the user fills in their own.
+ * The Jira API token is NOT here: it is encrypted separately (secrets.js).
+ */
+
+/** Where a task key may be read from, in this order (a manual link always wins). */
+export const KEY_SOURCES = ['branch', 'worktree', 'rename', 'prompt', 'aiTitle'];
+
+/** Next-step rules whose button can run a command (see nextStep.js). */
+export const RULE_COMMANDS = ['openPrDevelop', 'openPrMaster', 'prPost', 'feedback', 'cleanWorktree'];
+
+const MAX_LIST = 50;
+const MAX_STR = 200;
+const MAX_ROUTINES = 20;
+
+/**
+ * @typedef {Object} Routine
+ * @property {string} id        stable id (slug of the label)
+ * @property {string} label     shown in the Routines row
+ * @property {string[]} commands  first commands that mark a session as this routine,
+ *                                e.g. ["/review-pr"]; the first one starts a new one
+ */
+
+/**
+ * @typedef {Object} Rules
+ * @property {string} developBranch   base branch of the first PR (e.g. "develop")
+ * @property {string} masterBranch    base branch of the release PR (e.g. "main")
+ * @property {string[]} inProgress    statuses meaning "being worked on"
+ * @property {string[]} merged        statuses from "merged to develop" on, before finished
+ * @property {string[]} inReview      statuses meaning "QA is testing"
+ * @property {string[]} ready         statuses meaning "ready to release"
+ * @property {Record<string, string>} commands  rule id -> first command ({key} = task key)
+ */
+
+/**
+ * @typedef {Object} Settings
+ * @property {string} jiraSite         https://<site> — used to open a task, and for status (P2)
+ * @property {string} jiraEmail        account email for the Jira API (token is stored apart)
+ * @property {string[]} projectKeys    only these key prefixes count as tasks
+ * @property {Record<string, boolean>} keySources  which places to look for a key
+ * @property {string} taskCommand      first command of a new session for a task ({key})
+ * @property {Routine[]} routines
+ * @property {string[]} finishedStatuses  tasks in these statuses fold at the bottom
+ * @property {number} refreshMinutes   Jira / PR refresh interval
+ * @property {boolean} refreshOnIdle   also refresh a task when one of its sessions goes idle
+ * @property {string[]} githubRepos    owner/name, where to look for the user's PRs
+ * @property {Rules} rules
+ */
+
+/** @returns {Settings} */
+export function defaultSettings() {
+  return {
+    jiraSite: '',
+    jiraEmail: '',
+    projectKeys: [],
+    keySources: Object.fromEntries(KEY_SOURCES.map((k) => [k, true])),
+    taskCommand: '',
+    routines: [],
+    finishedStatuses: ['Done'],
+    refreshMinutes: 5,
+    refreshOnIdle: true,
+    githubRepos: [],
+    rules: {
+      developBranch: 'develop',
+      masterBranch: 'main',
+      inProgress: ['In Progress'],
+      merged: [],
+      inReview: [],
+      ready: [],
+      commands: Object.fromEntries(RULE_COMMANDS.map((k) => [k, ''])),
+    },
+  };
+}
+
+/** @returns {string} */
+export function settingsPath() {
+  return path.join(configDir(), 'csm-settings.json');
+}
+
+/** A short single-line string: control characters and quotes removed. */
+function cleanStr(v, max = MAX_STR) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/[\u0000-\u001f\u007f"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** @returns {string[]} */
+function cleanList(v, test = () => true, max = MAX_LIST) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const x of v) {
+    const s = cleanStr(x);
+    if (s && test(s) && !out.includes(s)) out.push(s);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
+const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+const BRANCH_RE = /^[A-Za-z0-9._/-]{1,100}$/;
+
+/**
+ * A first command: a slash command plus plain arguments. Starts with `/` (so
+ * claude never reads it as one of its own flags), no quotes or control
+ * characters (it travels as one argv entry through wt / PowerShell).
+ * `{key}` is the only placeholder.
+ * @param {*} v @returns {string} '' when not acceptable
+ */
+export function cleanCommand(v) {
+  const s = cleanStr(v);
+  if (!s) return '';
+  if (!/^\/[A-Za-z0-9][\w:.-]*( [\w{}:.,/#@=+-]+)*$/.test(s)) return '';
+  return s;
+}
+
+/**
+ * Jira site: https only, a bare origin (no path, no credentials).
+ * @param {*} v @returns {string} '' when not acceptable
+ */
+export function cleanSite(v) {
+  const s = cleanStr(v);
+  if (!s) return '';
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return '';
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || !u.hostname.includes('.')) return '';
+  return u.origin;
+}
+
+/** @param {string} label */
+function slugOf(label) {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'routine';
+}
+
+/**
+ * Validate a settings object (from the file or from the page): anything that
+ * is not the right shape falls back to the default. Never throws.
+ * @param {*} raw
+ * @returns {Settings}
+ */
+export function normalizeSettings(raw) {
+  const d = defaultSettings();
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const out = d;
+  out.jiraSite = cleanSite(r.jiraSite);
+  out.jiraEmail = /^[^\s@]{1,100}@[^\s@]{1,100}$/.test(cleanStr(r.jiraEmail)) ? cleanStr(r.jiraEmail) : '';
+  out.projectKeys = cleanList(r.projectKeys, (s) => PROJECT_KEY_RE.test(s));
+  if (r.keySources && typeof r.keySources === 'object') {
+    for (const k of KEY_SOURCES) if (typeof r.keySources[k] === 'boolean') out.keySources[k] = r.keySources[k];
+  }
+  out.taskCommand = cleanCommand(r.taskCommand);
+  if (Array.isArray(r.routines)) {
+    const ids = new Set();
+    for (const x of r.routines.slice(0, MAX_ROUTINES)) {
+      if (!x || typeof x !== 'object') continue;
+      const label = cleanStr(x.label, 40);
+      const commands = cleanList(x.commands, (s) => !!cleanCommand(s), 10);
+      if (!label || !commands.length) continue;
+      let id = cleanStr(x.id, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || slugOf(label);
+      while (ids.has(id)) id += '-2';
+      ids.add(id);
+      out.routines.push({ id, label, commands });
+    }
+  }
+  if (Array.isArray(r.finishedStatuses)) out.finishedStatuses = cleanList(r.finishedStatuses);
+  const mins = Number(r.refreshMinutes);
+  if (Number.isFinite(mins)) out.refreshMinutes = Math.min(60, Math.max(1, Math.round(mins)));
+  if (typeof r.refreshOnIdle === 'boolean') out.refreshOnIdle = r.refreshOnIdle;
+  out.githubRepos = cleanList(r.githubRepos, (s) => REPO_RE.test(s), 20);
+  const rr = r.rules && typeof r.rules === 'object' ? r.rules : {};
+  for (const b of ['developBranch', 'masterBranch']) {
+    const v = cleanStr(rr[b], 100);
+    if (BRANCH_RE.test(v)) out.rules[b] = v;
+  }
+  for (const k of ['inProgress', 'merged', 'inReview', 'ready']) {
+    if (Array.isArray(rr[k])) out.rules[k] = cleanList(rr[k]);
+  }
+  if (rr.commands && typeof rr.commands === 'object') {
+    for (const k of RULE_COMMANDS) out.rules.commands[k] = cleanCommand(rr.commands[k]);
+  }
+  return out;
+}
+
+/**
+ * Read the settings file. Missing or broken → defaults. Never throws.
+ * @returns {Settings}
+ */
+export function readSettings() {
+  try {
+    return normalizeSettings(JSON.parse(fs.readFileSync(settingsPath(), 'utf8')));
+  } catch {
+    return defaultSettings();
+  }
+}
+
+/**
+ * Validate and save (atomically). Returns what was saved.
+ * @param {*} raw
+ * @returns {Promise<Settings>}
+ */
+export async function writeSettings(raw) {
+  const s = normalizeSettings(raw);
+  const file = settingsPath();
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.writeFile(tmp, JSON.stringify(s, null, 2), 'utf8');
+  await fsp.rename(tmp, file);
+  return s;
+}
+
+/**
+ * The first command for a new session, built here from the settings — the
+ * page only says which kind it wants, never the text.
+ * @param {Settings} settings
+ * @param {{ kind?: string, id?: string, key?: string }|null|undefined} fc
+ * @param {string|null} taskKey   key of the task the session is for
+ * @returns {string|null}
+ */
+export function buildFirstCommand(settings, fc, taskKey) {
+  if (!fc || typeof fc !== 'object') return null;
+  const key = typeof fc.key === 'string' && fc.key ? fc.key : taskKey;
+  const fill = (tpl) => {
+    if (!tpl) return null;
+    if (tpl.includes('{key}')) {
+      if (!key) return null;
+      return cleanCommand(tpl.replaceAll('{key}', key)) || null;
+    }
+    return tpl;
+  };
+  if (fc.kind === 'todo') return fill(settings.taskCommand);
+  if (fc.kind === 'routine') {
+    const r = settings.routines.find((x) => x.id === fc.id);
+    return r ? fill(r.commands[0]) : null;
+  }
+  if (fc.kind === 'rule') {
+    return RULE_COMMANDS.includes(String(fc.id)) ? fill(settings.rules.commands[fc.id]) : null;
+  }
+  return null;
+}
