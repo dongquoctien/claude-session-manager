@@ -398,9 +398,13 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
 - Links (`target=_blank`, `window.open`: Jira, PRs) open in the default
   browser via `setWindowOpenHandler` → `shell.openExternal` (https only);
   the panel never navigates away from the agent's pages.
-- Terminals opened from the widget: `place: true` + `placeRect` = the work
-  area minus the button's column when it sits within 160px of a side edge
-  (`terminalArea`, DIP → physical via `screen.dipToScreenRect`). The agent
+- Terminals opened from the widget: `place: true` + `placeRect` = the full
+  height beside the **list's column** (the panel window from `panelBounds`),
+  on the side with more room; the whole work area only when neither side has
+  320px (`terminalArea`, DIP → physical via `screen.dipToScreenRect`). Same
+  rect from the list, the peek and the menu. Keeping only the button's
+  column free (≤ v0.4.1) let the 440px card cover the terminal's side
+  whenever the list was opened again. The agent
   takes `placeRect` from the request (four integers, nothing else) and the
   switch script puts the window exactly there (`PlaceIt`).
 - Geometry is pure and tested (`widgetLayout.js`): the card goes on the

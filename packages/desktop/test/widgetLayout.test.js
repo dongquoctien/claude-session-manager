@@ -63,21 +63,55 @@ test('panel: no room on that side -> full height; never off the screen sideways'
   assert.equal(bounds.y + bounds.height - PAD, 300 - 8);
 });
 
-test('terminalArea: button at the right edge -> keep its column free', () => {
+/** True when two rects share any area. */
+const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+test('terminalArea: button at the right edge -> left of the list, up to its window edge', () => {
   const btn = defaultButtonPosition(work);
+  const list = panelBounds(btn, work).bounds;
   const a = terminalArea(btn, work);
-  assert.deepEqual(a, { x: 0, y: 0, width: btn.x + PAD - 8, height: 1032 });
+  assert.deepEqual(a, { x: 0, y: 0, width: list.x, height: 1032 });
+  assert.equal(list.x, 1920 - 20 - 440 - PAD); // card right edge = the circle's, 440 wide
+  assert.ok(!overlaps(a, list));
 });
 
-test('terminalArea: button at the left edge -> start after it', () => {
+test('terminalArea: button at the left edge -> starts where the list ends, not after the button', () => {
+  // The bug: the terminal started after the button's column (x ≈ 84) and the
+  // open list (to x ≈ 460) covered its left side.
   const btn = { x: 8, y: 900 };
+  const list = panelBounds(btn, work).bounds;
   const a = terminalArea(btn, work);
-  assert.equal(a.x, btn.x + PAD + BUTTON + 8);
+  assert.equal(a.x, list.x + list.width);
+  assert.equal(a.x, btn.x + PAD + 440 + PAD);
   assert.equal(a.x + a.width, 1920);
+  assert.ok(!overlaps(a, list));
 });
 
-test('terminalArea: button in the middle -> the whole work area', () => {
-  assert.deepEqual(terminalArea({ x: 900, y: 500 }, work), { x: 0, y: 0, width: 1920, height: 1032 });
+test('terminalArea: the list never covers the terminal — any position, size, dock', () => {
+  for (const size of Object.values(SIZES)) {
+    for (const x of [0, 8, 200, 700, 900, 1200, 1700, 1920 - buttonWindow(size)]) {
+      for (const y of [0, 500, 1032 - buttonWindow(size)]) {
+        const btn = { x, y };
+        const a = terminalArea(btn, work, size);
+        const list = panelBounds(btn, work, size).bounds;
+        assert.ok(!overlaps(a, list), `size ${size} at ${x},${y}: ${JSON.stringify(a)} vs list ${JSON.stringify(list)}`);
+        assert.ok(a.width >= 320 && a.height === 1032);
+      }
+    }
+  }
+});
+
+test('terminalArea: button in the middle -> the bigger side of the list', () => {
+  const btn = { x: 900, y: 500 };
+  const list = panelBounds(btn, work).bounds;
+  const a = terminalArea(btn, work);
+  // circle right of centre → card right-aligned to it → more room on the left
+  assert.deepEqual(a, list.x >= 1920 - (list.x + list.width) ? { x: 0, y: 0, width: list.x, height: 1032 } : { x: list.x + list.width, y: 0, width: 1920 - list.x - list.width, height: 1032 });
+});
+
+test('terminalArea: too narrow beside the list -> the whole work area', () => {
+  const small = { x: 0, y: 0, width: 760, height: 700 };
+  assert.deepEqual(terminalArea({ x: 8, y: 600 }, small), small);
 });
 
 test('sizes S/M/L: 44/56/68, the window follows, unknown → M', () => {

@@ -31,7 +31,6 @@ const CARD_WIDTH = 440;
 const CARD_GAP = 8;        // button ↔ card
 const CARD_MARGIN = 8;     // screen edge → card
 const MIN_CARD_HEIGHT = 260;
-const NEAR_EDGE = 160;     // button this close to a side edge → keep its column free
 const MIN_TERMINAL_WIDTH = 320;
 
 /** @typedef {{ x: number, y: number, width: number, height: number }} Rect */
@@ -143,23 +142,30 @@ export function panelBounds(btn, work, size = BUTTON) {
 }
 
 /**
- * Where a terminal opened from the widget goes: the work area — minus the
- * button's column when the button sits near the left or right edge, so it
- * never covers the terminal (claude's input line is at the bottom).
+ * Where a terminal opened from the widget goes: beside the Sessions list, on
+ * the side with more room, full height — so opening the list again never
+ * covers part of the terminal. (It used to keep only the button's column
+ * free, and the 440px card then hid the terminal's left or right side.)
+ * The list's column is the panel WINDOW (card + its transparent margin,
+ * which takes the mouse too), from the same `panelBounds` the panel uses.
+ * Too little room on both sides (a small screen) → the whole work area.
  *
  * @param {{ x: number, y: number }} btn
  * @param {Rect} work
+ * @param {number} [size]
  * @returns {Rect}
  */
 export function terminalArea(btn, work, size = BUTTON) {
-  const c = circleOf(btn, size);
+  const list = panelBounds(btn, work, size).bounds;
   const right = work.x + work.width;
-  let x0 = work.x;
-  let x1 = right;
-  if (right - (c.x + c.width) <= NEAR_EDGE) x1 = c.x - EDGE_GAP;
-  else if (c.x - work.x <= NEAR_EDGE) x0 = c.x + c.width + EDGE_GAP;
-  if (x1 - x0 < MIN_TERMINAL_WIDTH) { x0 = work.x; x1 = right; }
-  return { x: x0, y: work.y, width: x1 - x0, height: work.height };
+  const freeLeft = list.x - work.x;
+  const freeRight = right - (list.x + list.width);
+  if (Math.max(freeLeft, freeRight) < MIN_TERMINAL_WIDTH) {
+    return { x: work.x, y: work.y, width: work.width, height: work.height };
+  }
+  return freeRight >= freeLeft
+    ? { x: list.x + list.width, y: work.y, width: freeRight, height: work.height }
+    : { x: work.x, y: work.y, width: freeLeft, height: work.height };
 }
 
 /**
