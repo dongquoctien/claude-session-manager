@@ -379,6 +379,15 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
     viewport — the page scrolled instead of the card, rows ran past its
     rounded bottom and the sticky header scrolled away. Its header is
     re-flowed by CSS into two rows (`.actions` → `display: contents`).
+    **`html.widget` also needs a background IMAGE** (a transparent
+    gradient): with no background on html, CSS paints the body's (the
+    card's) background on the whole canvas, so the "transparent" margin was
+    solid beige and the window a rectangle (v0.3.0–v0.4.0; `capturePage`
+    alpha = 255 at the edge gives it away). `background: transparent` does
+    not stop it.
+  - **Every page shadow must fit in the 12px margin** (y-offset + blur +
+    spread ≤ PAD, the button's also at its hover scale): the window edge
+    cuts a bigger one into a hard grey band. `desktop/test/shadows.test.js`.
 - The page side only exists with `window.csmDesktop` (`preload.cjs`, sandboxed,
   contextBridge, nothing but the widget calls) **and** `?view=widget` — in a
   browser none of it runs.
