@@ -99,3 +99,12 @@ test('task history: records, updates, caps, and finds conversations Claude Code 
   assert.equal(Object.keys(h['ELS-3']).length, 50);
   assert.ok(h['ELS-3'].s0 && !h['ELS-3'].s59);
 });
+
+test('a text naming 3+ tasks (a pasted list, a daily report) files under none of them', () => {
+  const list = '01/ ELS-10 Implement the thing 02/ ELS-11 Fix it 03/ DBZ-12 Check';
+  assert.equal(detectTask({ id: 's', firstCommand: { name: '/report', args: list } }, ctx()), null);
+  assert.equal(detectTask({ id: 's', firstUserText: `Due dates: ${list}` }, ctx()), null);
+  // …but a later source still counts, and two keys are still one subject.
+  assert.equal(detectTask({ id: 's', firstCommand: { name: '/report', args: list }, aiTitle: 'Investigate ELS-11' }, ctx()).key, 'ELS-11');
+  assert.equal(detectTask({ id: 's', firstUserText: 'ELS-5 relates to ELS-6' }, ctx()).key, 'ELS-5');
+});

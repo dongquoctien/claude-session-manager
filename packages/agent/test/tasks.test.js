@@ -191,6 +191,10 @@ test('settings: validated on save, never return a token', async () => {
   assert.equal(saved.body.settings.taskCommand, '');
   await api('/api/settings', { method: 'POST', body: { settings: g.body.settings } });
   assert.equal((await api('/api/jira/test', { method: 'POST', body: { site: 'http://x.y' } })).status, 400);
+  // The stored token is never sent to a site that is only being typed.
+  const other = await api('/api/jira/test', { method: 'POST', body: { site: 'https://other.example.com', email: 'me@example.com' } });
+  assert.equal(other.status, 400);
+  assert.match(other.body.error, /only sent to https:\/\/example\.atlassian\.net/);
 });
 
 test('/api/new: task linked, first command built from settings (never free text)', async () => {

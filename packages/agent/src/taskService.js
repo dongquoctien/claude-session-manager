@@ -307,6 +307,7 @@ export function createTaskService(deps = {}) {
       rollup,
       routines,
       finishedStatuses: settings.finishedStatuses,
+      statusKinds: { inProgress: settings.rules.inProgress, merged: settings.rules.merged, inReview: settings.rules.inReview, ready: settings.rules.ready },
       taskCommand: settings.taskCommand || null,
       actionable,
     };

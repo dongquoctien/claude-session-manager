@@ -235,7 +235,9 @@ export function createServer(opts = {}) {
           branch: url.searchParams.get('branch') || undefined,
           recentDays: Number(url.searchParams.get('recent')) || undefined,
         });
-        return send(res, 200, { sessions, count: sessions.length, branches });
+        // branchPending: every branch of the conversations is still being read
+        // (first run); the page asks again shortly, as the filing may change.
+        return send(res, 200, { sessions, count: sessions.length, branches, branchPending: branchRunning });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/tasks') {
@@ -353,7 +355,13 @@ export function createServer(opts = {}) {
         const draft = { ...settings, jiraSite: body.site, jiraEmail: body.email };
         const site = normalizeSettings(draft).jiraSite;
         if (!site) return send(res, 400, { error: 'Enter the Jira site as https://…' });
-        const stored = typeof body.token === 'string' && body.token ? null : await loadJiraToken();
+        const typed = typeof body.token === 'string' && body.token.trim();
+        // The stored token only ever goes to the saved site — never to one
+        // that is merely being typed.
+        if (!typed && settings.jiraSite && site !== settings.jiraSite) {
+          return send(res, 400, { error: `Paste the token to test another site — the stored one is only sent to ${settings.jiraSite}.` });
+        }
+        const stored = typed ? null : settings.jiraSite ? await loadJiraToken() : null;
         const token = typeof body.token === 'string' && body.token ? body.token.trim() : stored && stored.token;
         const email = (typeof body.email === 'string' && body.email.trim()) || (stored && stored.email) || settings.jiraEmail;
         if (!token) return send(res, 400, { error: 'Enter an API token first.' });

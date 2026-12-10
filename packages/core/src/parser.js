@@ -191,7 +191,10 @@ export function parseHead(filePath) {
       if (meta.summary == null && d.type === 'summary' && typeof d.summary === 'string') {
         meta.summary = d.summary.trim() || null;
       }
-      if (meta.firstUserText == null && d.type === 'user') {
+      // isMeta records are injected by Claude Code (a skill's body after its
+      // slash command, caveats…), not typed: they'd lend the conversation the
+      // example task keys and wording of the skill.
+      if (meta.firstUserText == null && d.type === 'user' && !d.isMeta) {
         // A slash command before the first typed message is what the
         // conversation was started for (routines, "/todo-ticket KEY").
         if (meta.firstCommand == null) meta.firstCommand = commandOf(d.message);

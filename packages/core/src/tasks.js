@@ -147,6 +147,9 @@ export function detectTask(s, ctx) {
     if (on[toggle] === false) continue;
     const key = findKey(text, finder, skip);
     if (!key) continue;
+    // A text naming several tasks (a pasted list, a daily report) is not
+    // about the first one it happens to mention.
+    if (keysIn([text], finder).size >= MULTI_TASK_BRANCHES) continue;
     // A conversation that sat on several task branches (VOC, cherry-picks…)
     // is not filed automatically — it would land under whichever came last.
     if (branchKeys >= MULTI_TASK_BRANCHES) return { key: null, source: 'multi', sure: true, ...base };
