@@ -184,10 +184,15 @@ export function createTasks(ctx) {
       const rk = rollupOf(t.key);
       if (inTask) {
         if (!t.sure) {
+          // Chip and its two buttons first, the note last: on a narrow card the
+          // note shortens (…) and the buttons stay put, clear of the open icon.
+          const note = SOURCE_NOTE[t.source] || 'guessed';
           wrap.append(taskChip(s, t.key, rk, true));
-          wrap.append(el('span', 'key-src', SOURCE_NOTE[t.source] || 'guessed'));
           wrap.append(miniBtn('ok', 'check', 'Confirm', `Yes, this conversation is about ${t.key}`, (b) => confirmGuess(s, b)));
           wrap.append(miniBtn('no', 'x', '', `Not ${t.key} — move it to No task`, (b) => dismissGuess(s, b)));
+          const src = el('span', 'key-src', note);
+          src.title = `${t.key}: ${note}`;
+          wrap.append(src);
         } else {
           if (t.key !== rk) wrap.append(taskChip(s, t.key, rk, false, true));
           const visible = [s.title, s.branch, s.cwd].some((x) => x && x.toUpperCase().includes(t.key));
@@ -254,6 +259,38 @@ export function createTasks(ctx) {
 
   // ---------------------------------------------------------- chip menu
 
+  /**
+   * Keep an open chip menu inside what is visible: the card in the desktop
+   * widget (the body, which clips and scrolls), else the window. It opens
+   * below its chip from the chip's left edge; near the right edge it slides
+   * left, near the bottom it opens upward when there is room above.
+   * @param {HTMLElement} menu  absolutely placed in its chip's wrapper
+   */
+  function fitMenu(menu) {
+    const doc = menu.ownerDocument;
+    const win = doc.defaultView;
+    const box = doc.body.classList.contains('widget')
+      ? doc.body.getBoundingClientRect()
+      : { left: 0, top: 0, right: doc.documentElement.clientWidth, bottom: win.innerHeight };
+    const PAD = 8;
+    menu.style.left = '';
+    menu.style.top = '';
+    menu.style.bottom = '';
+    menu.style.maxWidth = '';
+    menu.style.minWidth = '';
+    const room = box.right - box.left - 2 * PAD;
+    if (menu.offsetWidth > room) { menu.style.minWidth = '0'; menu.style.maxWidth = `${room}px`; }
+    let r = menu.getBoundingClientRect();
+    const over = r.right - (box.right - PAD);
+    if (over > 0) menu.style.left = `${-Math.min(over, r.left - (box.left + PAD))}px`;
+    r = menu.getBoundingClientRect();
+    const anchor = menu.parentElement.getBoundingClientRect();
+    if (r.bottom > box.bottom - PAD && anchor.top - r.height - 6 >= box.top + PAD) {
+      menu.style.top = 'auto';
+      menu.style.bottom = 'calc(100% + 6px)';
+    }
+  }
+
   function closeMenu() {
     if (!openMenu) return;
     const { menu, chip, doc, onDoc, onKey } = openMenu;
@@ -303,6 +340,7 @@ export function createTasks(ctx) {
     doc.addEventListener('click', onDoc, true);
     doc.addEventListener('keydown', onKey, true);
     openMenu = { menu, chip, doc, onDoc, onKey };
+    fitMenu(menu);
   }
 
   // ------------------------------------------------------------ actions
@@ -437,6 +475,7 @@ export function createTasks(ctx) {
     doc.addEventListener('click', onDoc, true);
     doc.addEventListener('keydown', onKey, true);
     openMenu = { menu, chip: anchor, doc, onDoc, onKey };
+    fitMenu(menu);
   }
 
   function taskHead(g) {

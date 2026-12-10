@@ -395,6 +395,13 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   - **Every page shadow must fit in the 12px margin** (y-offset + blur +
     spread ≤ PAD, the button's also at its hover scale): the window edge
     cuts a bigger one into a hard grey band. `desktop/test/shadows.test.js`.
+  - **The card clips what sticks out of it** (the body is the scroll
+    container): a chip menu (task chip, routine ▾) opened near its right or
+    bottom edge was cut off. `fitMenu` (`ui/public/tasks.js`) slides it left
+    / opens it upward to stay inside the card (the window in a browser).
+    In a row, the guessed key's Confirm / ✕ come right after the chip and
+    only the "guessed from …" note shortens, so they never reach the open
+    icon on a 440px card.
 - The page side only exists with `window.csmDesktop` (`preload.cjs`, sandboxed,
   contextBridge, nothing but the widget calls) **and** `?view=widget` — in a
   browser none of it runs.
