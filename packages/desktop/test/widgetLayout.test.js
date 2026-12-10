@@ -8,6 +8,7 @@ import {
   clampButton,
   panelBounds,
   terminalArea,
+  terminalAreaBesideButton,
   SIZES,
   sizeOf,
   buttonWindow,
@@ -107,6 +108,25 @@ test('terminalArea: button in the middle -> the bigger side of the list', () => 
   const a = terminalArea(btn, work);
   // circle right of centre → card right-aligned to it → more room on the left
   assert.deepEqual(a, list.x >= 1920 - (list.x + list.width) ? { x: 0, y: 0, width: list.x, height: 1032 } : { x: list.x + list.width, y: 0, width: 1920 - list.x - list.width, height: 1032 });
+});
+
+// List folds back after opening (menu: After opening a session → Close the list):
+// only the button's column stays free, as before v0.4.2.
+test('terminalAreaBesideButton: button at the right edge -> keep its column free', () => {
+  const btn = defaultButtonPosition(work);
+  assert.deepEqual(terminalAreaBesideButton(btn, work), { x: 0, y: 0, width: btn.x + PAD - 8, height: 1032 });
+});
+
+test('terminalAreaBesideButton: button at the left edge -> start right after it', () => {
+  const btn = { x: 8, y: 900 };
+  const a = terminalAreaBesideButton(btn, work);
+  assert.equal(a.x, btn.x + PAD + BUTTON + 8);
+  assert.equal(a.x + a.width, 1920);
+  assert.ok(a.x < terminalArea(btn, work).x, 'wider than beside the list');
+});
+
+test('terminalAreaBesideButton: button in the middle -> the whole work area', () => {
+  assert.deepEqual(terminalAreaBesideButton({ x: 900, y: 500 }, work), { x: 0, y: 0, width: 1920, height: 1032 });
 });
 
 test('terminalArea: too narrow beside the list -> the whole work area', () => {

@@ -46,6 +46,8 @@ const openSession = (id, { fork, skipPermissions, slug, place, placeRect }) =>
 // floating widget: a rounded card above the round button (body.widget). In a
 // browser neither exists, so none of this changes the website.
 const desktop = window.csmDesktop || null;
+/** Widget option (button menu): fold the list back after opening a session. Default: keep it open. */
+let widgetCloseOnOpen = false;
 const isWidget = !!(desktop && desktop.widget)
   && new URLSearchParams(location.search).get('view') === 'widget';
 if (isWidget) {
@@ -53,14 +55,17 @@ if (isWidget) {
   document.body.classList.add('widget');
   // The desktop app opens / closes the card (it owns the window); the card
   // animates from the corner the button is at.
-  desktop.widget.onPanel(({ open, origin }) => {
+  desktop.widget.onPanel(({ open, origin, closeOnOpen }) => {
     if (origin) document.body.style.setProperty('--widget-origin', origin);
+    if (typeof closeOnOpen === 'boolean') widgetCloseOnOpen = closeOnOpen;
     document.body.classList.toggle('widget-open', !!open);
     if (open) {
       document.getElementById('search').focus();
       document.getElementById('search').select();
     }
   });
+  // Menu: After opening a session → keep the list open / close it.
+  if (desktop.widget.onPrefs) desktop.widget.onPrefs((p) => { if (p && typeof p.closeOnOpen === 'boolean') widgetCloseOnOpen = p.closeOnOpen; });
   // The theme button is hidden in the widget; the button's menu switches it.
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
   // The button's menu: New session…, or a routine that has no session yet.
@@ -92,12 +97,23 @@ async function placement() {
 
 /** Toast wording for where a placed terminal shows up. */
 function placedWhere() {
-  return isWidget ? 'it will fill the screen next to the button' : 'it will appear beside the list';
+  return isWidget && widgetCloseOnOpen ? 'it will fill the screen next to the button' : 'it will appear beside the list';
 }
 
-/** Widget: done here (Open / Switch / Start went through) — fold back into the button. */
+/** Widget: fold back into the button (X, Escape). */
 function collapseWidget() {
   if (isWidget) desktop.widget.collapse();
+}
+
+/**
+ * Widget: an Open / Switch / Start went through. The app folds the list back
+ * only if the user chose that (button menu: After opening a session); by
+ * default it stays open, with the terminal beside it.
+ */
+function doneOpening() {
+  if (!isWidget) return;
+  if (desktop.widget.opened) desktop.widget.opened();
+  else desktop.widget.collapse();
 }
 
 const favoriteSession = (id) =>
@@ -276,6 +292,11 @@ $branchFilter.setOptions([{ value: '', label: 'All branches' }]);
 // The same branch filter inside the "Filters" popover; the two stay in sync.
 const $branchFilterPop = createDropdown('branch-dd-pop');
 $branchFilterPop.setOptions([{ value: '', label: 'All branches' }]);
+// Jira status of the conversation's task (bar + popover, kept in sync).
+// Applied on the page: statuses come from /api/tasks, after the list.
+const $statusFilter = createDropdown('status-dd');
+const $statusFilterPop = createDropdown('status-dd-pop');
+for (const dd of [$statusFilter, $statusFilterPop]) dd.setOptions([{ value: '', label: 'All statuses' }]);
 
 // --- confirm modal (replaces window.confirm) ------------------------------
 
@@ -608,10 +629,10 @@ function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
 
 // Jira tasks: layout, chips, Link dialog, Task settings (tasks.js).
 const tasks = createTasks({
-  api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, collapseWidget,
+  api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
-  rerenderIfTasks: () => { if (viewMode === 'tasks' && selected.size === 0) render(lastSessions); },
+  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value) && selected.size === 0) render(lastSessions); },
   allSessions: () => lastSessions,
   skipPerms: () => $skipperms.checked,
   openNewDialog: (preset) => openNewDialog(preset),
@@ -632,12 +653,18 @@ function render(fetched) {
 
   // The Running filter is applied here, not by the server, because the live
   // set changes between fetches.
-  const sessions = activeFilter === 'running' ? fetched.filter((s) => liveOf(s)) : fetched;
+  let sessions = activeFilter === 'running' ? fetched.filter((s) => liveOf(s)) : fetched;
+  // So is the Jira status filter: statuses arrive after the list (/api/tasks).
+  paintStatusFilter(sessions);
+  const status = $statusFilter.value;
+  if (status) sessions = sessions.filter((s) => tasks.matchesStatus(s, status));
 
   if (sessions.length === 0) {
-    $list.appendChild(el('div', 'empty', activeFilter === 'running'
-      ? 'No conversation is open in a terminal right now.'
-      : 'No conversations found.'));
+    $list.appendChild(el('div', 'empty', status
+      ? (tasks.statusLabel(status) === status ? `No conversation here whose task is “${status}”.` : 'Every conversation here is tied to a task.')
+      : activeFilter === 'running'
+        ? 'No conversation is open in a terminal right now.'
+        : 'No conversations found.'));
     return;
   }
 
@@ -799,7 +826,7 @@ async function doOpen(s) {
     else if (r.placing) toast(`Opening ${name} — ${placedWhere()}`, 'ok');
     else toast(`Opening ${name} via ${r.terminal}`, 'ok');
     // Warnings (flashed / running) keep the widget open: their toast must be seen.
-    if (r.action === 'focused' || r.action === 'launched') collapseWidget();
+    if (r.action === 'focused' || r.action === 'launched') doneOpening();
   } catch (err) {
     toast(`Failed to open: ${err.message}`, 'err');
   } finally {
@@ -967,6 +994,24 @@ async function refresh() {
   }
 }
 
+/**
+ * The Jira status filter's options (statuses of these conversations' tasks,
+ * with counts) — and the filter only shows at all once Jira is set up.
+ * Turning Jira off with a status chosen drops the filter.
+ */
+function paintStatusFilter(sessions) {
+  const on = tasks.jiraOn();
+  for (const node of document.querySelectorAll('[data-fkey="status"]')) node.classList.toggle('fb-na', !on);
+  if (!on && $statusFilter.value) { $statusFilter.value = ''; $statusFilterPop.value = ''; paintFilters(); }
+  if (!on) return;
+  const opts = tasks.statusOptions(sessions, $statusFilter.value);
+  for (const dd of [$statusFilter, $statusFilterPop]) {
+    const cur = dd.value;
+    dd.setOptions(opts);
+    dd.value = cur;
+  }
+}
+
 function populateBranches(branches) {
   const cur = $branchFilter.value;
   const opts = [{ value: '', label: 'All branches' }, ...branches.map((b) => ({ value: b, label: b }))];
@@ -1047,6 +1092,8 @@ function setFilter(f) {
 for (const chip of $chips) chip.addEventListener('click', () => setFilter(chip.dataset.filter));
 $branchFilter.onChange((v) => { $branchFilterPop.value = v; paintFilters(); refresh(); });
 $branchFilterPop.onChange((v) => { $branchFilter.value = v; paintFilters(); refresh(); });
+$statusFilter.onChange((v) => { $statusFilterPop.value = v; paintFilters(); render(lastSessions); });
+$statusFilterPop.onChange((v) => { $statusFilter.value = v; paintFilters(); render(lastSessions); });
 $hideOrphans.addEventListener('change', () => { paintFilters(); refresh(); });
 // Fork always opens a new terminal, so "Switch to" labels flip back to "Open".
 $fork.addEventListener('change', applyLive);
@@ -1068,11 +1115,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'branch', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'branch', 'status', 'orphans', 'select'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
 const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', orphans: 'Hide missing', select: 'Multi-select' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', branch: 'git-branch', orphans: 'folder', select: 'check' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', branch: 'git-branch', status: 'ticket', orphans: 'folder', select: 'check' };
 
 function loadPinned() {
   try {
@@ -1097,6 +1144,7 @@ const $barFilters = [...$filterbar.querySelectorAll(':scope > [data-fkey]')];
 
 function isFilterOn(k) {
   if (k === 'branch') return !!$branchFilter.value;
+  if (k === 'status') return !!$statusFilter.value;
   if (k === 'orphans') return $hideOrphans.checked;
   if (k === 'select') return selectMode;
   return activeFilter === k;
@@ -1108,6 +1156,11 @@ function turnFilterOff(k) {
     $branchFilterPop.value = '';
     paintFilters();
     refresh();
+  } else if (k === 'status') {
+    $statusFilter.value = '';
+    $statusFilterPop.value = '';
+    paintFilters();
+    render(lastSessions);
   } else if (k === 'orphans') {
     $hideOrphans.checked = false;
     paintFilters();
@@ -1128,9 +1181,10 @@ function paintFilters() {
     b.type = 'button';
     if (k === 'running') b.appendChild(el('span', 'live-dot'));
     else b.appendChild(icon(FILTER_ICONS[k]));
-    b.appendChild(el('span', null, k === 'branch' ? $branchFilter.value : FILTER_NAMES[k]));
+    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : '';
+    b.appendChild(el('span', null, value || FILTER_NAMES[k]));
     b.appendChild(icon('x', 'x'));
-    const what = k === 'branch' ? `Branch: ${$branchFilter.value}` : FILTER_NAMES[k];
+    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : FILTER_NAMES[k];
     b.title = `${what} — on, not pinned to the bar. Click to turn it off`;
     b.setAttribute('aria-label', `Turn off ${what}`);
     b.addEventListener('click', () => turnFilterOff(k));
@@ -4192,7 +4246,7 @@ $newForm.addEventListener('submit', async (e) => {
     const what = r.name ? `“${r.name}”` : r.firstCommand ? r.firstCommand : 'New session';
     const where = r.placing ? ` — ${placedWhere()}` : '';
     toast(`${what} is starting in ${folderBase(r.cwd)}${where}. It joins the list after your first message.`, 'ok');
-    collapseWidget();
+    doneOpening();
   } catch (err) {
     setNewError(err.message);
   } finally {

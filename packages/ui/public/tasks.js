@@ -353,7 +353,7 @@ export function createTasks(ctx) {
       });
       const where = r.placing ? ` — ${ctx.placedWhere()}` : '';
       toast(`${what} is starting in ${folderBase(r.cwd)}${where}.`, 'ok');
-      ctx.collapseWidget();
+      ctx.doneOpening();
     } catch (err) {
       toast(`Couldn't start it: ${err.message}`, 'err');
     } finally {
@@ -367,7 +367,7 @@ export function createTasks(ctx) {
     try {
       const res = await api('/api/routine/open', { method: 'POST', body: JSON.stringify({ routineId: r.id, skipPermissions: ctx.skipPerms(), ...(await ctx.placement()) }) });
       toast(res.action === 'switched' ? `Switched to ${res.title}` : `Opening ${res.title}…`, 'ok');
-      ctx.collapseWidget();
+      ctx.doneOpening();
     } catch (err) {
       if (/no session yet/.test(err.message)) ctx.openNewDialog({ firstCommand: { kind: 'routine', id: r.id }, firstCommandText: r.command });
       else toast(`Couldn't open ${r.label}: ${err.message}`, 'err');
@@ -1098,9 +1098,59 @@ export function createTasks(ctx) {
     }
   }
 
+  // ------------------------------------------------- Jira status filter
+
+  /** The status filter's value for "No task" (no Jira status is named this). */
+  const NO_TASK = '(no task)';
+  const KIND_ORDER = ['todo', 'progress', 'review', 'merged', 'ready', 'done'];
+
+  /** True when Jira is set up in Task settings — the status filter shows only then. */
+  const jiraOn = () => !!(info && info.configured && info.configured.jira);
+
+  /**
+   * Options of the status filter for these conversations: every status their
+   * tasks are in (guessed keys too, as the Tasks layout files them), in
+   * workflow order (to do → done) with how many, then No task. The current
+   * value stays listed even when nothing matches it any more.
+   * @param {object[]} sessions @param {string} current
+   */
+  function statusOptions(sessions, current) {
+    const seen = new Map();
+    let none = 0;
+    for (const s of sessions) {
+      if (!(s.task && s.task.key)) { none++; continue; }
+      const i = issueOf(rollupOf(s.task.key));
+      if (!i || !i.status) continue;
+      const e = seen.get(i.status) || { status: i.status, kind: statusKind(i), n: 0 };
+      e.n++;
+      seen.set(i.status, e);
+    }
+    if (current && current !== NO_TASK && !seen.has(current)) seen.set(current, { status: current, kind: statusKind({ status: current }), n: 0 });
+    const list = [...seen.values()].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.status.localeCompare(b.status));
+    return [
+      { value: '', label: 'All statuses' },
+      ...list.map((e) => ({ value: e.status, label: `${e.status} (${e.n})` })),
+      { value: NO_TASK, label: `No task (${none})` },
+    ];
+  }
+
+  /** Does this conversation pass the status filter `v` ('' = any)? */
+  function matchesStatus(s, v) {
+    if (!v) return true;
+    if (v === NO_TASK) return !(s.task && s.task.key);
+    const k = s.task && s.task.key;
+    const i = k ? issueOf(rollupOf(k)) : null;
+    return !!(i && i.status === v);
+  }
+
   setInterval(() => { if (!document.hidden) load().then(() => ctx.rerenderIfTasks()); }, 60_000);
 
   return {
+    jiraOn,
+    statusOptions,
+    matchesStatus,
+    /** How a status filter value reads in a chip. */
+    statusLabel: (v) => (v === NO_TASK ? 'No task' : v),
     load,
     info: () => info,
     render,

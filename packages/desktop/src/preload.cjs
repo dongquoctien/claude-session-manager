@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('csmDesktop', {
     // panel
     toggle: () => ipcRenderer.send('widget:toggle'),
     collapse: () => ipcRenderer.send('widget:collapse'),
+    // a session was opened from the list: the app folds it back if the user chose that
+    opened: () => ipcRenderer.send('widget:opened'),
+    onPrefs: (fn) => { ipcRenderer.on('widget:prefs', (_e, s) => fn(s)); },
     placeRect: () => ipcRenderer.invoke('widget:place-rect'),
     onPanel: (fn) => { ipcRenderer.on('widget:panel', (_e, s) => fn(s)); },
     onTheme: (fn) => { ipcRenderer.on('widget:theme', () => fn()); },

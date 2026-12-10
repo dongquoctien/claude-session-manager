@@ -12,6 +12,7 @@ import {
   peekBounds,
   sizeOf,
   terminalArea,
+  terminalAreaBesideButton,
 } from './widgetLayout.js';
 
 /**
@@ -31,8 +32,11 @@ import {
  *  - peek: `peek.html` — what is waiting / working, shown on hover, never
  *    focused; a click switches to that session.
  *
- * Terminals opened from the widget are placed in `terminalArea` (asked for
- * by the pages via IPC, converted to physical pixels here).
+ * After a session is opened from the list, the list stays open (default) or
+ * folds back (menu: After opening a session). Terminals go beside the list
+ * (`terminalArea`) when it stays open, beside the button
+ * (`terminalAreaBesideButton`) when it folds — asked for by the pages via
+ * IPC, converted to physical pixels here.
  *
  * @param {{ base: string, token: string, preload: string, stateFile: string,
  *           openOnStart?: boolean, onQuit: () => void }} opts
@@ -119,7 +123,9 @@ export function createWidget(opts) {
 
   const pos = () => { const [x, y] = button.getPosition(); return { x, y }; };
   const work = () => screen.getDisplayMatching(button.getBounds()).workArea;
-  const tellPanel = (isOpen) => panel.webContents.send('widget:panel', { open: isOpen, origin });
+  const tellPanel = (isOpen) => panel.webContents.send('widget:panel', { open: isOpen, origin, closeOnOpen: prefs.closeOnOpen });
+  /** The list's own wording (where a terminal will appear) follows the option. */
+  const tellPanelPrefs = () => panel.webContents.send('widget:prefs', { closeOnOpen: prefs.closeOnOpen });
   function tellButton() {
     const state = {
       open,
@@ -275,6 +281,11 @@ export function createWidget(opts) {
   ipcMain.on('widget:collapse', (e) => {
     if (e.sender === panel.webContents) closePanel();
   });
+  // A session was opened / switched to / started from the list: fold back
+  // only if the user asked for it (default: the list stays open).
+  ipcMain.on('widget:opened', (e) => {
+    if (e.sender === panel.webContents && prefs.closeOnOpen) closePanel();
+  });
 
   // --- talking to the agent (same process, over its HTTP API) ------------
   async function agent(p, init = {}) {
@@ -293,7 +304,9 @@ export function createWidget(opts) {
     } catch (e) { return new Map(); }
   }
   function placeRectPx() {
-    const area = terminalArea(pos(), work(), size());
+    // List stays open → beside it, so it never covers the terminal; list
+    // folds back → beside the button only, the terminal gets the room.
+    const area = (prefs.closeOnOpen ? terminalAreaBesideButton : terminalArea)(pos(), work(), size());
     const px = process.platform === 'win32' ? screen.dipToScreenRect(null, area) : area;
     return { x: Math.round(px.x), y: Math.round(px.y), w: Math.round(px.width), h: Math.round(px.height) };
   }
@@ -370,6 +383,13 @@ export function createWidget(opts) {
       { label: 'Routines', enabled: routines.length > 0, submenu: routines.length ? routines : [{ label: 'None', enabled: false }] },
       { label: 'New session…', click: () => newSession() },
       { type: 'separator' },
+      {
+        label: 'After opening a session',
+        submenu: [[false, 'Keep the list open'], [true, 'Close the list']].map(([v, label]) => ({
+          label, type: 'radio', checked: prefs.closeOnOpen === v,
+          click: () => { prefs.closeOnOpen = v; savePrefs(); tellPanelPrefs(); },
+        })),
+      },
       {
         label: 'Button size',
         submenu: [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) => ({
@@ -512,7 +532,7 @@ export function createWidget(opts) {
     try { fs.writeFileSync(opts.stateFile, JSON.stringify(prefs)); } catch (e) { /* not fatal */ }
   }
 
-  const CHANNELS = ['widget:press', 'widget:release', 'widget:toggle', 'widget:collapse', 'widget:menu',
+  const CHANNELS = ['widget:press', 'widget:release', 'widget:toggle', 'widget:collapse', 'widget:opened', 'widget:menu',
     'widget:hover', 'widget:peek-hover', 'widget:peek-size', 'widget:peek-done'];
   return {
     toggle,
@@ -538,7 +558,7 @@ const PEEK_WIDTH = 354;
 const PEEK_DELAY = 300;
 /** Shortcut choices (menu: Shortcut). The first is the default. */
 const SHORTCUTS = ['Control+Alt+Space', 'Control+Shift+Space', 'Control+Alt+C', 'Alt+Shift+Space'];
-const DEFAULT_PREFS = { size: 'm', fade: false, dock: false, notify: false, shortcut: SHORTCUTS[0] };
+const DEFAULT_PREFS = { size: 'm', fade: false, dock: false, notify: false, closeOnOpen: false, shortcut: SHORTCUTS[0] };
 
 /** `Control+Alt+Space` → `Ctrl+Alt+Space` for labels. @param {string} a */
 const accelLabel = (a) => a.replace(/Control/g, 'Ctrl');
@@ -559,7 +579,7 @@ function loadPrefs(file) {
   const p = { ...DEFAULT_PREFS };
   if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) { p.x = saved.x; p.y = saved.y; }
   if (['s', 'm', 'l'].includes(saved.size)) p.size = saved.size;
-  for (const k of ['fade', 'dock', 'notify']) if (typeof saved[k] === 'boolean') p[k] = saved[k];
+  for (const k of ['fade', 'dock', 'notify', 'closeOnOpen']) if (typeof saved[k] === 'boolean') p[k] = saved[k];
   if (saved.shortcut === '' || SHORTCUTS.includes(saved.shortcut)) p.shortcut = saved.shortcut;
   return p;
 }

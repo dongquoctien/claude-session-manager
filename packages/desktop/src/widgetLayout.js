@@ -31,6 +31,7 @@ const CARD_WIDTH = 440;
 const CARD_GAP = 8;        // button ↔ card
 const CARD_MARGIN = 8;     // screen edge → card
 const MIN_CARD_HEIGHT = 260;
+const NEAR_EDGE = 160;     // button this close to a side edge → keep its column free
 const MIN_TERMINAL_WIDTH = 320;
 
 /** @typedef {{ x: number, y: number, width: number, height: number }} Rect */
@@ -166,6 +167,28 @@ export function terminalArea(btn, work, size = BUTTON) {
   return freeRight >= freeLeft
     ? { x: list.x + list.width, y: work.y, width: freeRight, height: work.height }
     : { x: work.x, y: work.y, width: freeLeft, height: work.height };
+}
+
+/**
+ * Where a terminal goes when the list folds back after opening a session
+ * (menu: After opening a session → Close the list): the work area minus only
+ * the button's column when the button sits near the left or right edge, so
+ * it never covers claude's input line. The whole work area otherwise.
+ *
+ * @param {{ x: number, y: number }} btn
+ * @param {Rect} work
+ * @param {number} [size]
+ * @returns {Rect}
+ */
+export function terminalAreaBesideButton(btn, work, size = BUTTON) {
+  const c = circleOf(btn, size);
+  const right = work.x + work.width;
+  let x0 = work.x;
+  let x1 = right;
+  if (right - (c.x + c.width) <= NEAR_EDGE) x1 = c.x - EDGE_GAP;
+  else if (c.x - work.x <= NEAR_EDGE) x0 = c.x + c.width + EDGE_GAP;
+  if (x1 - x0 < MIN_TERMINAL_WIDTH) { x0 = work.x; x1 = right; }
+  return { x: x0, y: work.y, width: x1 - x0, height: work.height };
 }
 
 /**
