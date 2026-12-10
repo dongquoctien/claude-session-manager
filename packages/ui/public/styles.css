@@ -2071,3 +2071,284 @@ body.widget .toast { bottom: 24px; max-width: calc(100vw - 48px); }
 @media (prefers-reduced-motion: reduce) {
   body.widget { transition: none; }
 }
+
+/* ===== Tasks: Jira task links, status, PRs, next step (feat/task-link) ===== */
+:root {
+  --info: #74a9dd; --info-fg: var(--info); --ok-fg: var(--ok); --err-fg: var(--err); --warn-fg: var(--warn); --magenta-fg: var(--magenta);
+  --dim-2: color-mix(in srgb, var(--text-dim) 55%, var(--text)); /* secondary text that sits on a tint */
+}
+:root { --accent-fg: var(--accent); }
+:root[data-theme="light"] { --accent-fg: color-mix(in srgb, var(--accent) 76%, #000); --info: #2f6db3; --info-fg: #245a94; --ok-fg: #2b7550; --err-fg: #a83f31; --warn-fg: #7a4e0f; --magenta-fg: #7f45a8; }
+
+/* task key chip on a row (Folders / Recent layouts) */
+.task-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--text); font: 600 11px/19px ui-monospace, "Cascadia Code", Consolas, monospace;
+  cursor: pointer; white-space: nowrap;
+}
+.task-chip .icon { width: 12px; height: 12px; }
+.task-chip > .icon { color: var(--accent); }
+.task-chip:hover { border-color: var(--accent); }
+.task-chip.guess { border-style: dashed; border-color: var(--text-dim); background: transparent; color: var(--dim-2); font-weight: 500; }
+.task-chip.guess > .icon { color: var(--text-dim); }
+.task-chip .up { color: var(--dim-2); font-weight: 400; display: inline-flex; align-items: center; gap: 2px; }
+.task-chip.open { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.key-src { font-style: italic; color: var(--dim-2); }
+.mini-btn {
+  display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--border); background: var(--bg-elev);
+  color: var(--text); border-radius: 5px; font: 600 11px/20px -apple-system, "Segoe UI", sans-serif; padding: 0 7px; cursor: pointer;
+}
+.mini-btn .icon { width: 11px; height: 11px; }
+.mini-btn.ok { color: var(--ok-fg); border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
+.mini-btn.no { padding: 0 5px; }
+.row-meta .chip-wrap { display: inline-flex; align-items: center; gap: 5px; position: relative; }
+
+/* Jira status pill */
+.st { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font: 600 11px/18px -apple-system, "Segoe UI", sans-serif; white-space: nowrap; flex: none; }
+.row-meta .st { line-height: 16px; }
+.st-todo { color: var(--dim-2); box-shadow: inset 0 0 0 1px var(--border); }
+.st-progress { color: var(--info-fg); background: color-mix(in srgb, var(--info) 15%, transparent); }
+.st-merged { color: var(--magenta-fg); background: color-mix(in srgb, var(--magenta) 15%, transparent); }
+.st-review { color: var(--warn-fg); background: color-mix(in srgb, var(--warn) 17%, transparent); }
+.st-ready { color: #10261a; background: var(--ok); }               /* white on --ok was 1.97:1 */
+:root[data-theme="light"] .st-ready { color: #fff; background: var(--ok-fg); }
+.st-done { color: var(--dim-2); background: var(--bg-elev); }
+
+/* pull request chips */
+.pr-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 6px;
+  background: var(--bg-elev); border: 1px solid var(--border); font-size: 11.5px; color: var(--text); white-space: nowrap; cursor: pointer;
+}
+.pr-chip:hover { border-color: var(--accent-dim); }
+.pr-chip .icon { width: 12px; height: 12px; }
+.pr-chip .repo { font-family: ui-monospace, Consolas, monospace; }
+.pr-chip .base { color: var(--text-dim); }
+.pr-chip .state { font-weight: 600; }
+.pr-draft .icon, .pr-draft .state { color: var(--text-dim); }
+.pr-merged .icon { color: var(--magenta); } .pr-merged .state { color: var(--magenta-fg); }
+.pr-changes .icon { color: var(--err); } .pr-changes .state { color: var(--err-fg); }
+.pr-approved .icon { color: var(--ok); } .pr-approved .state { color: var(--ok-fg); }
+.pr-sum .d { color: var(--text-dim); } .pr-sum .x { color: var(--err-fg); }
+
+/* "Tasks" layout: one group per main task. Only the head line is sticky: with
+   the PR chips + next step inside it, the stuck block was 120-250px tall. */
+.task-head {
+  position: sticky; top: calc(var(--topbar-h) + var(--filterbar-h, 51px)); z-index: 5;
+  background: var(--bg); margin: 0 -18px; padding: 13px 20px 8px;
+}
+.task-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-key { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; color: var(--accent-fg); font: 700 13px ui-monospace, "Cascadia Code", Consolas, monospace; text-decoration: none; cursor: pointer; }
+.task-key:hover { text-decoration: underline; }
+.task-key .icon { width: 15px; height: 15px; }
+.task-key .icon.ext { width: 12px; height: 12px; opacity: .5; }
+.task-key:hover .icon.ext { opacity: 1; }
+.task-sum { flex: 1 1 240px; min-width: 0; font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-sum.from-title { font-weight: 500; font-style: italic; color: var(--dim-2); }
+.task-repos { display: inline-flex; align-items: center; gap: 4px; color: var(--dim-2); font: 12px ui-monospace, Consolas, monospace; }
+.task-repos .icon { width: 13px; height: 13px; }
+.task-info { margin-bottom: 8px; }
+.task-info:empty { display: none; }
+.task-prs { display: flex; gap: 6px; flex-wrap: wrap; padding-left: 21px; }
+.task-prs.sum { display: none; }
+.task-tools { display: inline-flex; align-items: center; gap: 8px; }
+.next { display: flex; align-items: center; gap: 10px; margin: 8px 0 0 21px; padding: 7px 10px; border-radius: 8px; font-size: 12.5px; }
+.next > .icon { width: 15px; height: 15px; flex: none; }
+.next .txt { flex: 1 1 auto; min-width: 0; }
+.next code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.next .btn { padding: 4px 10px; font-size: 12px; white-space: nowrap; flex: none; }
+.next.action { background: color-mix(in srgb, var(--ok) 12%, transparent); box-shadow: inset 3px 0 0 var(--ok); }
+.next.action > .icon { color: var(--ok); }
+.next.warn { background: color-mix(in srgb, var(--err) 10%, transparent); box-shadow: inset 3px 0 0 var(--err); }
+.next.warn > .icon { color: var(--err); }
+.next.wait { color: var(--text-dim); background: var(--bg-elev); }
+.task-folded {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 22px;
+  border: 1px dashed var(--border); border-radius: var(--radius); color: var(--dim-2); font-size: 13px;
+}
+.task-folded > .icon { color: var(--ok); }
+.task-folded .grow { flex: 1 1 auto; }
+.task-folded .btn { padding: 4px 10px; font-size: 12px; }
+.group-label.notask { color: var(--dim-2); font-family: inherit; }
+.group-head .notask-icon { color: var(--text-dim); }
+/* count of tasks with a next step, on the "Tasks" layout button (also when icon-only) */
+.seg-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--ok); color: #10261a; font: 700 10px/1 -apple-system, "Segoe UI", sans-serif; }
+:root[data-theme="light"] .seg-count { background: var(--ok-fg); color: #fff; }
+.sync { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--dim-2); white-space: nowrap; }
+.sync .icon { width: 13px; height: 13px; }
+
+/* Narrow (pinned window ~480px, desktop widget 440px): same breakpoint as the app. */
+@media (max-width: 600px) {
+  .task-head { margin: 0 -10px; padding: 10px 12px 6px; }
+  .task-sum { flex-basis: 100%; order: 9; font-size: 13px; }
+  .task-repos { display: none; }
+  .task-prs { padding-left: 0; }
+  .task-prs.full { display: none; }
+  .task-prs.sum { display: flex; }
+  .next { margin-left: 0; padding: 6px 8px; font-size: 12px; flex-wrap: wrap; row-gap: 6px; }
+  .next .txt { flex: 1 1 calc(100% - 60px); }
+  .next .btn { margin-left: auto; }
+  .task-folded { padding: 10px 12px; }
+  .topbar .sync { display: none; }                        /* the gear's tooltip has the time */
+  .topbar .actions { flex-wrap: wrap; justify-content: flex-end; }
+}
+/* desktop widget header: [search][+ New]  /  [x] skip [ ] fork ... [Jira 2m][gear][rescan] */
+body.widget .topbar .sync { display: inline-flex; }
+body.widget .topbar .task-tools { order: 5; margin-left: auto; }
+body.widget .topbar #refresh { order: 6; margin-left: 0; }
+/* "Link task" button on a row (shown on hover, like the star) */
+.row-tag {
+  flex: none; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border: none; border-radius: 6px; background: transparent; color: var(--text-dim); cursor: pointer; opacity: 0; margin-left: 2px;
+}
+.row:hover .row-tag { opacity: .8; }
+.row-tag:hover { background: var(--bg-elev); color: var(--accent); opacity: 1; }
+.row.guessed .row-title { color: var(--text); }
+
+/* chip menu (reuses the dropdown look) */
+.chip-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 250px; }
+.chip-menu .dropdown-option .icon { width: 14px; height: 14px; color: var(--text-dim); }
+.chip-menu .dropdown-option.danger { color: var(--err-fg); }
+.chip-menu .dropdown-option.danger .icon { color: var(--err); }
+.chip-menu .sep { height: 1px; background: var(--border); margin: 4px 2px; }
+
+/* dialogs */
+.modal-link { width: min(520px, calc(100vw - 24px)); }
+.modal-settings { width: min(720px, calc(100% - 40px)); max-height: calc(100% - 40px); overflow-y: auto; }
+/* long dialog: Save / Cancel stay visible while scrolling */
+.modal-settings .modal-actions { position: sticky; bottom: -22px; z-index: 2; margin: 20px -22px -22px; padding: 14px 22px; background: var(--bg-elev); border-top: 1px solid var(--border); }
+.conv-card { padding: 9px 11px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.conv-card .t { font-weight: 600; }
+.conv-card .m { display: flex; gap: 12px; font-size: 12px; color: var(--dim-2); margin-top: 2px; }
+.conv-card .m .f { color: var(--accent-fg); font-family: ui-monospace, Consolas, monospace; display: inline-flex; gap: 4px; align-items: center; }
+.conv-card .m .b { color: var(--magenta-fg); display: inline-flex; gap: 4px; align-items: center; }
+.conv-card .icon { width: 13px; height: 13px; }
+.preview-card { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.preview-card .l1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.preview-card .l2 { font-weight: 600; margin-top: 4px; }
+.preview-card .l3 { font-size: 12px; color: var(--dim-2); margin-top: 4px; }
+.hint { font-size: 12px; color: var(--text-dim); margin-top: 6px; }
+.hint .icon { width: 13px; height: 13px; }
+.sugg { display: flex; flex-wrap: wrap; gap: 6px; }
+.sugg .task-chip { line-height: 22px; }
+.modal-actions.split { justify-content: space-between; }
+.modal-actions .right { display: flex; gap: 10px; }
+.btn-text-danger { background: transparent; border-color: transparent; color: var(--err-fg); padding-left: 4px; }
+.task-select { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg); border: 1px solid var(--accent); border-radius: 8px; cursor: pointer; }
+.task-select .task-key { font-size: 12.5px; }
+.task-select .grow { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-select .grow.from-title { font-style: italic; color: var(--text-dim); }
+.task-select .dropdown-caret { width: 14px; height: 14px; color: var(--text-dim); }
+.recent-tag { flex: none; font: 600 10.5px/16px ui-monospace, Consolas, monospace; color: var(--text); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 5px; padding: 0 5px; }
+.set-sec { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.set-sec:first-of-type { margin-top: 4px; padding-top: 0; border-top: 0; }
+.set-sec h3 { margin: 0 0 2px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+.set-sec h3 .icon { color: var(--accent); }
+.set-sec .desc { font-size: 12px; color: var(--text-dim); margin: 0 0 4px; }
+.set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+.inline-row { display: flex; gap: 8px; align-items: center; }
+.inline-row .field-input { flex: 1 1 auto; }
+.inline-row .btn { padding: 7px 12px; flex: none; }
+.ok-line { display: inline-flex; align-items: center; gap: 5px; color: var(--ok-fg); font-size: 12px; margin-top: 6px; }
+.ok-line .icon { width: 13px; height: 13px; }
+.pill-edit { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.pill-edit .p { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 8px; border-radius: 6px; background: var(--bg-elev); border: 1px solid var(--border); font: 12px ui-monospace, Consolas, monospace; }
+.pill-edit .p .icon { width: 12px; height: 12px; color: var(--text-dim); }
+.pill-edit .add { color: var(--text-dim); font-size: 12px; padding: 1px 6px; display: inline-flex; align-items: center; gap: 3px; }
+.pill-edit .add .icon { width: 12px; height: 12px; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 4px; }
+.rules { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.rules th { text-align: left; color: var(--text-dim); font-weight: 600; padding: 5px 6px; border-bottom: 1px solid var(--border); }
+.rules td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.rules code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* Routines row (top of the Tasks layout) + routine tag on a row */
+.routine-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 12px 0 2px; }
+.routine-row > .lbl { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--text-dim); margin-right: 2px; }
+.routine-row > .lbl .icon { width: 13px; height: 13px; }
+.routine-row > .grow { flex: 1 1 auto; }
+.routine-row > .btn { padding: 4px 10px; font-size: 12px; }
+.routine-row > .btn .icon { width: 13px; height: 13px; }
+.routine-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.routine-chip:has(.more) { padding-right: 4px; }
+.routine-chip:hover { border-color: var(--accent-dim); }
+.routine-chip .when { font-weight: 400; color: var(--dim-2); font-size: 11px; }
+.routine-chip .more { display: inline-flex; border-left: 1px solid var(--border); padding-left: 3px; color: var(--text-dim); }
+.routine-chip .more .icon { width: 12px; height: 12px; }
+.routine-tag { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border); color: var(--dim-2); font: 600 11px/19px -apple-system, "Segoe UI", sans-serif; white-space: nowrap; }
+.routine-tag .icon { width: 12px; height: 12px; }
+.multi-note { display: inline-flex; align-items: center; gap: 4px; color: var(--dim-2); font-size: 11.5px; font-style: italic; white-space: nowrap; }
+.multi-note .icon { width: 12px; height: 12px; }
+
+/* related issues, sessions removed by Claude Code */
+.rel-wrap { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.rel-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 5px; border: 1px dashed var(--border); color: var(--dim-2); font: 500 11px/18px ui-monospace, Consolas, monospace; white-space: nowrap; cursor: pointer; }
+.rel-chip .icon { width: 11px; height: 11px; }
+.removed-line { display: flex; align-items: center; gap: 7px; margin: 2px 0 6px; padding: 7px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--dim-2); font-size: 12px; font-style: italic; }
+.removed-line .icon { width: 13px; height: 13px; flex: none; }
+@media (max-width: 600px) {
+  .routine-row .when { display: none; }
+}
+
+/* Filter bar: only pinned filters + "Filters" (popover) */
+
+/* Tasks: pieces the mockup drew as static spans, here real controls */
+.task-tools { display: inline-flex; align-items: center; gap: 8px; }
+button.sync { border: 0; background: none; padding: 4px 2px; cursor: pointer; font: inherit; font-size: 12px; }
+button.sync:hover { color: var(--text); }
+button.sync.err { color: var(--err-fg); }
+button.task-chip { appearance: none; margin: 0; }
+button.task-chip:focus-visible, .routine-chip button:focus-visible, .mini-btn:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: 1px; }
+.mini-btn:disabled { opacity: 0.5; cursor: default; }
+.routine-chip button { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.routine-chip { position: relative; }
+.routine-chip .chip-menu { min-width: 280px; max-width: 420px; }
+.next .btn .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.next .btn:disabled { opacity: 0.6; }
+.task-setup { margin: 12px 0 4px; }
+.task-setup > .icon { color: var(--accent); }
+.hint.err, .hint .err { color: var(--err-fg); }
+.hint .icon { vertical-align: -2px; color: var(--ok); }
+.hint code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.new-task-info { margin-top: 4px; min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-task-info .st { margin-right: 4px; }
+.new-fc { margin-top: 2px; }
+.new-fc-line { display: flex; align-items: center; gap: 8px; }
+.new-fc-line code { flex: 1 1 auto; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font: 12.5px ui-monospace, Consolas, monospace; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-recent-item .recent-tag { margin-left: auto; }
+.new-recent-item .recent-tag + .new-recent-when { margin-left: 8px; }
+/* settings */
+.pill-edit { align-items: center; min-height: 36px; box-sizing: border-box; }
+.pill-input { flex: 1 1 90px; min-width: 70px; border: 0; outline: 0; background: transparent; color: var(--text); font: 12.5px ui-monospace, Consolas, monospace; padding: 2px 4px; }
+.pill-x { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-dim); cursor: pointer; }
+.pill-x:hover { color: var(--err-fg); background: var(--bg-row-hover); }
+.pill-x .icon { width: 12px; height: 12px; }
+.routines-table .pill-x .icon { width: 14px; height: 14px; }
+.rules .field-input { padding: 4px 8px; font-size: 12px; width: 100%; box-sizing: border-box; }
+.rules td.dim { color: var(--text-dim); }
+.routines-table td:first-child { width: 55%; }
+.routines-table .col-x { width: 28px; }
+.btn-add { margin-top: 8px; padding: 4px 10px; font-size: 12px; }
+.btn-add .icon { width: 13px; height: 13px; }
+.status-grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; font-size: 12.5px; color: var(--dim-2); }
+.set-idle { margin-top: 8px; }
+.set-branches { margin-top: 4px; }
+#set-token-state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+#set-token-state .btn-text-danger { padding: 0 4px; font-size: 12px; }
+.secure span { flex: 1 1 auto; }
+@media (max-width: 600px) {
+  .set-grid { grid-template-columns: 1fr; }
+  .status-grid { grid-template-columns: 1fr; }
+  .rules thead { display: none; }
+  .rules tr { display: grid; grid-template-columns: 1fr; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .rules td { border: 0; padding: 2px 0; }
+  .routines-table tr { grid-template-columns: 1fr 1fr 28px; gap: 6px; }
+  .routines-table td:first-child { width: auto; }
+}
+.task-line .task-new { flex: none; padding: 2px 4px; opacity: 0.7; }
+.task-line .task-new:hover, .task-line .task-new:focus-visible { opacity: 1; }
+/* Task pieces toggled with the hidden attribute (their display rules would win otherwise) */
+.sync[hidden], .seg-count[hidden], .new-fc[hidden], .preview-card[hidden], .btn[hidden], #link-sugg-wrap[hidden] { display: none !important; }
+.pr-chip.pr-more { color: var(--dim-2); cursor: default; }
+.task-line .grow-gap { flex: 1 1 auto; }
