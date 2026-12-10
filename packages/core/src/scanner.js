@@ -8,8 +8,8 @@ import { sessionNameMap } from './sessionNames.js';
 import { readSessionRecords, liveSessionMap } from './liveSessions.js';
 import { readState } from './state.js';
 import { readSettings } from './settings.js';
-import { detectTask, keyFinder } from './tasks.js';
-import { cachedBranches } from './branchHistory.js';
+import { detectTask, keyFinder, taskBranchOf } from './tasks.js';
+import { cachedBranches, cachedCwds } from './branchHistory.js';
 import { MetricsCache, resolveActivity, isActive, bucketTokenSeries, Activity } from './metrics.js';
 
 /**
@@ -30,6 +30,8 @@ import { MetricsCache, resolveActivity, isActive, bucketTokenSeries, Activity } 
  * @property {import('./liveSessions.js').LiveInfo|null} live
  *           set while a `claude` process has this conversation open
  * @property {import('./tasks.js').TaskInfo|null} task
+ * @property {{name: string, via: 'branch'|'worktree'}|null} [taskBranch]  branch (or worktree) its task's
+ *           work was done on, when `branch` (where it ended) doesn't name the task
  *           the Jira task it belongs to (or its routine), from tasks.js
  * @property {string|null} firstCommand  slash command it was started with
  */
@@ -149,6 +151,9 @@ export async function scanSessions(opts = {}) {
       firstCommand: meta.firstCommand,
       branches: known ? (meta.gitBranch ? [...known, meta.gitBranch] : known) : null,
     }, taskCtx);
+    const taskBranch = task && task.key
+      ? taskBranchOf({ branch: meta.gitBranch, branches: known, cwds: [...(cachedCwds(file) || []), ...(meta.cwd ? [meta.cwd] : [])] }, [task.key])
+      : null;
 
     /** @type {Session} */
     return {
@@ -167,6 +172,7 @@ export async function scanSessions(opts = {}) {
       favorite: favorites.has(id),
       live: live.get(id) || null,
       task,
+      taskBranch,
       firstCommand: meta.firstCommand ? meta.firstCommand.name : null,
     };
   });

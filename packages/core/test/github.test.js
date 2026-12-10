@@ -17,17 +17,43 @@ test('parsePrs ties each PR to the key in its branch, else its title', () => {
   assert.equal(prs[2].base, 'main');
 });
 
-test('fetchMyPrs: one gh api graphql call, read-only, repos validated', async () => {
+test('fetchMyPrs: open PRs in one search, closed ones per repo, newest first, every page', async () => {
   const calls = [];
-  const execFile = (cmd, args, opts, cb) => { calls.push([cmd, args]); cb(null, JSON.stringify(sample), ''); };
-  const r = await fetchMyPrs({ repos: ['o/oh-api', 'bad repo; rm'], projectKeys: ['ELS'] }, { execFile });
+  const pr = (n, state, base = 'master') => ({ number: n, title: `ELS-${n} x`, url: 'u', isDraft: false, state, headRefName: `ELS-${n}-b`, baseRefName: base, repository: { nameWithOwner: 'o/oh-api' } });
+  const execFile = (cmd, args, opts, cb) => {
+    calls.push([cmd, args]);
+    const q = args.find((x) => x.startsWith('q='));
+    const after = (args.find((x) => x.startsWith('after=')) || '').slice(6);
+    if (/is:open/.test(q)) return cb(null, JSON.stringify(sample), '');
+    // closed, o/oh-api: two pages (the second only with the cursor); o/web: one
+    if (/repo:o\/oh-api$/.test(q) && !after) return cb(null, JSON.stringify({ data: { search: { pageInfo: { hasNextPage: true, endCursor: 'C1' }, nodes: [pr(1, 'MERGED'), pr(2, 'CLOSED')] } } }), '');
+    if (/repo:o\/oh-api$/.test(q) && after === 'C1') return cb(null, JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false, endCursor: 'C2' }, nodes: [pr(3, 'MERGED', 'develop')] } } }), '');
+    return cb(null, JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false }, nodes: [] } } }), '');
+  };
+  const r = await fetchMyPrs({ repos: ['o/oh-api', 'bad repo; rm', 'o/web'], projectKeys: ['ELS', 'DBZ'] }, { execFile });
   assert.equal(r.ok, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], 'gh');
-  assert.deepEqual(calls[0][1].slice(0, 2), ['api', 'graphql']);
-  const q = calls[0][1].find((a) => a.startsWith('q='));
-  assert.match(q, /is:pr author:@me updated:>=\d{4}-\d{2}-\d{2} repo:o\/oh-api$/);
-  assert.ok(!calls[0][1].some((a) => /mutation/.test(a)));
+  assert.deepEqual(r.prs.map((p) => p.number).sort((x, y) => x - y), [1, 2, 3, 7, 1866, 1890]);
+  assert.ok(calls.every(([cmd, args]) => cmd === 'gh' && args[0] === 'api' && args[1] === 'graphql'));
+  assert.ok(!calls.some(([, args]) => args.some((x) => /mutation/.test(x))));
+  const qs = calls.map(([, args]) => args.find((x) => x.startsWith('q=')));
+  assert.equal(qs.filter((q) => /is:open/.test(q)).length, 1);
+  assert.match(qs.find((q) => /is:open/.test(q)), /^q=is:pr is:open author:@me repo:o\/oh-api repo:o\/web$/);
+  const closed = qs.filter((q) => /is:closed/.test(q));
+  assert.equal(closed.length, 3, 'oh-api twice (two pages), web once');
+  assert.ok(closed.every((q) => /updated:>=\d{4}-\d{2}-\d{2} sort:updated-desc repo:o\/(oh-api|web)$/.test(q)));
+  assert.ok(!qs.some((q) => /bad repo/.test(q)));
+});
+
+test('fetchMyPrs: a failed page fails the whole fetch (no partial list)', async () => {
+  const execFile = (cmd, args, opts, cb) => {
+    if (args.some((x) => x.startsWith('after='))) { const e = new Error('rate limited'); return cb(e, '', 'API rate limit exceeded'); }
+    if (args.some((x) => /is:open/.test(x))) return cb(null, JSON.stringify(sample), '');
+    return cb(null, JSON.stringify({ data: { search: { pageInfo: { hasNextPage: true, endCursor: 'C1' }, nodes: [] } } }), '');
+  };
+  const r = await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ELS'] }, { execFile });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.prs, []);
+  assert.match(r.error, /rate limit/);
 });
 
 test('no repos -> no call; gh missing -> reported, not thrown', async () => {

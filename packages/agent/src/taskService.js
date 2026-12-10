@@ -13,6 +13,8 @@ import {
   readState,
   updateState,
   trashDir,
+  cachedCwds,
+  worktreeName,
 } from '@csm/core';
 
 /**
@@ -242,7 +244,22 @@ export function createTaskService(deps = {}) {
       const issue = own || (child ? { key: rk, summary: child.parent.summary, status: child.parent.status, type: child.parent.type, subtask: false, parent: null, links: [] } : null);
       const status = issue ? issue.status : null;
       const finished = isFinished(status);
-      const taskPrs = prs.list.filter((p) => p.key && g.keys.has(p.key));
+      let taskPrs = prs.list.filter((p) => p.key && g.keys.has(p.key));
+      if (!taskPrs.length) {
+        // A follow-up task done on another task's branch (its conversation
+        // worked in that task's worktree): that branch's PRs carry its code.
+        // Without this, a task whose fix went out with ELS-1's PRs said "no
+        // PR to master yet". Marked `via` so the page says whose they are.
+        const worked = new Set();
+        for (const s of g.sessions) for (const c of cachedCwds(s.file) || []) { const w = worktreeName(c); if (w) worked.add(w.toLowerCase()); }
+        if (worked.size) {
+          for (const p of prs.list) {
+            const h = (p.head || '').toLowerCase();
+            const w = [...worked].find((x) => h === x || h.startsWith(`${x}-`));
+            if (w) taskPrs.push({ ...p, via: p.head.slice(0, w.length) });
+          }
+        }
+      }
       const worktrees = [];
       const mains = new Set();
       if (finished) {
@@ -254,14 +271,25 @@ export function createTaskService(deps = {}) {
           }
         }
       }
-      const hasBranch = g.sessions.some((s) => s.branch && [...g.keys].some((k) => s.branch.toUpperCase().includes(k)));
+      const onBranch = (s) => !!s.taskBranch || (!!s.branch && [...g.keys].some((k) => s.branch.toUpperCase().includes(k)));
+      const hasBranch = g.sessions.some(onBranch);
       const next = nextStep({ key: rk, status, prs: taskPrs, finished, worktrees, hasBranch }, settings.rules);
       if (next && next.kind === 'action' && !finished) actionable += 1;
-      // Folder to run the next step's command in: the newest of its sessions
-      // whose folder still exists (prefer one in the PR's repo).
-      const live = g.sessions.filter((s) => s.cwdExists).sort((a, b) => b.mtime - a.mtime);
+      // Conversation to run the next step's command in: the one that did the
+      // task's work — it knows the branch and the worktree, while a new
+      // session in the main checkout (what the button used to start) has to
+      // guess, and opened the PR from develop. Ranked: worked on a branch /
+      // worktree of the task > worked in any worktree (a follow-up task done
+      // on another task's branch) > running now > in the PR's repo; then the
+      // newest. Only conversations whose folder still exists.
       const repoName = next && next.repo ? next.repo.split('/').pop().toLowerCase() : null;
-      const runIn = (repoName && live.find((s) => (s.cwd || '').toLowerCase().includes(repoName))) || live[0] || null;
+      const inWorktree = (s) => (cachedCwds(s.file) || []).some((c) => worktreeName(c));
+      const rank = (s) => (onBranch(s) ? 8 : 0) + (inWorktree(s) ? 4 : 0) + (s.live ? 2 : 0)
+        + (repoName && (s.cwd || '').toLowerCase().includes(repoName) ? 1 : 0);
+      const runIn = g.sessions.filter((s) => s.cwdExists)
+        .map((s) => ({ s, r: rank(s) }))
+        .sort((a, b) => b.r - a.r || b.s.mtime - a.s.mtime)
+        .map((x) => x.s)[0] || null;
       const removed = [];
       for (const k of g.keys) removed.push(...removedOf(history[k], present, trashed));
       tasks[rk] = {
@@ -271,7 +299,7 @@ export function createTaskService(deps = {}) {
         finished,
         prs: taskPrs.map(({ key, ...p }) => p),
         next,
-        runIn: runIn ? { id: runIn.id, slug: runIn.projectSlug, cwd: runIn.cwd } : null,
+        runIn: runIn ? { id: runIn.id, slug: runIn.projectSlug, cwd: runIn.cwd, title: runIn.title, live: !!runIn.live } : null,
         worktrees,
         cleanupIn: [...mains],
         removed: removed.sort((a, b) => b.lastAt - a.lastAt).slice(0, 50),

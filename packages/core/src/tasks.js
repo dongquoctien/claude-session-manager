@@ -162,6 +162,53 @@ export function detectTask(s, ctx) {
 }
 
 /**
+ * Worktree a folder is in: the path segment right after a `worktree`,
+ * `worktrees` or `.worktrees` folder (Claude Code puts its own in
+ * `.claude/worktrees/<name>`). Null for any other folder.
+ * @param {string|null|undefined} cwd
+ * @returns {string|null}
+ */
+export function worktreeName(cwd) {
+  if (!cwd) return null;
+  const parts = String(cwd).split(/[\\/]+/).filter(Boolean);
+  for (let i = 0; i < parts.length - 1; i++) if (/^\.?worktrees?$/i.test(parts[i])) return parts[i + 1];
+  return null;
+}
+
+/**
+ * The branch a conversation filed under a task did that task's work on, for
+ * when the branch it ended on says nothing about the task — it went back to
+ * develop after opening the PRs (8 of 27 task conversations, measured), or
+ * it cd'd into the task's worktree, where Claude Code keeps writing the
+ * branch it was started on. A branch from its history wins over a worktree
+ * folder; among several (`X`, `X-develop`, `X-staging`) the one the others
+ * extend, else the first seen.
+ * @param {{ branch?: string|null, branches?: string[]|null, cwds?: string[]|null }} s
+ * @param {string[]} keys  the task's keys
+ * @returns {{ name: string, via: 'branch'|'worktree' }|null}
+ *   null when the latest branch already names the task, or nothing does
+ */
+export function taskBranchOf(s, keys) {
+  const res = (keys || []).filter((k) => TASK_KEY_RE.test(k)).map((k) => new RegExp(`(^|[^A-Za-z0-9])${escapeRe(k)}(?![0-9])`, 'i'));
+  const names = (x) => typeof x === 'string' && res.some((re) => re.test(x));
+  if (!res.length || names(s.branch)) return null;
+  const pick = (list) => {
+    const c = [...new Set(list.filter(names))];
+    let best = null;
+    let most = -1;
+    for (const x of c) {
+      const n = c.filter((y) => y !== x && y.toLowerCase().startsWith(x.toLowerCase())).length;
+      if (n > most) { best = x; most = n; }
+    }
+    return best;
+  };
+  const b = pick(s.branches || []);
+  if (b) return { name: b, via: 'branch' };
+  const w = pick((s.cwds || []).map(worktreeName));
+  return w ? { name: w, via: 'worktree' } : null;
+}
+
+/**
  * Routine id for a first command (`/review-pr` matches a routine listing it).
  * @param {{name: string}|null|undefined} cmd
  * @param {import('./settings.js').Routine[]} routines

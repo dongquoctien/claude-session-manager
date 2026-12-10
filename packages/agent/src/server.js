@@ -565,6 +565,20 @@ async function handleOpen(res, body, findForAction, pipFree) {
   }
   if (!match.cwd) return send(res, 422, { error: 'session has no cwd' });
 
+  // A task's next step (Tasks layout): run it in the conversation that did
+  // the task's work, which knows its branch and worktree. Only a reference
+  // comes in ({kind: 'rule', id, key}); the text is built from the settings.
+  // Not running → resumed with the command as its next message; running →
+  // switched to (the page has copied the command to paste there).
+  let prompt = null;
+  if (body && body.command) {
+    const settings = readSettings();
+    const c = body.command;
+    const key = c && typeof c.key === 'string' ? parseTaskInput(c.key, settings.projectKeys) : null;
+    prompt = c && c.kind === 'rule' && key ? buildFirstCommand(settings, { kind: 'rule', id: c.id, key }, key) : null;
+    if (!prompt) return send(res, 400, { error: 'That command is not set up in Task settings.' });
+  }
+
   // Already running → switch to its window instead of a second `claude
   // --resume` on the same transcript; otherwise resume in a new terminal.
   // openSession reads the live registry fresh (the scan above may be cached).
@@ -579,6 +593,7 @@ async function handleOpen(res, body, findForAction, pipFree) {
     // Sessions list pinned / desktop widget: put the terminal in its place.
     place: !!(body && body.place),
     ...placement(body, pipFree),
+    ...(prompt ? { prompt, fork: false } : {}),
   });
 
   const common = {
@@ -589,6 +604,7 @@ async function handleOpen(res, body, findForAction, pipFree) {
     cwdExists: match.cwdExists,
     pid: r.live ? r.live.pid : null,
     live: r.live || null,
+    ...(prompt ? { command: prompt } : {}),
   };
   if (r.dryRun) {
     return send(res, 200, { dryRun: true, ...common, terminal: r.terminal, cmd: r.cmd, args: r.args });

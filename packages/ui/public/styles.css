@@ -449,7 +449,16 @@ html, body {
   gap: 4px;
   color: var(--magenta);
 }
-.row-meta .branch .icon { width: 13px; height: 13px; }
+.row-meta .branch .icon { width: 13px; height: 13px; flex: none; }
+/* Task branch + where the conversation is now. Keeps its size (the folder is
+   what shrinks on a one-line meta row); capped at the line's width, where the
+   name shortens (…). A last branch that doesn't name the row's task is greyed
+   (develop, master, detached HEAD). */
+.row-meta .branch { min-width: 0; max-width: 100%; }
+.row-meta .branch .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-meta .branch .now { flex: none; color: var(--dim-2); font-style: italic; }
+.row-meta .branch .now::before { content: '\00b7'; margin: 0 4px 0 1px; font-style: normal; }
+.row-meta .branch.dim { color: var(--text-dim); }
 /* Folder note on each row in the flat "Recent" layout (replaces the group
    header). The only part of the meta line allowed to shrink, so a long path
    ellipsizes instead of pushing branch/time off the row. */
@@ -2114,8 +2123,12 @@ body.widget .toast { bottom: 24px; max-width: calc(100vw - 48px); }
 .mini-btn .icon { width: 11px; height: 11px; }
 .mini-btn.ok { color: var(--ok-fg); border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
 .mini-btn.no { width: 22px; padding: 0; }            /* square, as tall as Confirm (it was 13px: icon only) */
-.row-meta .chip-wrap { display: inline-flex; align-items: center; gap: 5px; position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; }
-/* The chip and its buttons keep their size; only the "guessed from …" note shortens. */
+/* Keeps its size like the rest of the meta line (only the folder shrinks): it
+   was allowed to shrink (0.5.0) and then drew past its box, over the folder
+   ("4 task branches · not filed" on top of the path). Capped at the line's
+   width instead: on a narrow card the meta line wraps, the wrap gets a line
+   of its own, and inside it only the "guessed from …" note shortens. */
+.row-meta .chip-wrap { display: inline-flex; align-items: center; gap: 5px; position: relative; min-width: 0; max-width: 100%; }
 .row-meta .chip-wrap > * { flex: none; }
 .row-meta .chip-wrap > .key-src { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -2365,4 +2378,7 @@ button.task-chip:focus-visible, .routine-chip button:focus-visible, .mini-btn:fo
 /* Task pieces toggled with the hidden attribute (their display rules would win otherwise) */
 .sync[hidden], .seg-count[hidden], .new-fc[hidden], .preview-card[hidden], .btn[hidden], #link-sugg-wrap[hidden] { display: none !important; }
 .pr-chip.pr-more { color: var(--dim-2); cursor: default; }
+.pr-via { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; color: var(--dim-2); font-size: 11.5px; font-style: italic; }
+.pr-via .icon { width: 12px; height: 12px; flex: none; color: var(--magenta); }
+.pr-via > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-line .grow-gap { flex: 1 1 auto; }

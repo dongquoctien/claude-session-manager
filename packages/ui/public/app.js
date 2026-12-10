@@ -579,12 +579,7 @@ function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
     meta.appendChild(folder);
     if (!s.cwdExists) meta.appendChild(missingBadge());
   }
-  if (s.branch) {
-    const branch = el('span', 'branch');
-    branch.appendChild(icon('git-branch'));
-    branch.appendChild(el('span', null, s.branch));
-    meta.appendChild(branch);
-  }
+  if (s.branch || s.taskBranch) meta.appendChild(branchLabel(s));
   meta.appendChild(el('span', 'when', timeAgo(s.mtime)));
   meta.appendChild(el('span', 'id', s.id.slice(0, 8)));
   if (s.titleSource !== 'aiTitle') {
@@ -1010,6 +1005,35 @@ function paintStatusFilter(sessions) {
     dd.setOptions(opts);
     dd.value = cur;
   }
+}
+
+/**
+ * Branch on a row. For a conversation filed under a task, the branch it ended
+ * on often says nothing about the task (back on develop after opening the
+ * PRs; or still the branch of the folder claude was started in, while the
+ * work went on in a worktree): show the branch / worktree its work was done
+ * on (`taskBranch`, from the server), then where it is now. A last branch
+ * that doesn't name the task is greyed; a bare "HEAD" is a detached HEAD.
+ * @param {*} s
+ */
+function branchLabel(s) {
+  const span = el('span', 'branch');
+  span.appendChild(icon('git-branch'));
+  const now = s.branch === 'HEAD' ? 'detached HEAD' : s.branch;
+  const key = s.task && s.task.key;
+  if (s.taskBranch) {
+    span.appendChild(el('span', 'name', s.taskBranch.name));
+    if (now) span.appendChild(el('span', 'now', `now ${now}`));
+    const where = s.taskBranch.via === 'worktree' ? `Worked in the worktree ${s.taskBranch.name}` : `Worked on ${s.taskBranch.name}`;
+    span.title = now ? `${where}; the conversation is now on ${now}` : where;
+  } else {
+    span.appendChild(el('span', 'name', now));
+    if (key && !now.toUpperCase().includes(key)) {
+      span.classList.add('dim');
+      span.title = `${now}: not a branch of ${key}`;
+    }
+  }
+  return span;
 }
 
 function populateBranches(branches) {
