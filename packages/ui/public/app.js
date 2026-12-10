@@ -258,6 +258,9 @@ function createDropdown(rootId) {
 
 const $branchFilter = createDropdown('branch-dd');
 $branchFilter.setOptions([{ value: '', label: 'All branches' }]);
+// The same branch filter inside the "Filters" popover; the two stay in sync.
+const $branchFilterPop = createDropdown('branch-dd-pop');
+$branchFilterPop.setOptions([{ value: '', label: 'All branches' }]);
 
 // --- confirm modal (replaces window.confirm) ------------------------------
 
@@ -909,11 +912,11 @@ async function refresh() {
 
 function populateBranches(branches) {
   const cur = $branchFilter.value;
-  $branchFilter.setOptions([
-    { value: '', label: 'All branches' },
-    ...branches.map((b) => ({ value: b, label: b })),
-  ]);
-  $branchFilter.value = cur;
+  const opts = [{ value: '', label: 'All branches' }, ...branches.map((b) => ({ value: b, label: b }))];
+  for (const dd of [$branchFilter, $branchFilterPop]) {
+    dd.setOptions(opts);
+    dd.value = cur;
+  }
 }
 
 // --- keyboard nav ---------------------------------------------------------
@@ -977,15 +980,17 @@ $refresh.addEventListener('click', refresh);
 
 // --- filter bar -----------------------------------------------------------
 
-for (const chip of $chips) {
-  chip.addEventListener('click', () => {
-    activeFilter = chip.dataset.filter;
-    for (const c of $chips) c.setAttribute('aria-pressed', String(c === chip));
-    refresh();
-  });
+/** One of All / Running / Favorites / Last 7 days (they exclude each other). */
+function setFilter(f) {
+  activeFilter = f;
+  for (const c of $chips) c.setAttribute('aria-pressed', String(c.dataset.filter === f));
+  paintFilters();
+  refresh();
 }
-$branchFilter.onChange(refresh);
-$hideOrphans.addEventListener('change', refresh);
+for (const chip of $chips) chip.addEventListener('click', () => setFilter(chip.dataset.filter));
+$branchFilter.onChange((v) => { $branchFilterPop.value = v; paintFilters(); refresh(); });
+$branchFilterPop.onChange((v) => { $branchFilter.value = v; paintFilters(); refresh(); });
+$hideOrphans.addEventListener('change', () => { paintFilters(); refresh(); });
 // Fork always opens a new terminal, so "Switch to" labels flip back to "Open".
 $fork.addEventListener('change', applyLive);
 
@@ -1000,6 +1005,149 @@ function syncFilterbarHeight() {
 // floating window gets its own while the bar lives there (see pinSessions).
 const filterbarObserver = new ResizeObserver(syncFilterbarHeight);
 filterbarObserver.observe($filterbar);
+
+// --- filter picker: which filters show in the bar -------------------------
+// Every filter lives in the "Filters" popover; only the pinned ones also show
+// in the bar. A filter that is on but not pinned shows as a chip with an x, so
+// the list is never narrowed without it being visible.
+
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'branch', 'orphans', 'select'];
+const DEFAULT_PINNED = ['all', 'running', 'fav'];
+const PINNED_KEY = 'csm-filters-pinned';
+const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', orphans: 'Hide missing', select: 'Multi-select' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', branch: 'git-branch', orphans: 'folder', select: 'check' };
+
+function loadPinned() {
+  try {
+    const v = JSON.parse(localStorage.getItem(PINNED_KEY));
+    if (Array.isArray(v)) return new Set(v.filter((k) => FILTER_KEYS.includes(k)));
+  } catch (e) { /* fall back to the default */ }
+  return new Set(DEFAULT_PINNED);
+}
+let pinnedFilters = loadPinned();
+function savePinned() {
+  try { localStorage.setItem(PINNED_KEY, JSON.stringify(FILTER_KEYS.filter((k) => pinnedFilters.has(k)))); } catch (e) { /* ignore */ }
+}
+
+const $filtersWrap = document.getElementById('filters-wrap');
+const $filtersBtn = document.getElementById('filters-btn');
+const $filtersPop = document.getElementById('filters-pop');
+const $filtersCount = document.getElementById('filters-count');
+const $filterActive = document.getElementById('filter-active');
+const $hideOrphansPop = document.getElementById('hide-orphans-pop');
+const $selTogglePop = document.getElementById('select-toggle-pop');
+const $barFilters = [...$filterbar.querySelectorAll(':scope > [data-fkey]')];
+
+function isFilterOn(k) {
+  if (k === 'branch') return !!$branchFilter.value;
+  if (k === 'orphans') return $hideOrphans.checked;
+  if (k === 'select') return selectMode;
+  return activeFilter === k;
+}
+
+function turnFilterOff(k) {
+  if (k === 'branch') {
+    $branchFilter.value = '';
+    $branchFilterPop.value = '';
+    paintFilters();
+    refresh();
+  } else if (k === 'orphans') {
+    $hideOrphans.checked = false;
+    paintFilters();
+    refresh();
+  } else if (k === 'select') {
+    setSelectMode(false);
+  } else {
+    setFilter('all');
+  }
+}
+
+/** Show/hide bar items, the "on but not pinned" chips, and the popover state. */
+function paintFilters() {
+  for (const node of $barFilters) node.classList.toggle('fb-off', !pinnedFilters.has(node.dataset.fkey));
+  const hiddenOn = FILTER_KEYS.filter((k) => k !== 'all' && !pinnedFilters.has(k) && isFilterOn(k));
+  $filterActive.replaceChildren(...hiddenOn.map((k) => {
+    const b = el('button', 'chip chip-on');
+    b.type = 'button';
+    if (k === 'running') b.appendChild(el('span', 'live-dot'));
+    else b.appendChild(icon(FILTER_ICONS[k]));
+    b.appendChild(el('span', null, k === 'branch' ? $branchFilter.value : FILTER_NAMES[k]));
+    b.appendChild(icon('x', 'x'));
+    const what = k === 'branch' ? `Branch: ${$branchFilter.value}` : FILTER_NAMES[k];
+    b.title = `${what} — on, not pinned to the bar. Click to turn it off`;
+    b.setAttribute('aria-label', `Turn off ${what}`);
+    b.addEventListener('click', () => turnFilterOff(k));
+    return b;
+  }));
+  $filtersCount.textContent = String(hiddenOn.length);
+  $filtersCount.hidden = hiddenOn.length === 0;
+  for (const row of $filtersPop.querySelectorAll('.fp-row')) {
+    const k = row.dataset.fkey;
+    const radio = row.querySelector('.radio');
+    if (radio) radio.classList.toggle('on', activeFilter === k);
+    const main = row.querySelector('button.fp-main');
+    if (main) main.setAttribute('aria-pressed', String(activeFilter === k));
+    const pin = row.querySelector('.pin-btn');
+    pin.classList.toggle('on', pinnedFilters.has(k));
+    pin.setAttribute('aria-pressed', String(pinnedFilters.has(k)));
+  }
+  $hideOrphansPop.checked = $hideOrphans.checked;
+  $selTogglePop.checked = selectMode;
+}
+
+let filtersDoc = null;
+function onFiltersOutside(e) { if (!$filtersWrap.contains(e.target)) closeFilters(); }
+function onFiltersKey(e) {
+  if (e.key !== 'Escape') return;
+  // Escape closes only the popover (not the widget, not the search box).
+  e.stopPropagation();
+  closeFilters();
+  $filtersBtn.focus();
+}
+function openFilters() {
+  if (!$filtersPop.hidden) return;
+  paintFilters();
+  $filtersPop.hidden = false;
+  $filtersBtn.setAttribute('aria-expanded', 'true');
+  // The bar may be in the floating (PiP) window: listen where it is now.
+  filtersDoc = $filtersPop.ownerDocument;
+  filtersDoc.addEventListener('click', onFiltersOutside, true);
+  filtersDoc.addEventListener('keydown', onFiltersKey, true);
+}
+function closeFilters() {
+  if ($filtersPop.hidden) return;
+  $filtersPop.hidden = true;
+  $filtersBtn.setAttribute('aria-expanded', 'false');
+  if (filtersDoc) {
+    filtersDoc.removeEventListener('click', onFiltersOutside, true);
+    filtersDoc.removeEventListener('keydown', onFiltersKey, true);
+  }
+  filtersDoc = null;
+}
+$filtersBtn.addEventListener('click', () => ($filtersPop.hidden ? openFilters() : closeFilters()));
+for (const b of $filtersPop.querySelectorAll('button.fp-main[data-filter]')) {
+  b.addEventListener('click', () => setFilter(b.dataset.filter));
+}
+for (const b of $filtersPop.querySelectorAll('.pin-btn')) {
+  b.addEventListener('click', () => {
+    const k = b.dataset.pin;
+    if (pinnedFilters.has(k)) pinnedFilters.delete(k); else pinnedFilters.add(k);
+    savePinned();
+    paintFilters();
+  });
+}
+$hideOrphansPop.addEventListener('change', () => {
+  $hideOrphans.checked = $hideOrphansPop.checked;
+  paintFilters();
+  refresh();
+});
+$selTogglePop.addEventListener('change', () => setSelectMode($selTogglePop.checked));
+document.getElementById('filters-reset').addEventListener('click', () => {
+  pinnedFilters = new Set(DEFAULT_PINNED);
+  savePinned();
+  paintFilters();
+});
+paintFilters();
 
 // --- list layout (Folders | Recent) ---------------------------------------
 
@@ -1034,6 +1182,7 @@ function setSelectMode(on) {
   $list.classList.toggle('select-mode', on);
   if (!on) clearSelection();
   updateSelectionBar();
+  paintFilters();
 }
 
 $selToggle.addEventListener('change', () => setSelectMode($selToggle.checked));
