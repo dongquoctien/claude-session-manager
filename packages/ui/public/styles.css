@@ -2016,8 +2016,13 @@ body.pip .pip-row-main .btn-new-label { display: inline; }
    html must not scroll: with `overflow: visible` on html, the body's
    overflow is handed to the viewport (CSS spec) — then the page scrolled
    instead of the card, items ran past its rounded bottom and the sticky
-   header (whose box is the 100vh body) scrolled away. */
-html.widget { background: transparent; height: 100%; overflow: hidden; }
+   header (whose box is the 100vh body) scrolled away.
+   html needs a (transparent) background IMAGE: when html has no background,
+   CSS paints the body's background on the whole canvas instead — the margin
+   around the card was then solid beige, and the window a beige rectangle
+   with the card's clipped shadow in it. `background: transparent` alone does
+   not stop that; any background-image on html does. */
+html.widget { background: transparent linear-gradient(transparent, transparent); height: 100%; overflow: hidden; }
 body.widget {
   --widget-pad: 12px;
   margin: var(--widget-pad);
@@ -2027,7 +2032,10 @@ body.widget {
   overflow-y: auto;
   border-radius: 14px;
   background: var(--bg);
-  box-shadow: 0 0 0 1px var(--border), 0 14px 38px rgba(0, 0, 0, 0.42), 0 3px 10px rgba(0, 0, 0, 0.22);
+  /* Must fit in --widget-pad: the window ends there, and a bigger shadow is
+     cut off by it into a hard grey rectangle around the card. A test checks
+     y-offset + blur + spread <= PAD (desktop/test/shadows.test.js). */
+  box-shadow: 0 0 0 1px var(--border), 0 3px 8px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.18);
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
   transform-origin: var(--widget-origin, right bottom);

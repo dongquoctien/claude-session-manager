@@ -28,14 +28,15 @@
       border-radius: 50%;
       background: radial-gradient(circle at 30% 25%, #e58a6c, #d97757 55%, #c4623f);
       color: #fff;
-      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.34), 0 2px 4px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+      /* Stays inside the 12px window margin, also at hover scale (test). */
+      box-shadow: 0 3px 6px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.25);
       display: flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       transition: transform 0.18s ease, box-shadow 0.14s ease, opacity 0.2s ease;
     }
-    .fab:hover { box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38), 0 2px 5px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+    .fab:hover { box-shadow: 0 3px 6px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
     .fab:not(.docked):hover { transform: scale(1.06); }
     .fab.pressed { transform: scale(0.95); }
     .fab.dragging { cursor: grabbing; transform: scale(1.04); }
