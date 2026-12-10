@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchIssues, testJira } from '../src/jira.js';
+import { fetchIssues, testJira, fetchFilter, searchFilter } from '../src/jira.js';
 
 const cred = { site: 'https://x.atlassian.net', email: 'me@example.com', token: 'tok' };
 const issue = (key, extra = {}) => ({ key, fields: {
@@ -72,4 +72,28 @@ test('testJira calls /myself and reports ok / error only', async () => {
   assert.ok(f.calls[0].url.endsWith('/rest/api/3/myself'));
   const bad = await testJira(cred, { fetch: fakeFetch(() => ({ status: 403 })) });
   assert.equal(bad.ok, false);
+});
+
+test('searchFilter: filter = <id>, page after page with nextPageToken, GET only', async () => {
+  const f = fakeFetch((u) => {
+    assert.equal(u.searchParams.get('jql'), 'filter = 777');
+    const token = u.searchParams.get('nextPageToken');
+    if (!token) return { body: { issues: [issue('ABC-1', { duedate: '2030-01-02', priority: { name: 'High' } })], nextPageToken: 'p2', isLast: false } };
+    return { body: { issues: [issue('ABC-2', { parent: { key: 'ABC-1', fields: { summary: 's', status: { name: 'To Do' }, issuetype: { name: 'Story' } } } }), { key: 'bad key' }], isLast: true } };
+  });
+  const out = await searchFilter(cred, '777', { fetch: f });
+  assert.equal(f.calls.length, 2);
+  for (const c of f.calls) assert.equal(c.init.method, 'GET');
+  assert.deepEqual(out.map((x) => x.key), ['ABC-1', 'ABC-2']);
+  assert.equal(out[0].due, '2030-01-02');
+  assert.equal(out[0].priority, 'High');
+  assert.equal(out[0].project, 'ABC');
+  assert.equal(out[1].parent, 'ABC-1');
+  await assert.rejects(searchFilter(cred, '1 OR 1=1', { fetch: f }), /not a filter number/);
+});
+
+test('fetchFilter: the saved filter\'s name', async () => {
+  const f = fakeFetch((u) => (u.pathname === '/rest/api/3/filter/55' ? { body: { id: '55', name: 'My overdue' } } : { status: 404 }));
+  assert.deepEqual(await fetchFilter(cred, '55', { fetch: f }), { id: '55', name: 'My overdue' });
+  await assert.rejects(fetchFilter(cred, '56', { fetch: f }));
 });

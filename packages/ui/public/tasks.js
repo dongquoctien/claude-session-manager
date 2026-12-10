@@ -46,8 +46,8 @@ export function createTasks(ctx) {
    * now); `force`: Settings changed.
    */
   function load(opts = {}) {
-    if (loading && !opts.force && !opts.key) return loading;
-    const qs = opts.force ? '?force=1' : opts.key ? `?refresh=${encodeURIComponent(opts.key)}` : '';
+    if (loading && !opts.force && !opts.key && !opts.queue) return loading;
+    const qs = opts.force ? '?force=1' : opts.key ? `?refresh=${encodeURIComponent(opts.key)}` : opts.queue ? '?queue=1' : '';
     const p = api(`/api/tasks${qs}`)
       .then((d) => { info = d; paintChrome(); return d; })
       .catch(() => info)
@@ -714,6 +714,8 @@ export function createTasks(ctx) {
       list.append(hint);
     }
     if (info && info.routines && info.routines.length) list.append(routinesRow());
+    const queue = queueBlock();
+    if (queue) list.append(queue);
     const groups = new Map();
     const noTask = [];
     for (const s of sessions) {
@@ -738,6 +740,366 @@ export function createTasks(ctx) {
       if (showFinished) for (const g of done) list.append(taskGroup(g));
     }
     if (noTask.length) list.append(noTaskGroup(noTask));
+  }
+
+  // ------------------------------------------------------- From Jira queue
+  //
+  // Tickets of the user's saved Jira filters (Task settings) that have no
+  // conversation yet, on top of the Tasks layout, each with a button that
+  // starts one: a new session running the filter's command, or the command
+  // sent to the session the filter names (e.g. "VOC"). The agent checks the
+  // ticket is in the filter and builds the command; the page names both.
+
+  const QUEUE_FOLD_KEY = 'csm-queue-folded';
+  let queueFolded = (() => { try { return localStorage.getItem(QUEUE_FOLD_KEY) === '1'; } catch (e) { return false; } })();
+  let queueShowOthers = false;
+  /** "Jira filters" on the filter bar: filters switched off (+ OTHER). Not saved: all on at every start. */
+  const jfOff = new Set();
+  const OTHER = '(other)';
+  const queueOf = () => (info && info.queue) || null;
+
+  /**
+   * Short filter names for tags: the words every name starts with go, then
+   * the words a name shares with another at its start ("My Due Date
+   * Overdue" / "My Due Date This Week" / "My Requests" → Overdue / This Week / Requests).
+   * @param {string[]} names
+   */
+  function shortNames(names) {
+    const words = names.map((n) => String(n || '').split(/\s+/).filter(Boolean));
+    let common = 0;
+    if (words.length > 1) while (words.every((w) => w.length > common + 1 && w[common] === words[0][common])) common++;
+    const rest = words.map((w) => w.slice(common));
+    return rest.map((w, i) => {
+      let strip = 0;
+      rest.forEach((o, j) => {
+        if (j === i) return;
+        let k = 0;
+        while (k < w.length - 1 && k < o.length && w[k] === o[k]) k++;
+        strip = Math.max(strip, k);
+      });
+      return w.slice(strip).join(' ') || names[i];
+    });
+  }
+
+  function filterTag(f, short, o = {}) {
+    const t = el('span', `q-tag${f.run === 'resume' ? ' res' : ''}${o.off ? ' off' : ''}${f.error ? ' err' : ''}`, o.count != null ? `${short} ${o.count}` : short);
+    t.title = `${f.name} (filter ${f.id})${o.off ? ' — off in Jira filters' : ''}${f.error ? ` — couldn't be read: ${f.error}` : ''}`;
+    return t;
+  }
+
+  /** Where a ticket's button goes, in words. */
+  function whereText(f) {
+    if (f.run === 'resume' && f.target) return `in the session “${f.target.title}”${f.target.live ? ' (open)' : ''}`;
+    const base = f.folder ? `new session · ${folderBase(f.folder)}` : 'new session · choose a folder';
+    return f.run === 'resume' ? `${base} (no session named “${f.session}” yet)` : base;
+  }
+
+  /** Why a ticket is not listed, in words. */
+  function whyText(it) {
+    if (it.why === 'sessions') return `has ${it.sessions} session${it.sessions === 1 ? '' : 's'}`;
+    if (it.why === 'skipped') return `a ${it.project} ticket (not listed)`;
+    if (it.why === 'hidden') return 'hidden until tomorrow';
+    if (it.why === 'started') return 'started from here';
+    return '';
+  }
+
+  /** New session dialog preset for a ticket (another folder, or no folder known yet). */
+  function queuePreset(it) {
+    return {
+      taskKey: it.linkable ? it.key : undefined,
+      name: `${it.key} ${it.summary || ''}`.trim().slice(0, 80),
+      firstCommand: { kind: 'filter', id: it.filter, key: it.key },
+      firstCommandText: it.command || '',
+    };
+  }
+
+  async function startQueue(it, f, mode, btn) {
+    const resume = mode !== 'new' && f.run === 'resume' && f.target;
+    // An open session can't be typed into: copy first, while this page still
+    // has the focus (the clipboard refuses a page that lost it).
+    let copied = false;
+    if (resume && f.target.live) {
+      try { await navigator.clipboard.writeText(it.command); copied = true; } catch (e) { /* no clipboard here */ }
+    }
+    const paste = copied ? `${it.command} is copied: paste it there (Ctrl+V) and press Enter.` : `Type ${it.command} there.`;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/queue/start', {
+        method: 'POST',
+        body: JSON.stringify({ filter: f.id, key: it.key, ...(mode === 'new' ? { mode: 'new' } : {}), skipPermissions: ctx.skipPerms(), ...(await ctx.placement()) }),
+      });
+      const name = `“${r.title || (f.target && f.target.title) || ''}”`;
+      if (r.action === 'focused') toast(`Switched to ${name}, which is open. ${paste}`, 'ok');
+      else if (r.action === 'flashed') toast(`${name} is open; Windows kept the focus here, so its taskbar button is flashing. ${paste}`, 'warn');
+      else if (r.action === 'running') toast(`${name} is open, but its window couldn't be brought up. ${paste}`, 'warn');
+      else if ('firstCommand' in r) toast(`${it.key} is starting in ${folderBase(r.cwd)} with ${r.firstCommand}${r.placing ? ` — ${ctx.placedWhere()}` : ''}.`, 'ok');
+      else toast(`Resuming ${name} with ${r.command || it.command}${r.placing ? ` — ${ctx.placedWhere()}` : ''}.`, 'ok');
+      if (r.action === 'focused' || r.action === 'launched') ctx.doneOpening();
+      load().then(() => ctx.rerenderIfTasks());
+    } catch (err) {
+      if (/No folder to start it in yet/.test(err.message)) ctx.openNewDialog(queuePreset(it));
+      else toast(`Couldn't start ${it.key}: ${err.message}`, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function hideQueue(it, hide) {
+    try {
+      await api('/api/queue/hide', { method: 'POST', body: JSON.stringify({ key: it.key, hide }) });
+      toast(hide ? `${it.key} is hidden until tomorrow` : `${it.key} is listed again`, 'ok');
+      await load();
+      ctx.rerender();
+    } catch (err) {
+      toast(`Couldn't change it: ${err.message}`, 'err');
+    }
+  }
+
+  function queueMenu(wrap, anchor, it, f) {
+    const same = openMenu && openMenu.chip === anchor;
+    closeMenu();
+    if (same) return;
+    const menu = el('ul', 'dropdown-menu chip-menu q-menu');
+    menu.setAttribute('role', 'menu');
+    const item = (iconName, label, fn, note) => {
+      const li = el('li', 'dropdown-option');
+      li.setAttribute('role', 'menuitem');
+      li.append(icon(iconName), el('span', null, label));
+      if (note) li.append(el('small', null, note));
+      li.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); fn(); });
+      menu.append(li);
+    };
+    if (it.command) {
+      if (f.run === 'resume' && f.target) {
+        item('history', `Resume “${f.target.title}” with it`, () => startQueue(it, f, 'default'), 'default');
+        item('plus', f.folder ? `New session in ${folderBase(f.folder)} instead` : 'New session instead…', () => (f.folder ? startQueue(it, f, 'new') : ctx.openNewDialog(queuePreset(it))));
+      } else if (f.folder) {
+        item('play', `Start in ${folderBase(f.folder)}`, () => startQueue(it, f, 'new'), f.folder);
+      }
+      item('folder-open', 'Start in another folder…', () => ctx.openNewDialog(queuePreset(it)));
+      menu.append(el('li', 'sep'));
+    }
+    const url = jiraUrl(it.key);
+    if (url) item('external-link', `Open ${it.key} in Jira`, () => window.open(url, '_blank', 'noopener'));
+    if (it.why === 'hidden') item('history', 'List it again', () => hideQueue(it, false));
+    else if (!it.why) item('clock', 'Hide until tomorrow', () => hideQueue(it, true));
+    if (it.why === 'sessions') item('ticket', `Show its session${it.sessions === 1 ? '' : 's'}`, () => ctx.showTask(it.key));
+    wrap.append(menu);
+    const doc = wrap.ownerDocument;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
+    doc.addEventListener('click', onDoc, true);
+    doc.addEventListener('keydown', onKey, true);
+    openMenu = { menu, chip: anchor, doc, onDoc, onKey };
+    fitMenu(menu);
+  }
+
+  function queueRow(it, q, short, other) {
+    const f = q.filters.find((x) => x.id === it.filter) || { id: it.filter, run: 'new' };
+    const row = el('div', `q-row${other ? ' other' : ''}`);
+    row.dataset.key = it.key;
+    const main = el('div', 'q-main');
+    const l1 = el('div', 'q-l1');
+    const url = jiraUrl(it.key);
+    const key = el(url ? 'a' : 'span', 'task-key');
+    key.append(icon('ticket'), el('span', null, it.key));
+    if (url) {
+      key.href = url;
+      key.target = '_blank';
+      key.rel = 'noopener';
+      key.title = `Open ${it.key} in Jira`;
+      key.append(icon('external-link', 'ext'));
+    }
+    l1.append(key);
+    if (it.status) l1.append(pill({ status: it.status, statusCategory: it.statusCategory }));
+    if (it.dueLabel) {
+      const d = el('span', `q-due ${it.dueLabel.cls}`);
+      d.append(icon('calendar-check'), el('span', null, it.dueLabel.text));
+      d.title = `Jira due date: ${it.due}`;
+      l1.append(d);
+    }
+    if (it.priority && /^(highest|high)$/i.test(it.priority)) {
+      const p = el('span', 'q-prio', it.priority);
+      p.title = `Priority: ${it.priority}`;
+      l1.append(p);
+    }
+    const sum = el('span', 'q-sum', it.summary || '');
+    sum.title = `${it.type ? `${it.type}: ` : ''}${it.summary || ''}`;
+    l1.append(sum);
+    const l2 = el('div', 'q-l2');
+    for (const id of it.in) {
+      const ff = q.filters.find((x) => x.id === id);
+      if (ff) l2.append(filterTag(ff, short.get(id), { off: jfOff.has(id) }));
+    }
+    if (other) l2.append(el('span', 'q-why', whyText(it)));
+    if (it.command) {
+      const c = el('code', null, it.command);
+      c.title = it.command;
+      l2.append(c, el('span', 'arrow', '→'), el('span', 'where', whereText(f)));
+    } else {
+      l2.append(el('span', 'q-why', 'no command: set one in Task settings'));
+    }
+    main.append(l1, l2);
+    const go = el('span', 'q-go');
+    const resume = f.run === 'resume' && f.target;
+    const b = el('button', `btn ${resume || other ? 'btn-ghost' : 'btn-primary'}`);
+    b.type = 'button';
+    b.append(icon(resume ? 'history' : 'play'), el('span', null, resume ? `Resume ${f.session}` : 'Start'));
+    b.title = !it.command ? 'Set a command for this filter (or the task command) in Task settings'
+      : resume ? `${f.target.live ? 'Switch to' : 'Resume'} the session “${f.target.title}” (${f.target.cwd}) and ${f.target.live ? 'copy' : 'send it'} ${it.command}`
+        : f.folder ? `New session in ${f.folder} that runs ${it.command}` : `New session that runs ${it.command}: choose its folder`;
+    b.disabled = !it.command;
+    b.addEventListener('click', () => startQueue(it, f, 'default', b));
+    const more = el('button', 'more');
+    more.type = 'button';
+    more.title = 'More: another folder, open in Jira, hide until tomorrow';
+    more.setAttribute('aria-label', more.title);
+    more.append(icon('chevron-down'));
+    more.addEventListener('click', (e) => { e.stopPropagation(); queueMenu(go, more, it, f); });
+    go.append(b, more);
+    row.append(main, go);
+    return row;
+  }
+
+  /** The "From Jira" block (null when no filter is set up). */
+  function queueBlock() {
+    const q = queueOf();
+    if (!q || !q.filters.length) return null;
+    const names = shortNames(q.filters.map((f) => f.name));
+    const short = new Map(q.filters.map((f, i) => [f.id, names[i]]));
+    const on = (id) => !jfOff.has(id);
+    const items = q.items.filter((it) => it.in.some(on));
+    const others = q.others.filter((it) => it.in.some(on));
+    const sec = el('section', `queue${queueFolded ? ' folded' : ''}`);
+    const head = el('div', 'queue-head');
+    const ttl = el('button', 'ttl');
+    ttl.type = 'button';
+    ttl.append(icon('ticket'), el('span', null, 'From Jira'));
+    const n = el('span', 'n', String(items.length));
+    n.title = 'Tickets in your Jira filters with no session yet';
+    ttl.append(n);
+    ttl.title = queueFolded ? 'Show the tickets' : 'Fold';
+    const fold = () => {
+      queueFolded = !queueFolded;
+      try { localStorage.setItem(QUEUE_FOLD_KEY, queueFolded ? '1' : '0'); } catch (e) { /* ignore */ }
+      ctx.rerender();
+    };
+    ttl.addEventListener('click', fold);
+    head.append(ttl);
+    const fsum = el('span', 'fsum');
+    for (const f of q.filters) fsum.append(filterTag(f, short.get(f.id), { count: f.count, off: !on(f.id) }));
+    head.append(fsum, el('span', 'grow'));
+    const errs = q.filters.filter((f) => f.error);
+    const sync = el('button', `sync-t${errs.length ? ' err' : ''}`,
+      !jiraOn() ? 'Jira is not set up' : q.refreshing && !q.at ? 'reading Jira…'
+        : errs.length ? `${errs.length} filter${errs.length === 1 ? '' : 's'} couldn't be read` : q.at ? `Jira ${timeAgo(q.at)}` : 'not read yet');
+    sync.type = 'button';
+    sync.title = errs.length ? `${errs.map((f) => `${f.name}: ${f.error}`).join('\n')}\nClick to read them again` : 'Read the filters again now';
+    sync.addEventListener('click', async () => {
+      sync.disabled = true;
+      sync.textContent = 'reading Jira…';
+      await load({ queue: true });
+      ctx.rerender();
+    });
+    const fb = el('button', 'fold');
+    fb.type = 'button';
+    fb.title = queueFolded ? 'Show the tickets' : 'Fold';
+    fb.setAttribute('aria-label', fb.title);
+    fb.setAttribute('aria-expanded', String(!queueFolded));
+    fb.append(icon(queueFolded ? 'chevron-right' : 'chevron-down'));
+    fb.addEventListener('click', fold);
+    head.append(sync, fb);
+    sec.append(head);
+    if (queueFolded) return sec;
+    if (!items.length) {
+      sec.append(el('div', 'q-empty', !jiraOn() || !q.at ? 'Add the Jira site and token in Task settings to read your filters.'
+        : jfOff.size ? 'Nothing new in the filters that are on.' : 'Nothing new: every ticket of your filters already has a session.'));
+    }
+    for (const it of items) sec.append(queueRow(it, q, short, false));
+    if (others.length) {
+      const line = el('div', 'q-hidden');
+      const grow = el('span', 'grow');
+      grow.append(el('span', null, 'Not listed: '));
+      const parts = others.slice(0, 3).map((it) => `${it.key} ${whyText(it)}`);
+      grow.append(el('span', null, parts.join(' · ') + (others.length > 3 ? ` · +${others.length - 3} more` : '')));
+      grow.title = others.map((it) => `${it.key} ${whyText(it)} — ${it.summary}`).join('\n');
+      const b = el('button', 'lnk', queueShowOthers ? 'Hide' : 'Show');
+      b.type = 'button';
+      b.addEventListener('click', () => { queueShowOthers = !queueShowOthers; ctx.rerender(); });
+      line.append(icon('layers'), grow, b);
+      sec.append(line);
+      if (queueShowOthers) for (const it of others) sec.append(queueRow(it, q, short, true));
+    }
+    return sec;
+  }
+
+  // ------------------------------------------ "Jira filters" (filter bar)
+
+  /** @type {WeakMap<object, Map<string, Set<string>>>} */
+  const memberCache = new WeakMap();
+  function memberSets(q) {
+    let m = memberCache.get(q);
+    if (!m) {
+      m = new Map(q.filters.map((f) => [f.id, new Set((q.members && q.members[f.id]) || [])]));
+      memberCache.set(q, m);
+    }
+    return m;
+  }
+  /** Filters a conversation's task is in (by its key, or the task it rolls up into). */
+  function filtersOf(s, q) {
+    const k = s.task && s.task.key;
+    if (!k) return [];
+    const rk = rollupOf(k);
+    const out = [];
+    for (const [id, keys] of memberSets(q)) if (keys.has(k) || keys.has(rk)) out.push(id);
+    return out;
+  }
+  /** Options of the "Jira filters" multi-check, with how many of `sessions` are in each. Null without filters. */
+  function jiraFilterOptions(sessions) {
+    const q = queueOf();
+    if (!q || !q.filters.length) return null;
+    const counts = new Map();
+    let other = 0;
+    for (const s of sessions) {
+      const ids = filtersOf(s, q);
+      if (!ids.length) other++;
+      for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    return [
+      ...q.filters.map((f) => ({ id: f.id, label: f.name, n: counts.get(f.id) || 0, tickets: f.total, on: !jfOff.has(f.id) })),
+      { id: OTHER, label: 'Other conversations', note: '(in no filter)', n: other, on: !jfOff.has(OTHER), other: true },
+    ];
+  }
+  /** Does a conversation pass the "Jira filters" multi-check? */
+  function matchesJiraFilters(s) {
+    if (!jfOff.size) return true;
+    const q = queueOf();
+    if (!q) return true;
+    const ids = filtersOf(s, q);
+    return ids.length ? ids.some((id) => !jfOff.has(id)) : !jfOff.has(OTHER);
+  }
+  /** Turn one option on / off; `only` keeps just that one on. */
+  function setJiraFilter(id, on, only = false) {
+    const q = queueOf();
+    const all = q ? [...q.filters.map((f) => f.id), OTHER] : [OTHER];
+    if (only) { jfOff.clear(); for (const x of all) if (x !== id) jfOff.add(x); }
+    else if (on) jfOff.delete(id);
+    else jfOff.add(id);
+  }
+  /** Short label of the narrowing, e.g. "1 of 4". */
+  function jiraFilterLabel() {
+    const q = queueOf();
+    const total = q ? q.filters.length + 1 : 1;
+    return `${total - [...jfOff].filter((x) => x === OTHER || (q && q.filters.some((f) => f.id === x))).length} of ${total}`;
+  }
+  /** Names of the filters that are on (for the "hidden by" line). */
+  function jiraFilterOnNames() {
+    const q = queueOf();
+    if (!q) return [];
+    const names = shortNames(q.filters.map((f) => f.name));
+    const out = q.filters.map((f, i) => (jfOff.has(f.id) ? null : names[i])).filter(Boolean);
+    if (!jfOff.has(OTHER)) out.push('other conversations');
+    return out;
   }
 
   // --------------------------------------------------------- Link dialog
@@ -974,6 +1336,178 @@ export function createTasks(ctx) {
     return tr;
   }
 
+  // ------------------------------------------ settings: Jira filters
+
+  const $setFilters = $('set-filters');
+  const $setFilterIn = $('set-filter-add-in');
+  const $setFilterErr = $('set-filter-error');
+  let dragRow = null;
+
+  /** One saved filter in the settings table: drag to reorder, command, where it runs. */
+  function filterRow(f) {
+    const tr = el('tr', 'qf-row');
+    tr.dataset.id = f.id;
+    const grip = el('td', 'drag');
+    grip.append(icon('grip-vertical'));
+    grip.title = 'Drag: a ticket in two filters uses the command of the upper one';
+    tr.draggable = true;
+    tr.addEventListener('dragstart', (e) => { dragRow = tr; tr.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', f.id); } catch (err) { /* ignore */ } });
+    tr.addEventListener('dragend', () => { tr.classList.remove('dragging'); dragRow = null; });
+    tr.addEventListener('dragover', (e) => {
+      if (!dragRow || dragRow === tr) return;
+      e.preventDefault();
+      const r = tr.getBoundingClientRect();
+      tr.parentElement.insertBefore(dragRow, e.clientY < r.top + r.height / 2 ? tr : tr.nextSibling);
+    });
+    // The name Jira gave it (saved when it was added, else from the last read).
+    const known = queueOf() && queueOf().filters.find((x) => x.id === f.id);
+    const fname = f.name || (known && !/^Filter \d+$/.test(known.name) ? known.name : '');
+    const nameTd = el('td', 'qf-name');
+    nameTd.append(el('b', null, fname || `Filter ${f.id}`));
+    const site = current && current.settings && current.settings.jiraSite;
+    const fid = el(site ? 'a' : 'div', 'fid', `filter ${f.id}`);
+    if (site) { fid.href = `${site}/issues/?filter=${encodeURIComponent(f.id)}`; fid.target = '_blank'; fid.rel = 'noopener'; fid.title = 'Open the filter in Jira'; }
+    nameTd.append(fid);
+    const cmdTd = el('td');
+    const cmd = el('input', 'field-input mono');
+    cmd.value = f.command || '';
+    cmd.placeholder = (current && current.settings.taskCommand) || '/command {key}';
+    cmd.spellcheck = false;
+    cmd.setAttribute('aria-label', `Command for ${fname || f.id}`);
+    const how = el('div', 'qf-in');
+    const run = el('select', 'field-input qf-run');
+    for (const [v, label] of [['new', 'New session · last task folder'], ['resume', 'Resume the session named…']]) {
+      const o = el('option', null, label);
+      o.value = v;
+      run.append(o);
+    }
+    run.value = f.run === 'resume' ? 'resume' : 'new';
+    run.setAttribute('aria-label', 'Where the button runs it');
+    const sess = el('input', 'field-input qf-sess');
+    sess.value = f.session || '';
+    sess.placeholder = 'session name';
+    sess.setAttribute('aria-label', 'Name of the session to resume (its /rename)');
+    const now = el('span', 'qf-now');
+    const paintNow = () => {
+      sess.hidden = run.value !== 'resume';
+      const qf = queueOf() && queueOf().filters.find((x) => x.id === f.id);
+      if (run.value === 'resume') {
+        const same = qf && qf.run === 'resume' && qf.session.toLowerCase() === sess.value.trim().toLowerCase();
+        now.textContent = !sess.value.trim() ? 'name the session' : same && qf.target ? `now ${qf.target.cwd}${qf.target.live ? ' (open)' : ''}` : same ? 'none with that name yet → a new session' : '';
+      } else {
+        now.textContent = qf && qf.folder ? `now ${qf.folder}` : '';
+      }
+    };
+    run.addEventListener('change', paintNow);
+    sess.addEventListener('input', paintNow);
+    paintNow();
+    how.append(run, sess, now);
+    cmdTd.append(cmd, how);
+    const x = el('button', 'pill-x');
+    x.type = 'button';
+    x.title = 'Remove this filter';
+    x.setAttribute('aria-label', x.title);
+    x.append(icon('trash'));
+    x.addEventListener('click', () => tr.remove());
+    const xTd = el('td');
+    xTd.append(x);
+    tr.append(grip, nameTd, cmdTd, xTd);
+    tr._get = () => ({ id: f.id, name: fname, command: cmd.value.trim(), run: run.value, session: sess.value.trim() });
+    return tr;
+  }
+
+  async function addFilter() {
+    const v = $setFilterIn.value.trim();
+    $setFilterErr.hidden = true;
+    if (!v) return;
+    const m = /^(\d{1,12})$/.exec(v) || /[?&]filter=(\d{1,12})(?:&|#|$)/.exec(v);
+    if (!m) { $setFilterErr.textContent = 'Paste a filter link (…/issues/?filter=12345) or its number.'; $setFilterErr.hidden = false; return; }
+    const id = String(Number(m[1]));
+    if ([...$setFilters.children].some((tr) => tr.dataset.id === id)) { $setFilterErr.textContent = `Filter ${id} is already in the list.`; $setFilterErr.hidden = false; return; }
+    const btn = $('set-filter-add');
+    btn.disabled = true;
+    let name = '';
+    try {
+      const r = await api(`/api/jira/filter?id=${encodeURIComponent(id)}`);
+      if (r.ok) name = r.name;
+      else { $setFilterErr.textContent = `${r.error} It is added anyway; the name shows once Jira can read it.`; $setFilterErr.hidden = false; }
+    } catch (err) {
+      $setFilterErr.textContent = err.message;
+      $setFilterErr.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+    $setFilters.append(filterRow({ id, name, command: '', run: 'new', session: '' }));
+    $setFilterIn.value = '';
+  }
+  $('set-filter-add').addEventListener('click', addFilter);
+  $setFilterIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addFilter(); } });
+
+  // --------------------------------------- settings: terminal + trash
+
+  function paintTerminal(t) {
+    const box = $('set-term-state');
+    box.replaceChildren();
+    $('set-term-sec').classList.toggle('na', !t || !t.wt);
+    if (!t || !t.wt) {
+      box.append(el('span', null, 'Windows Terminal is not installed here: terminals keep their own colours.'));
+      return;
+    }
+    const list = $('set-term-schemes');
+    list.replaceChildren(...(t.schemes || []).map((n) => { const o = document.createElement('option'); o.value = n; return o; }));
+    if (t.installed) {
+      box.className = 'hint';
+      box.append(icon('circle-check'), el('span', null, ` CSM Dark and CSM Light are installed (${t.fragment}). Windows Terminal reads new schemes when it starts: if it was already open, close all its windows once. In a light terminal claude starts in its light theme.`));
+    } else {
+      box.className = 'hint';
+      box.append(el('span', null, 'CSM Dark and CSM Light are added to Windows Terminal the first time they are used. '));
+      const b = el('button', 'btn btn-ghost', 'Add them now');
+      b.type = 'button';
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          const r = await api('/api/terminal/install', { method: 'POST', body: '{}' });
+          paintTerminal({ ...t, installed: true, fragment: r.path });
+        } catch (err) { setSetError(err.message); b.disabled = false; }
+      });
+      box.append(b);
+    }
+  }
+
+  const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+  async function paintTrash() {
+    const box = $('set-trash-text');
+    const btn = $('set-trash-empty');
+    btn.hidden = true;
+    box.textContent = 'Reading the trash…';
+    let t;
+    try { t = await api('/api/trash?days=30'); } catch (err) { box.textContent = `Couldn't read the trash: ${err.message}`; return; }
+    if (!t.count) { box.textContent = 'The trash is empty.'; return; }
+    box.textContent = `${t.count} conversation${t.count === 1 ? '' : 's'} · ${fmtBytes(t.bytes)}. `
+      + (t.older ? `${t.older} of them were deleted more than ${t.days} days ago (${fmtBytes(t.olderBytes)}).` : `None was deleted more than ${t.days} days ago.`);
+    btn.hidden = !t.older;
+    btn.onclick = async () => {
+      const ok = await ctx.confirmModal({
+        heading: 'Delete for good?',
+        title: `${t.older} conversation${t.older === 1 ? '' : 's'} deleted more than ${t.days} days ago (${fmtBytes(t.olderBytes)})`,
+        path: '',
+        confirmLabel: 'Delete for good',
+        note: 'They are removed from csm\'s trash for good: they can\'t be restored afterwards.',
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        const r = await api('/api/trash/empty', { method: 'POST', body: JSON.stringify({ olderThanDays: t.days }) });
+        toast(`Deleted ${r.removed} conversation${r.removed === 1 ? '' : 's'} from the trash for good`, 'ok');
+      } catch (err) {
+        toast(`Couldn't empty the trash: ${err.message}`, 'err');
+      } finally {
+        btn.disabled = false;
+        paintTrash();
+      }
+    };
+  }
+
   function paintToken() {
     $setTokenState.replaceChildren();
     if (hasToken) {
@@ -1029,6 +1563,17 @@ export function createTasks(ctx) {
     $('set-master').value = s.rules.masterBranch;
     for (const inp of $setForm.querySelectorAll('[data-rule]')) inp.value = s.rules.commands[inp.dataset.rule] || '';
     $setRoutines.replaceChildren(...s.routines.map((x) => routineRow(x)));
+    $setFilters.replaceChildren(...s.jiraFilters.map((f) => filterRow(f)));
+    $setFilterIn.value = '';
+    $setFilterErr.hidden = true;
+    pills.get('skipProjects').set(s.skipProjects);
+    $('set-q-hide').checked = s.queueHideStarted;
+    $('set-q-menu').checked = s.queueInMenu;
+    $('set-term').value = s.terminalColors;
+    $('set-term-dark').value = s.terminalSchemes.dark;
+    $('set-term-light').value = s.terminalSchemes.light;
+    paintTerminal(r.terminal);
+    paintTrash();
     paintToken();
     $setGh.replaceChildren(el('span', null, 'Checking gh…'));
     api('/api/settings?gh=1').then((g) => {
@@ -1068,6 +1613,12 @@ export function createTasks(ctx) {
     s.rules.masterBranch = $('set-master').value.trim();
     for (const inp of $setForm.querySelectorAll('[data-rule]')) s.rules.commands[inp.dataset.rule] = inp.value.trim();
     s.routines = [...$setRoutines.children].map((tr) => tr._get()).filter((x) => x.label || x.commands.length);
+    s.jiraFilters = [...$setFilters.children].map((tr) => tr._get());
+    s.skipProjects = pills.get('skipProjects').get();
+    s.queueHideStarted = $('set-q-hide').checked;
+    s.queueInMenu = $('set-q-menu').checked;
+    s.terminalColors = $('set-term').value;
+    s.terminalSchemes = { dark: $('set-term-dark').value.trim(), light: $('set-term-light').value.trim() };
     return s;
   }
 
@@ -1083,6 +1634,13 @@ export function createTasks(ctx) {
     if (repos.length) out.push(`repositories ${repos.join(', ')} (owner/name)`);
     for (const k of Object.keys(sent.rules.commands)) if (sent.rules.commands[k] && !saved.rules.commands[k]) out.push(`command “${sent.rules.commands[k]}”`);
     if (sent.routines.length !== saved.routines.length) out.push('a routine without a label or a /command');
+    for (const f of sent.jiraFilters) {
+      const g = saved.jiraFilters.find((x) => x.id === f.id);
+      if (f.command && g && !g.command) out.push(`command “${f.command}” of filter ${f.id}`);
+    }
+    const sp = lost(sent.skipProjects.map((x) => x.toUpperCase()), saved.skipProjects);
+    if (sp.length) out.push(`projects ${sp.join(', ')}`);
+    for (const k of ['dark', 'light']) if (sent.terminalSchemes[k] && sent.terminalSchemes[k] !== saved.terminalSchemes[k]) out.push(`scheme name “${sent.terminalSchemes[k]}”`);
     return out;
   }
 
@@ -1253,6 +1811,17 @@ export function createTasks(ctx) {
     rollupOf,
     onLive,
     paintChrome,
+    jiraFilterOptions,
+    matchesJiraFilters,
+    setJiraFilter,
+    jiraFilterActive: () => jfOff.size > 0,
+    resetJiraFilters: () => jfOff.clear(),
+    jiraFilterLabel,
+    jiraFilterOnNames,
+    shortNames,
+    queue: queueOf,
+    fitMenu,
+    menuOpen: () => !!(openMenu && openMenu.menu.isConnected),
     statusOf: (key) => { const i = issueOf(rollupOf(key)); return i ? i.status : null; },
     /** The status pill of a task (colour from Task settings), or null. */
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },

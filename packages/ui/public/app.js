@@ -33,11 +33,21 @@ const fetchSessions = (params) => {
 // (a session started in a worktree, then continued in the main repo).
 // place: the list is pinned to the side, so the agent puts the terminal
 // window in the space next to it.
-const openSession = (id, { fork, skipPermissions, slug, place, placeRect }) =>
+// theme: the page's (dark / light), so the terminal's colours follow csm.
+const openSession = (id, { fork, skipPermissions, slug, place, placeRect, theme }) =>
   api('/api/open', {
     method: 'POST',
-    body: JSON.stringify({ id, fork, skipPermissions, slug, place, placeRect }),
+    body: JSON.stringify({ id, fork, skipPermissions, slug, place, placeRect, theme }),
   });
+
+/** csm's theme right now: the terminals it opens follow it (Task settings › Terminal colours). */
+function currentTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+}
+/** Tell the agent too, for terminals opened from the floating button's menu. */
+function reportTheme() {
+  api('/api/ui-theme', { method: 'POST', body: JSON.stringify({ theme: currentTheme() }) }).catch(() => {});
+}
 
 // --- desktop app ------------------------------------------------------------
 //
@@ -70,8 +80,18 @@ if (isWidget) {
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
   // The button's menu: New session…, or a routine that has no session yet.
   // Only a routine id crosses over; the agent builds its command.
+  // Or a "From Jira" ticket with no folder to start in yet (filter id + key).
   if (desktop.widget.onNewSession) desktop.widget.onNewSession((preset) => {
     const fc = preset && preset.firstCommand;
+    if (fc && fc.kind === 'filter' && typeof fc.id === 'string' && typeof fc.key === 'string') {
+      openNewDialog({
+        firstCommand: { kind: 'filter', id: fc.id, key: fc.key },
+        firstCommandText: String(preset.firstCommandText || ''),
+        taskKey: typeof preset.taskKey === 'string' ? preset.taskKey : undefined,
+        name: typeof preset.name === 'string' ? preset.name : '',
+      });
+      return;
+    }
     openNewDialog(fc && fc.kind === 'routine' && typeof fc.id === 'string'
       ? { firstCommand: { kind: 'routine', id: fc.id }, firstCommandText: String(preset.firstCommandText || '') }
       : {});
@@ -85,14 +105,15 @@ if (isWidget) {
  * @returns {Promise<{ place: boolean, placeRect?: object }>}
  */
 async function placement() {
+  const theme = currentTheme(); // the terminal's colours follow the page
   if (isWidget) {
     try {
       const placeRect = await desktop.widget.placeRect();
-      if (placeRect) return { place: true, placeRect };
+      if (placeRect) return { place: true, placeRect, theme };
     } catch (e) { /* fall through: just bring it to the front */ }
-    return { place: false };
+    return { place: false, theme };
   }
-  return { place: !!pipWin };
+  return { place: !!pipWin, theme };
 }
 
 /** Toast wording for where a placed terminal shows up. */
@@ -305,16 +326,27 @@ const $modalTitle = document.getElementById('modal-conv-title');
 const $modalPath = document.getElementById('modal-conv-path');
 const $modalConfirm = document.getElementById('modal-confirm');
 const $modalCancel = document.getElementById('modal-cancel');
+const $modalHeading = document.getElementById('modal-title');
+const $modalConfirmLabel = document.getElementById('modal-confirm-label');
+const $modalNote = document.getElementById('modal-note');
+const MODAL_DEFAULTS = { heading: $modalHeading.textContent, label: $modalConfirmLabel.textContent, note: $modalNote.textContent };
 
 /**
  * Show the themed confirm dialog. Resolves true if confirmed, false otherwise.
- * @param {{ title: string, path: string }} info
+ * Defaults to "Move to trash?"; heading / confirmLabel / note change it
+ * (note '' hides the note).
+ * @param {{ title: string, path: string, heading?: string, confirmLabel?: string, note?: string }} info
  * @returns {Promise<boolean>}
  */
-function confirmModal({ title, path }) {
+function confirmModal({ title, path, heading, confirmLabel, note }) {
   return new Promise((resolve) => {
     $modalTitle.textContent = title;
     $modalPath.textContent = path;
+    $modalPath.hidden = !path;
+    $modalHeading.textContent = heading || MODAL_DEFAULTS.heading;
+    $modalConfirmLabel.textContent = confirmLabel || MODAL_DEFAULTS.label;
+    $modalNote.textContent = note === undefined ? MODAL_DEFAULTS.note : note;
+    $modalNote.hidden = note === '';
     $modalOverlay.hidden = false;
     $modalConfirm.focus();
     const doc = $modalOverlay.ownerDocument; // the page, or the floating window
@@ -627,7 +659,7 @@ const tasks = createTasks({
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
-  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value) && selected.size === 0) render(lastSessions); },
+  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
   allSessions: () => lastSessions,
   skipPerms: () => $skipperms.checked,
   openNewDialog: (preset) => openNewDialog(preset),
@@ -653,18 +685,33 @@ function render(fetched) {
   paintStatusFilter(sessions);
   const status = $statusFilter.value;
   if (status) sessions = sessions.filter((s) => tasks.matchesStatus(s, status));
+  // And the "Jira filters" multi-check (members come from /api/tasks too).
+  paintJiraFilter(sessions);
+  let hiddenByJira = 0;
+  if (tasks.jiraFilterActive()) {
+    const before = sessions.length;
+    sessions = sessions.filter(tasks.matchesJiraFilters);
+    hiddenByJira = before - sessions.length;
+  }
+  const addHiddenLine = () => { if (hiddenByJira) $list.appendChild(jiraHiddenLine(hiddenByJira)); };
 
   if (sessions.length === 0) {
-    $list.appendChild(el('div', 'empty', status
-      ? (tasks.statusLabel(status) === status ? `No conversation here whose task is “${status}”.` : 'Every conversation here is tied to a task.')
-      : activeFilter === 'running'
-        ? 'No conversation is open in a terminal right now.'
-        : 'No conversations found.'));
+    // The Tasks layout still shows its "From Jira" block.
+    if (viewMode === 'tasks' && tasks.queue()) tasks.render($list, []);
+    $list.appendChild(el('div', 'empty', hiddenByJira
+      ? 'No conversation in the Jira filters that are on.'
+      : status
+        ? (tasks.statusLabel(status) === status ? `No conversation here whose task is “${status}”.` : 'Every conversation here is tied to a task.')
+        : activeFilter === 'running'
+          ? 'No conversation is open in a terminal right now.'
+          : 'No conversations found.'));
+    addHiddenLine();
     return;
   }
 
   if (viewMode === 'tasks') {
     tasks.render($list, sessions);
+    addHiddenLine();
     updateSelectionBar();
     return;
   }
@@ -679,6 +726,7 @@ function render(fetched) {
       flat.appendChild(buildRow(s, { showFolder: true, syncGroupCheck: noop }).row);
     }
     $list.appendChild(flat);
+    addHiddenLine();
     updateSelectionBar();
     return;
   }
@@ -723,7 +771,22 @@ function render(fetched) {
     syncGroupCheck();
     $list.appendChild(group);
   }
+  addHiddenLine();
   updateSelectionBar();
+}
+
+/** "N other conversations are hidden by Jira filters: …" + Show all. */
+function jiraHiddenLine(n) {
+  const line = el('div', 'hidden-by');
+  line.appendChild(icon('sliders-horizontal'));
+  const g = el('span', 'grow', `${n} other conversation${n === 1 ? ' is' : 's are'} hidden by `);
+  g.appendChild(el('b', null, `Jira filters: ${tasks.jiraFilterOnNames().join(', ') || 'none'}`));
+  line.appendChild(g);
+  const b = el('button', 'lnk', 'Show all');
+  b.type = 'button';
+  b.addEventListener('click', () => { tasks.resetJiraFilters(); onJiraFilterChange(); });
+  line.appendChild(b);
+  return line;
 }
 
 // --- actions --------------------------------------------------------------
@@ -994,6 +1057,116 @@ async function refresh() {
  * with counts) — and the filter only shows at all once Jira is set up.
  * Turning Jira off with a status chosen drops the filter.
  */
+// --- "Jira filters": a multi-check of the saved filters (Task settings) ----
+// In the bar (when pinned) and in the Filters popover; one state for both
+// (tasks.js). All on at every start, so it never narrows the list unseen.
+
+const $jfWraps = ['jf-wrap', 'jf-wrap-pop'].map((id) => document.getElementById(id));
+let jfOpen = null;
+let jfSessions = [];
+
+function onJiraFilterChange() {
+  paintFilters();
+  render(lastSessions);
+}
+
+/** The panel's rows: each filter (count, "only"), Other conversations, Select all. */
+function fillJfPanel(dd, opts) {
+  dd.replaceChildren();
+  const h = el('div', 'jf-h');
+  h.append(icon('ticket'), el('span', null, 'Jira filters'), el('span', 'sub', '· from Task settings'));
+  dd.appendChild(h);
+  for (const o of opts) {
+    if (o.other) dd.appendChild(el('div', 'jf-sep'));
+    const row = el('label', `jf-row${o.other ? ' other' : ''}`);
+    const cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = o.on;
+    cb.addEventListener('change', () => { tasks.setJiraFilter(o.id, cb.checked); onJiraFilterChange(); });
+    const name = el('span', 'grow', o.label);
+    if (o.note) name.appendChild(el('span', 'note', ` ${o.note}`));
+    name.title = o.other ? 'Conversations whose task is in none of the filters (or that have no task)' : `${o.label}: ${o.tickets} ticket${o.tickets === 1 ? '' : 's'} in the filter`;
+    const n = el('span', 'n', String(o.n));
+    n.title = `${o.n} conversation${o.n === 1 ? '' : 's'} in this list`;
+    const only = el('button', 'only', 'only');
+    only.type = 'button';
+    only.title = 'Show only this one';
+    only.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); tasks.setJiraFilter(o.id, true, true); onJiraFilterChange(); });
+    row.append(cb, name, n, only);
+    dd.appendChild(row);
+  }
+  const foot = el('div', 'jf-foot');
+  foot.appendChild(el('span', 'grow', 'All checked at every start'));
+  const all = el('button', 'lnk', 'Select all');
+  all.type = 'button';
+  all.addEventListener('click', (e) => { e.stopPropagation(); tasks.resetJiraFilters(); onJiraFilterChange(); });
+  foot.appendChild(all);
+  dd.appendChild(foot);
+}
+
+function closeJf() {
+  if (!jfOpen) return;
+  const { wrap, dd, doc, onDoc, onKey } = jfOpen;
+  dd.hidden = true;
+  wrap.querySelector('.jf-chip').setAttribute('aria-expanded', 'false');
+  doc.removeEventListener('click', onDoc, true);
+  doc.removeEventListener('keydown', onKey, true);
+  jfOpen = null;
+}
+function openJf(wrap) {
+  const same = jfOpen && jfOpen.wrap === wrap;
+  closeJf();
+  if (same) return;
+  const opts = tasks.jiraFilterOptions(jfSessions);
+  if (!opts) return;
+  const dd = wrap.querySelector('.jf-dd');
+  fillJfPanel(dd, opts);
+  dd.hidden = false;
+  wrap.querySelector('.jf-chip').setAttribute('aria-expanded', 'true');
+  tasks.fitMenu(dd);
+  const doc = wrap.ownerDocument; // the page, or the floating window
+  const onDoc = (e) => { if (!wrap.contains(e.target)) closeJf(); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeJf(); } };
+  doc.addEventListener('click', onDoc, true);
+  doc.addEventListener('keydown', onKey, true);
+  jfOpen = { wrap, dd, doc, onDoc, onKey };
+}
+for (const w of $jfWraps) {
+  const chip = w.querySelector('.jf-chip');
+  chip.addEventListener('click', (e) => {
+    if (e.target.closest('.x-reset')) { e.stopPropagation(); tasks.resetJiraFilters(); closeJf(); onJiraFilterChange(); return; }
+    openJf(w);
+  });
+}
+
+/** Chips and open panels follow the state; hidden while no filter is set up. */
+function paintJiraFilter(sessions) {
+  jfSessions = sessions;
+  const opts = tasks.jiraFilterOptions(sessions);
+  for (const node of $filterbar.querySelectorAll('[data-fkey="jira"]')) node.classList.toggle('fb-na', !opts);
+  if (!opts && tasks.jiraFilterActive()) { tasks.resetJiraFilters(); paintFilters(); }
+  const active = tasks.jiraFilterActive();
+  for (const w of $jfWraps) {
+    const chip = w.querySelector('.jf-chip');
+    const cnt = chip.querySelector('.cnt');
+    cnt.hidden = !active;
+    cnt.textContent = active ? tasks.jiraFilterLabel() : '';
+    chip.classList.toggle('chip-on', active);
+    let x = chip.querySelector('.x-reset');
+    if (!x) {
+      x = el('span', 'x-reset');
+      x.title = 'Show all again';
+      x.appendChild(icon('x'));
+      chip.insertBefore(x, chip.querySelector('.dropdown-caret'));
+    }
+    x.hidden = !active;
+    chip.querySelector('.dropdown-caret').style.display = active ? 'none' : '';
+    if (w.id === 'jf-wrap-pop') chip.querySelector('.lbl-t').textContent = active ? '' : 'All';
+    const dd = w.querySelector('.jf-dd');
+    if (!dd.hidden && opts) fillJfPanel(dd, opts);
+  }
+}
+
 function paintStatusFilter(sessions) {
   const on = tasks.jiraOn();
   for (const node of document.querySelectorAll('[data-fkey="status"]')) node.classList.toggle('fb-na', !on);
@@ -1139,11 +1312,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'branch', 'status', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'branch', 'status', 'jira', 'orphans', 'select'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
-const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', orphans: 'Hide missing', select: 'Multi-select' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', branch: 'git-branch', status: 'ticket', orphans: 'folder', select: 'check' };
+const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', branch: 'git-branch', status: 'ticket', jira: 'ticket', orphans: 'folder', select: 'check' };
 
 function loadPinned() {
   try {
@@ -1169,6 +1342,7 @@ const $barFilters = [...$filterbar.querySelectorAll(':scope > [data-fkey]')];
 function isFilterOn(k) {
   if (k === 'branch') return !!$branchFilter.value;
   if (k === 'status') return !!$statusFilter.value;
+  if (k === 'jira') return tasks.jiraFilterActive();
   if (k === 'orphans') return $hideOrphans.checked;
   if (k === 'select') return selectMode;
   return activeFilter === k;
@@ -1185,6 +1359,10 @@ function turnFilterOff(k) {
     $statusFilterPop.value = '';
     paintFilters();
     render(lastSessions);
+  } else if (k === 'jira') {
+    tasks.resetJiraFilters();
+    closeJf();
+    onJiraFilterChange();
   } else if (k === 'orphans') {
     $hideOrphans.checked = false;
     paintFilters();
@@ -1205,10 +1383,10 @@ function paintFilters() {
     b.type = 'button';
     if (k === 'running') b.appendChild(el('span', 'live-dot'));
     else b.appendChild(icon(FILTER_ICONS[k]));
-    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : '';
+    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
     b.appendChild(el('span', null, value || FILTER_NAMES[k]));
     b.appendChild(icon('x', 'x'));
-    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : FILTER_NAMES[k];
+    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
     b.title = `${what} — on, not pinned to the bar. Click to turn it off`;
     b.setAttribute('aria-label', `Turn off ${what}`);
     b.addEventListener('click', () => turnFilterOff(k));
@@ -3925,10 +4103,12 @@ $themeToggle.addEventListener('click', () => {
   if (light) root.removeAttribute('data-theme');
   else root.setAttribute('data-theme', 'light');
   try { localStorage.setItem('csm-theme', light ? 'dark' : 'light'); } catch (e) {}
+  reportTheme(); // terminals opened next follow it
   // The chart paints to a canvas, so CSS vars don't restyle it — redraw it.
   Monitor.redraw();
   Office.redraw(); // avatars use CSS-var-derived inline colors
 });
+reportTheme();
 
 // --- tab switching --------------------------------------------------------
 
@@ -4484,7 +4664,9 @@ setInterval(() => {
     (document.visibilityState === 'visible' || pipWin) &&
     $search.ownerDocument.activeElement !== $search &&
     !$views.sessions.hidden &&
-    selected.size === 0
+    selected.size === 0 &&
+    // a re-render would close a menu the user has open (chip, routine, ticket ▾)
+    !tasks.menuOpen()
   ) {
     refresh();
   }

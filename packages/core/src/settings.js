@@ -54,7 +54,31 @@ const MAX_ROUTINES = 20;
  * @property {boolean} refreshOnIdle   also refresh a task when one of its sessions goes idle
  * @property {string[]} githubRepos    owner/name, where to look for the user's PRs
  * @property {Rules} rules
+ * @property {JiraFilter[]} jiraFilters  "From Jira": saved Jira filters whose
+ *           tickets with no session yet are listed, with a button to start them
+ * @property {string[]} skipProjects   tickets of these projects are never listed
+ *           there (e.g. requests from another team, worked on in a ticket of yours)
+ * @property {boolean} queueHideStarted  leave out tickets that already have a session
+ * @property {boolean} queueInMenu     also list them in the floating button's menu
+ * @property {'follow'|'dark'|'light'|'off'} terminalColors  colour scheme of the
+ *           Windows Terminal csm opens: follow csm's theme, always one, or WT's own
+ * @property {{ dark: string, light: string }} terminalSchemes  scheme names used
  */
+
+/**
+ * @typedef {Object} JiraFilter
+ * @property {string} id        the filter's number (…/issues/?filter=<id>)
+ * @property {string} name      its name in Jira (cached for the settings dialog)
+ * @property {string} command   first command for a ticket of it ({key}; '' = the task command)
+ * @property {'new'|'resume'} run  start a new session, or resume the session named `session`
+ * @property {string} session   name (/rename) of the session to resume
+ */
+
+/** Colour scheme of the terminals csm opens (Windows Terminal). */
+export const TERMINAL_COLORS = ['follow', 'dark', 'light', 'off'];
+/** Names of the schemes csm installs (core/terminalTheme.js). */
+export const CSM_SCHEMES = { dark: 'CSM Dark', light: 'CSM Light' };
+const MAX_FILTERS = 10;
 
 /** @returns {Settings} */
 export function defaultSettings() {
@@ -78,6 +102,12 @@ export function defaultSettings() {
       ready: [],
       commands: Object.fromEntries(RULE_COMMANDS.map((k) => [k, ''])),
     },
+    jiraFilters: [],
+    skipProjects: [],
+    queueHideStarted: true,
+    queueInMenu: true,
+    terminalColors: 'follow',
+    terminalSchemes: { ...CSM_SCHEMES },
   };
 }
 
@@ -190,7 +220,51 @@ export function normalizeSettings(raw) {
   if (rr.commands && typeof rr.commands === 'object') {
     for (const k of RULE_COMMANDS) out.rules.commands[k] = cleanCommand(rr.commands[k]);
   }
+  if (Array.isArray(r.jiraFilters)) {
+    for (const x of r.jiraFilters) {
+      if (!x || typeof x !== 'object') continue;
+      const id = cleanFilterId(x.id);
+      if (!id || out.jiraFilters.some((f) => f.id === id)) continue;
+      out.jiraFilters.push({
+        id,
+        name: cleanStr(x.name, 100),
+        command: cleanCommand(x.command),
+        run: x.run === 'resume' ? 'resume' : 'new',
+        session: cleanStr(x.session, 80),
+      });
+      if (out.jiraFilters.length >= MAX_FILTERS) break;
+    }
+  }
+  out.skipProjects = cleanList(Array.isArray(r.skipProjects) ? r.skipProjects.map((s) => String(s).toUpperCase()) : [], (s) => PROJECT_KEY_RE.test(s), 20);
+  if (typeof r.queueHideStarted === 'boolean') out.queueHideStarted = r.queueHideStarted;
+  if (typeof r.queueInMenu === 'boolean') out.queueInMenu = r.queueInMenu;
+  if (TERMINAL_COLORS.includes(r.terminalColors)) out.terminalColors = r.terminalColors;
+  const ts = r.terminalSchemes && typeof r.terminalSchemes === 'object' ? r.terminalSchemes : {};
+  for (const k of ['dark', 'light']) {
+    const v = cleanSchemeName(ts[k]);
+    if (v) out.terminalSchemes[k] = v;
+  }
   return out;
+}
+
+/**
+ * A Jira filter's id: its number, or a link that has `filter=<number>` in it.
+ * @param {*} v @returns {string} '' when not one
+ */
+export function cleanFilterId(v) {
+  const s = typeof v === 'number' && Number.isInteger(v) ? String(v) : cleanStr(v, 400);
+  const m = /^(\d{1,12})$/.exec(s) || /[?&]filter=(\d{1,12})(?:&|#|$)/.exec(s);
+  return m ? String(Number(m[1])) : '';
+}
+
+/**
+ * A Windows Terminal colour scheme name. It goes to `wt --colorScheme` as one
+ * argument (wt escapes `;` there, see launcher.js), so only plain names.
+ * @param {*} v @returns {string} '' when not acceptable
+ */
+export function cleanSchemeName(v) {
+  const s = cleanStr(v, 60);
+  return /^[\w ().+-]{1,60}$/.test(s) ? s : '';
 }
 
 /**
@@ -246,6 +320,15 @@ export function buildFirstCommand(settings, fc, taskKey) {
   }
   if (fc.kind === 'rule') {
     return RULE_COMMANDS.includes(String(fc.id)) ? fill(settings.rules.commands[fc.id]) : null;
+  }
+  if (fc.kind === 'filter') {
+    // A ticket of a "From Jira" filter: that filter's command, else the task
+    // command; the key is added when the template doesn't place it.
+    const f = (settings.jiraFilters || []).find((x) => x.id === fc.id);
+    if (!f || !key || !/^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/.test(key)) return null;
+    const tpl = f.command || settings.taskCommand;
+    if (!tpl) return null;
+    return fill(tpl.includes('{key}') ? tpl : `${tpl} {key}`);
   }
   return null;
 }

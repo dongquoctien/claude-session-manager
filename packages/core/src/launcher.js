@@ -18,6 +18,10 @@ import os from 'node:os';
  *           slash command csm built from its settings), passed last
  * @property {'wt'|'powershell'|'macos'|'linux'|'auto'} [terminal='auto']
  * @property {string} [claudeBin='claude']
+ * @property {string} [colorScheme]  Windows Terminal colour scheme of the new
+ *           tab (`wt --colorScheme`, see terminalTheme.js); other terminals ignore it
+ * @property {string} [settingsFile] claude `--settings` file (only `theme`),
+ *           passed only together with a colour scheme in Windows Terminal
  */
 
 let _wtPathCache; // undefined = not probed, string|null = result
@@ -68,11 +72,13 @@ function pickTerminal(pref) {
  * @param {Pick<LaunchOptions, 'sessionId'|'newSession'|'name'|'fork'|'skipPermissions'>} opts
  * @returns {string[]}
  */
-export function claudeArgsFor({ sessionId, newSession = false, name, fork = false, skipPermissions = false, prompt }) {
+export function claudeArgsFor({ sessionId, newSession = false, name, fork = false, skipPermissions = false, prompt, settingsFile }) {
   const args = newSession ? ['--session-id', sessionId] : ['--resume', sessionId];
   if (newSession && name) args.push('--name', name);
   if (fork && !newSession) args.push('--fork-session');
   if (skipPermissions) args.push('--dangerously-skip-permissions');
+  // claude's theme for a light terminal (terminalTheme.js): a file csm wrote.
+  if (typeof settingsFile === 'string' && settingsFile) args.push('--settings', settingsFile);
   // A slash command built from settings (settings.buildFirstCommand) sent as
   // the next message: the first one of a new session, or a task's next step
   // in the conversation that did the task's work (`claude --resume <id>
@@ -109,9 +115,11 @@ export function buildLaunch(opts) {
     claudeBin = 'claude',
   } = opts;
 
-  const claudeArgs = claudeArgsFor(opts);
-
   const kind = pickTerminal(terminal);
+  // Colours only exist in Windows Terminal: claude's light theme goes with a
+  // light scheme there, never into a terminal whose background csm can't set.
+  const scheme = kind === 'wt' && typeof opts.colorScheme === 'string' && opts.colorScheme ? opts.colorScheme : null;
+  const claudeArgs = claudeArgsFor({ ...opts, settingsFile: scheme ? opts.settingsFile : undefined });
 
   if (kind === 'wt') {
     // wt.exe -d "<cwd>" -- claude --resume <id>
@@ -129,9 +137,10 @@ export function buildLaunch(opts) {
     const pos = position && Number.isInteger(position.x) && Number.isInteger(position.y)
       ? [`--pos=${position.x},${position.y}`]
       : [];
+    // --colorScheme <name>: a new-tab option, so before `--` with -d.
     return {
       cmd: wt,
-      args: [...pos, '-d', cwd, '--', claudeBin, ...claudeArgs].map(wtEscape),
+      args: [...pos, '-d', cwd, ...(scheme ? ['--colorScheme', scheme] : []), '--', claudeBin, ...claudeArgs].map(wtEscape),
       terminal: 'wt',
     };
   }

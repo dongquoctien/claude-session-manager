@@ -118,6 +118,77 @@ export async function fetchIssues(cred, keys, deps = {}) {
   return out;
 }
 
+const QUEUE_FIELDS = 'summary,status,issuetype,parent,priority,duedate';
+const QUEUE_PAGE = 100;
+const QUEUE_PAGES = 3;
+
+/**
+ * @typedef {Object} QueueIssue  a ticket of a saved filter ("From Jira")
+ * @property {string} key
+ * @property {string} project   key prefix (ABC of ABC-12)
+ * @property {string} summary
+ * @property {string|null} status
+ * @property {string|null} statusCategory
+ * @property {string|null} type
+ * @property {string|null} priority
+ * @property {string|null} due      YYYY-MM-DD
+ * @property {string|null} parent   parent key (a sub-task's task)
+ */
+
+/** @returns {QueueIssue} */
+function shapeQueue(key, f) {
+  const base = shape(key, f);
+  f = f || {};
+  return {
+    key,
+    project: key.split('-')[0],
+    summary: base.summary,
+    status: base.status,
+    statusCategory: base.statusCategory,
+    type: base.type,
+    priority: (f.priority && typeof f.priority.name === 'string' && f.priority.name) || null,
+    due: typeof f.duedate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.duedate) ? f.duedate : null,
+    parent: base.parent ? base.parent.key : null,
+  };
+}
+
+/**
+ * A saved filter's name. GET /rest/api/3/filter/<id> (the account must be
+ * allowed to see it).
+ * @param {{ site: string, email: string, token: string }} cred
+ * @param {string} id  digits
+ * @returns {Promise<{ id: string, name: string }>}
+ */
+export async function fetchFilter(cred, id, deps = {}) {
+  if (!/^\d{1,12}$/.test(String(id))) throw new Error('not a filter number');
+  const f = await get(cred, `/rest/api/3/filter/${id}`, deps);
+  return { id: String(id), name: f && typeof f.name === 'string' ? f.name.slice(0, 100) : '' };
+}
+
+/**
+ * The tickets of a saved filter: `search/jql` with `filter = <id>`, page
+ * after page (at most 300 tickets).
+ * @param {{ site: string, email: string, token: string }} cred
+ * @param {string} id  digits
+ * @returns {Promise<QueueIssue[]>}
+ */
+export async function searchFilter(cred, id, deps = {}) {
+  if (!/^\d{1,12}$/.test(String(id))) throw new Error('not a filter number');
+  const out = [];
+  let next = null;
+  for (let page = 0; page < QUEUE_PAGES; page++) {
+    const qs = `jql=${encodeURIComponent(`filter = ${id}`)}&fields=${QUEUE_FIELDS}&maxResults=${QUEUE_PAGE}`
+      + (next ? `&nextPageToken=${encodeURIComponent(next)}` : '');
+    const data = await get(cred, `/rest/api/3/search/jql?${qs}`, deps);
+    for (const it of Array.isArray(data && data.issues) ? data.issues : []) {
+      if (it && typeof it.key === 'string' && /^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/.test(it.key)) out.push(shapeQueue(it.key, it.fields));
+    }
+    if (!data || data.isLast !== false || typeof data.nextPageToken !== 'string') break;
+    next = data.nextPageToken;
+  }
+  return out;
+}
+
 /**
  * Check the site + credentials (Settings > Test). GET /rest/api/3/myself.
  * @returns {Promise<{ ok: boolean, name?: string, error?: string }>}

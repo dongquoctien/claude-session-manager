@@ -21,7 +21,9 @@ packages/
                          new session in a chosen folder (newSession.js,
                          folderPicker.js), Jira tasks (settings.js,
                          tasks.js, branchHistory.js, jira.js, secrets.js,
-                         github.js, nextStep.js)
+                         github.js, nextStep.js), "From Jira" queue
+                         (queue.js), terminal colours (terminalTheme.js),
+                         update check (update.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
@@ -270,6 +272,11 @@ Guards: UUID-shaped id only + `assertInside(projectsDir)` against traversal;
 restore refuses to overwrite an existing conversation; `rename` with copy+rm
 fallback on `EXDEV`.
 
+Task settings › Trash shows `trashStats` (count, size, how much is older
+than 30 days) and "Delete those for good…" → `/api/trash/empty` with a whole
+number of days ≥ 1 (emptying everything stays a CLI job: `csm trash`).
+Never test it on the real trash: point `CLAUDE_CONFIG_DIR` at a temp dir.
+
 ## Agent security (don't weaken)
 
 Binds `127.0.0.1` only; per-run timing-safe token (header or `?token=`); Host
@@ -294,6 +301,11 @@ command text. Task links/confirm/dismiss take a scanned sessionId only.
 The Jira token is never sent to the page (`/api/settings` says only
 `hasJiraToken`), and `/api/jira/test` sends the **stored** token only to the
 **saved** site — testing a site being typed needs the token pasted again.
+`/api/queue/start` takes a filter id + a ticket key only: the filter must be
+in the settings and the key in **that filter's last Jira result**
+(`queueTicket`); the command is built here (`buildFirstCommand` kind
+`filter`). `/api/settings/terminal` changes that one field (validated before
+it is written: a bad value once overwrote it with the default).
 
 ## Jira tasks (`core/tasks.js` + friends, `agent/src/taskService.js`, `ui/public/tasks.js`)
 
@@ -371,6 +383,69 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   files them) in workflow order with counts, then No task. Hidden in the bar
   and the popover while Jira is not set up (`.fb-na`).
 
+## From Jira (`core/queue.js`, `/api/queue/*`, top of the Tasks layout)
+
+Tickets of the user's **saved Jira filters** (Task settings › Start from Jira
+filters: id, command, run `new` | `resume` + session name) that have no
+conversation yet, each with a button that starts one. Verified on real data:
+- **Read:** `GET search/jql?jql=filter = <id>` (+ `nextPageToken` paging,
+  ≤ 300) and `GET filter/<id>` for its name, all filters in parallel, on
+  the Jira refresh interval or the block's sync button (`/api/tasks?queue=1`).
+  A failing filter keeps its last tickets and shows the error.
+- **"Has a session"** (`queueSessionKeys`) = the key a conversation is filed
+  under (and the task it rolls up into) **plus every key in its branch / cwd
+  history** — a VOC session works on many tickets' branches and is filed
+  under none. Also `taskHistory` (conversations Claude Code deleted). Started
+  from the queue (`queueStarted` in csm-state) counts before any transcript.
+- **Not listed** (shown folded with why): has sessions, started, hidden until
+  tomorrow (`queueHidden`), or a project in `skipProjects` (another team's
+  request whose work is done in a ticket of yours).
+- **Order:** due date, then priority, then filter order (a ticket in two
+  filters uses the upper one's command — the settings rows are draggable).
+- **Resume** filters go to the newest conversation `/rename`d to the
+  session name (`titleSource: customName`) whose folder exists, resumed as
+  `claude --resume <id> "/cmd KEY"`; open → switched to, command copied
+  (same as a task's next step). **New** → the folder where the command was
+  last started (main checkout, not a worktree), else the newest task
+  conversation's; none → 409 `needNew` → New session dialog preset.
+- **"Jira filters" multi-check** (bar + Filters popover): which filters'
+  conversations to show, + "Other conversations". Members = the filters'
+  tickets and their parents. **Not saved: all on at every start.**
+- **The page's 15s auto-refresh re-rendered the list and closed any open
+  menu** (ticket ▾, task chip, routine ▾) — it now skips while
+  `tasks.menuOpen()`.
+
+## Terminal colours (`core/terminalTheme.js`)
+
+- **CSM Dark / CSM Light** (csm's palette) go to Windows Terminal as a
+  **fragment**: `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Claude
+  Session Manager\csm.json`, written the first time one is used (or "Add them
+  now"). The user's settings.json is only ever **read** (JSONC: comments,
+  trailing commas) for the scheme pickers. WT reads fragments at start-up.
+- `wt -d <cwd> --colorScheme <name> -- claude …`: a new-tab option, so
+  **before `--`**; through `wtEscape` like every wt arg. Other terminals
+  ignore it.
+- **Claude's own theme follows:** a light terminal adds
+  `--settings ~/.claude/csm-claude-theme-light.json` (`{"theme":"light"}`).
+  Verified in a hidden ConPTY (`@lydell/node-pty`): with it claude draws its
+  light palette (dim text 153,153,153 → 102,102,102; warning 255,193,7 →
+  150,108,30) and prints no warning; `"dark"` = no flag.
+- Mode `follow` uses the page theme: sent as `theme` with every open /
+  new / queue start (`placement()`), and `/api/ui-theme` for the widget's
+  menu. Tests pass `installSchemes: false` to `createServer` so the real
+  fragment is never written.
+
+## Updates (`core/update.js`, widget menu)
+
+`GET api.github.com/repos/<repo>/releases/latest` (generic User-Agent, no
+token): newer tag → the `…Setup….exe` asset of **this repo's** release
+download URL, with GitHub's `digest` (`sha256:…`). The packaged app checks
+once a minute after start and every 12h, notifies once per version; the menu
+item says "Update to version X…". Download → temp folder, hashed while
+streaming, **deleted when the SHA-256 differs** (no digest → release page
+only); then the NSIS installer is started detached and the app quits.
+Verified on the real 0.5.1 asset (101 MB, digest matched).
+
 ## Desktop app = floating widget (`packages/desktop/src/widget.js`)
 
 The desktop app is ONLY a round button that stays on top of everything (like
@@ -405,10 +480,13 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   - **Right-click menu** (built per click from `liveSessionMap` + the
     agent's `/api/sessions?running=1` and `/api/tasks?summary=1`): Open the
     list, Switch to (Waiting / Working / Idle (N)), Routines (409 needNew →
-    the list's New session dialog, routine id only), New session…, After
+    the list's New session dialog, routine id only), Start from Jira (N)
+    (same 409 → dialog with the filter + key), New session…, After
     opening a session (keep the list open / close it), Button size, Fade,
     Dock, Notify, Shortcut, theme (the list's own theme button is hidden),
-    back to the corner, Quit.
+    Terminal colours, back to the corner, Check for updates…, Quit.
+    Electron on Windows prints nothing to stdout from a test script: write
+    the captured template to a file.
   - **Shortcut** `Ctrl+Alt+Space` (`globalShortcut`); taken by another app →
     the menu says so and offers others / Off. **Notifications** (off by
     default): a session turning `waiting` (registry polled every 2s);
@@ -492,6 +570,9 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
 - Full-page scroll: `body { min-height: 100% }` (NOT `height: 100%`, which
   clamps body to the viewport and breaks sticky bars on scroll).
 - No emoji in the UI — inline Lucide SVG sprite + `icon(name)` helper.
+- All dialogs are `.modal-overlay` with one z-index, so a later one in the
+  DOM covers an earlier one: the confirm dialog (`#modal-overlay`) is raised
+  above them because Task settings › Trash opens it from inside a dialog.
 
 ## Building the .exe (Windows)
 
