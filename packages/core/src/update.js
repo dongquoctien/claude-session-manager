@@ -1,0 +1,127 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+/**
+ * "Check for updates" (desktop app): the latest release of csm's public
+ * repository on GitHub, and its Windows installer, verified against the
+ * SHA-256 digest GitHub publishes for the asset before it is run.
+ *
+ * No token, no account: one anonymous GET to the GitHub API with a generic
+ * User-Agent. Nothing about the user or this machine is sent.
+ */
+
+export const RELEASE_REPO = 'dongquoctien/claude-session-manager';
+const API = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
+const DOWNLOAD_PREFIX = `https://github.com/${RELEASE_REPO}/releases/download/`;
+const USER_AGENT = 'claude-session-manager-update-check';
+
+/**
+ * Compare two versions `1.2.3` (a leading `v` is ignored; anything after
+ * `-` / `+` too). @returns {number} <0, 0, >0
+ */
+export function compareVersions(a, b) {
+  const parts = (v) => String(v || '').trim().replace(/^v/i, '').split(/[-+]/)[0].split('.').map((x) => Number.parseInt(x, 10) || 0);
+  const x = parts(a);
+  const y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length, 3); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+/**
+ * The Windows installer of a release: an `.exe` asset named like
+ * "… Setup <version>.exe", downloaded from this repository's releases, with
+ * a sha256 digest.
+ * @param {*} release  GitHub release JSON
+ * @returns {{ name: string, url: string, size: number, sha256: string|null }|null}
+ */
+export function pickInstaller(release) {
+  const assets = release && Array.isArray(release.assets) ? release.assets : [];
+  const a = assets.find((x) => x && typeof x.name === 'string' && /setup.*\.exe$/i.test(x.name)
+    && typeof x.browser_download_url === 'string' && x.browser_download_url.startsWith(DOWNLOAD_PREFIX));
+  if (!a) return null;
+  const m = /^sha256:([0-9a-f]{64})$/i.exec(typeof a.digest === 'string' ? a.digest : '');
+  return { name: a.name, url: a.browser_download_url, size: Number(a.size) || 0, sha256: m ? m[1].toLowerCase() : null };
+}
+
+/**
+ * Is a newer release out?
+ * @param {string} current  this app's version
+ * @param {{ fetch?: typeof fetch, timeoutMs?: number }} [deps]
+ * @returns {Promise<{ ok: true, available: boolean, version: string, current: string, page: string,
+ *   notes: string, installer: ReturnType<typeof pickInstaller> } | { ok: false, error: string }>}
+ */
+export async function checkForUpdate(current, deps = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs || 10_000);
+  try {
+    const res = await (deps.fetch || fetch)(API, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': USER_AGENT },
+      signal: ctrl.signal,
+    });
+    if (res.status === 403 || res.status === 429) return { ok: false, error: 'GitHub is rate-limiting update checks; try again later.' };
+    if (!res.ok) return { ok: false, error: `GitHub answered HTTP ${res.status}` };
+    const r = await res.json();
+    const version = String((r && r.tag_name) || '').replace(/^v/i, '');
+    if (!/^\d+\.\d+\.\d+/.test(version)) return { ok: false, error: 'The latest release has no version number.' };
+    const page = typeof r.html_url === 'string' && r.html_url.startsWith(`https://github.com/${RELEASE_REPO}/`) ? r.html_url : `https://github.com/${RELEASE_REPO}/releases/latest`;
+    return {
+      ok: true,
+      available: compareVersions(version, current) > 0,
+      version,
+      current: String(current),
+      page,
+      notes: typeof r.body === 'string' ? r.body.slice(0, 4000) : '',
+      installer: pickInstaller(r),
+    };
+  } catch (err) {
+    return { ok: false, error: err && err.name === 'AbortError' ? 'GitHub did not answer within 10s' : String(err && err.message ? err.message : err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Download the installer to a new temp folder and check its SHA-256 against
+ * the digest GitHub published. A file that doesn't match is deleted.
+ * @param {NonNullable<ReturnType<typeof pickInstaller>>} installer
+ * @param {{ fetch?: typeof fetch, dir?: string, onProgress?: (done: number, total: number) => void }} [deps]
+ * @returns {Promise<{ ok: true, file: string } | { ok: false, error: string }>}
+ */
+export async function downloadInstaller(installer, deps = {}) {
+  if (!installer || !installer.url.startsWith(DOWNLOAD_PREFIX)) return { ok: false, error: 'Not an installer of this app.' };
+  if (!installer.sha256) return { ok: false, error: 'The release has no SHA-256 digest for the installer, so it can\'t be checked. Download it from the release page instead.' };
+  const name = path.basename(installer.name).replace(/[^\w .-]/g, '_');
+  let dir;
+  try {
+    dir = await fsp.mkdtemp(path.join(deps.dir || os.tmpdir(), 'csm-update-'));
+    const res = await (deps.fetch || fetch)(installer.url, { headers: { 'User-Agent': USER_AGENT }, redirect: 'follow' });
+    if (!res.ok || !res.body) return { ok: false, error: `Download failed: HTTP ${res.status}` };
+    const file = path.join(dir, name);
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(file);
+    const total = Number(res.headers.get('content-length')) || installer.size || 0;
+    let done = 0;
+    for await (const chunk of res.body) {
+      hash.update(chunk);
+      done += chunk.length;
+      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+      if (deps.onProgress) deps.onProgress(done, total);
+    }
+    await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+    const got = hash.digest('hex');
+    if (got !== installer.sha256) {
+      await fsp.rm(dir, { recursive: true, force: true });
+      return { ok: false, error: 'The download does not match the SHA-256 GitHub published; it was deleted.' };
+    }
+    return { ok: true, file };
+  } catch (err) {
+    if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
+}

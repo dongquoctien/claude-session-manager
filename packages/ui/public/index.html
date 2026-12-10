@@ -170,6 +170,9 @@
       <g id="i-layers" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></g>
       <g id="i-history" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
       <g id="i-chevron-right" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></g>
+      <g id="i-calendar-check" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="m9 16 2 2 4-4"/></g>
+      <g id="i-grip-vertical" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></g>
+      <g id="i-palette" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></g>
     </defs>
   </svg>
 
@@ -275,6 +278,15 @@
         </button>
         <ul class="dropdown-menu" role="listbox" hidden></ul>
       </div>
+      <!-- Jira filters (Task settings › Start from Jira filters): show only the
+           conversations of some of them. All on at every start (not saved). -->
+      <div class="jf-wrap" id="jf-wrap" data-fkey="jira">
+        <button type="button" class="chip jf-chip" aria-haspopup="dialog" aria-expanded="false" title="Jira filters (from Task settings)">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg> <span class="lbl-t">Jira filters</span><span class="cnt" hidden></span>
+          <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+        </button>
+        <div class="dropdown-menu jf-dd" role="dialog" aria-label="Jira filters" hidden></div>
+      </div>
       <label class="chip chip-check" data-fkey="orphans">
         <input id="hide-orphans" type="checkbox" /> Hide&nbsp;missing
       </label>
@@ -329,6 +341,16 @@
               </button>
               <ul class="dropdown-menu" role="listbox" hidden></ul>
             </div><button type="button" class="pin-btn" data-pin="status" aria-pressed="false" title="Show the Jira status filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="jira">
+            <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg>Jira filters</span>
+            <div class="jf-wrap fp-dd" id="jf-wrap-pop">
+              <button type="button" class="chip jf-chip" aria-haspopup="dialog" aria-expanded="false" aria-label="Jira filters">
+                <span class="lbl-t">All</span><span class="cnt" hidden></span>
+                <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+              </button>
+              <div class="dropdown-menu jf-dd" role="dialog" aria-label="Jira filters" hidden></div>
+            </div><button type="button" class="pin-btn" data-pin="jira" aria-pressed="false" title="Show the Jira filters in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-row" data-fkey="orphans">
             <label class="fp-main" for="hide-orphans-pop"><svg class="icon" viewBox="0 0 24 24"><use href="#i-folder"/></svg>Hide missing folders</label>
@@ -510,13 +532,13 @@
       <div class="modal-body">
         <div id="modal-conv-title" class="modal-conv-title"></div>
         <div id="modal-conv-path" class="modal-conv-path"></div>
-        <p class="modal-note">You can restore it afterwards (Undo, or from trash).</p>
+        <p class="modal-note" id="modal-note">You can restore it afterwards (Undo, or from trash).</p>
       </div>
       <div class="modal-actions">
         <button id="modal-cancel" class="btn btn-ghost">Cancel</button>
         <button id="modal-confirm" class="btn btn-danger">
           <svg class="icon" viewBox="0 0 24 24"><use href="#i-trash"/></svg>
-          Move to trash
+          <span id="modal-confirm-label">Move to trash</span>
         </button>
       </div>
     </div>
@@ -686,6 +708,29 @@
       </section>
 
       <section class="set-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg> Start from Jira filters</h3>
+        <p class="desc">Tickets in these saved filters that have no session yet are listed on top of the Tasks layout, with a button to start them. Read-only: csm only runs the filters.</p>
+        <table class="rules qf-table">
+          <thead><tr><th class="col-x"></th><th>Filter</th><th>Button runs, and where</th><th class="col-x"></th></tr></thead>
+          <tbody id="set-filters"></tbody>
+        </table>
+        <div class="qf-add">
+          <input id="set-filter-add-in" class="field-input mono" type="text" spellcheck="false" placeholder="Paste a filter link (…/issues/?filter=12345) or its number" />
+          <button type="button" id="set-filter-add" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg> Add</button>
+        </div>
+        <div id="set-filter-error" class="hint err" hidden></div>
+        <p class="hint">The name comes from Jira. <code>{key}</code> becomes the ticket key (added at the end when the command has none); empty = the task command. A ticket in two filters uses the upper one's command: drag a row to reorder.</p>
+        <div class="field-label">Don't list tickets of these projects</div>
+        <div class="pill-edit" data-list="skipProjects" data-upper="1" data-placeholder="add, e.g. ABC"></div>
+        <p class="hint">E.g. requests from another team, when the work is done in a ticket of yours made from them (which your filters list).</p>
+        <div class="checks">
+          <label class="toggle"><input type="checkbox" id="set-q-hide" /> Hide tickets that already have a session</label>
+          <label class="toggle"><input type="checkbox" id="set-q-menu" /> Show them in the floating button's menu</label>
+        </div>
+        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>Filter numbers are kept in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. The agent only sends <code>GET …/search/jql?jql=filter = &lt;number&gt;</code> to your saved Jira site; the page never sends a command, only which filter and which ticket.</span></div>
+      </section>
+
+      <section class="set-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-pull-request"/></svg> Pull requests &amp; next step</h3>
         <p class="desc">Uses the GitHub CLI you are already signed in to (gh). Read-only.</p>
         <div id="set-gh" class="hint"></div>
@@ -721,6 +766,40 @@
           </tbody>
         </table>
         <p class="hint">A command starts with <code>/</code>; <code>{key}</code> becomes the task key. The button only opens a new claude session in the task's folder with that command. csm itself never posts, comments or changes a PR.</p>
+      </section>
+
+      <section class="set-sec" id="set-term-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-palette"/></svg> Terminal colours</h3>
+        <p class="desc">Colours of the Windows Terminal tab csm opens or resumes a conversation in. csm's own schemes are added to Windows Terminal as a fragment: your settings.json is not touched.</p>
+        <div class="set-grid set-term">
+          <div>
+            <label class="field-label" for="set-term">Colours</label>
+            <select id="set-term" class="field-input">
+              <option value="follow">Follow csm (dark / light)</option>
+              <option value="dark">Always dark</option>
+              <option value="light">Always light</option>
+              <option value="off">Keep Windows Terminal's own</option>
+            </select>
+          </div>
+          <div class="set-grid">
+            <div>
+              <label class="field-label" for="set-term-dark">Dark scheme</label>
+              <input id="set-term-dark" class="field-input" type="text" spellcheck="false" list="set-term-schemes" placeholder="CSM Dark" />
+            </div>
+            <div>
+              <label class="field-label" for="set-term-light">Light scheme</label>
+              <input id="set-term-light" class="field-input" type="text" spellcheck="false" list="set-term-schemes" placeholder="CSM Light" />
+            </div>
+          </div>
+        </div>
+        <datalist id="set-term-schemes"></datalist>
+        <div id="set-term-state" class="hint"></div>
+      </section>
+
+      <section class="set-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-archive"/></svg> Trash</h3>
+        <p class="desc">Conversations deleted in csm go to its own trash (<code>~/.claude/.csm-trash</code>) and can be restored from there (<code>csm trash</code>, <code>csm restore</code>).</p>
+        <div class="inline-row set-trash"><span id="set-trash-text" class="grow"></span><button type="button" id="set-trash-empty" class="btn btn-ghost btn-text-danger" hidden>Delete those for good…</button></div>
       </section>
 
       <div id="settings-error" class="new-error" role="alert" hidden></div>

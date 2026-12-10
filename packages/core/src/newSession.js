@@ -137,6 +137,7 @@ export function recentFolders(sessions, opts = {}) {
  *           terminal?: import('./launcher.js').LaunchOptions['terminal'],
  *           place?: boolean, dryRun?: boolean,
  *           position?: import('./launcher.js').LaunchOptions['position'],
+ *           colorScheme?: string, settingsFile?: string,
  *           placeRect?: { x: number, y: number, w: number, h: number }|null }} opts
  *   firstCommand — slash command sent as the first message; only one csm built
  *     from its settings (settings.buildFirstCommand), never text from the page
@@ -171,6 +172,8 @@ export async function startNewSession(opts = {}, deps = {}) {
     ...(prompt ? { prompt } : {}),
     terminal: opts.terminal || 'auto',
     ...(opts.position ? { position: opts.position } : {}),
+    ...(opts.colorScheme ? { colorScheme: opts.colorScheme } : {}),
+    ...(opts.settingsFile ? { settingsFile: opts.settingsFile } : {}),
   };
   const base = { id, cwd: folder.path, name, firstCommand: prompt };
   if (opts.dryRun) return { action: 'launch', dryRun: true, ...base, ...buildLaunch(launchOpts) };

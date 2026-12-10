@@ -36,6 +36,17 @@ import {
   testJira,
   normalizeSettings,
   TASK_KEY_RE,
+  schemeFor,
+  claudeThemeFile,
+  installTerminalSchemes,
+  fragmentPath,
+  findWindowsTerminal,
+  cleanFilterId,
+  trashStats,
+  emptyTrash,
+  listTerminalSchemes,
+  CSM_SCHEMES,
+  TERMINAL_COLORS,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
 import { publicDir } from '@csm/ui/dir';
@@ -94,6 +105,28 @@ export function createServer(opts = {}) {
   const taskService = opts.taskService || createTaskService(opts.taskDeps);
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
+  /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
+  let uiTheme = null;
+  let schemesInstalled = false;
+
+  /**
+   * Colours of a terminal csm opens now (settings.terminalColors): the WT
+   * scheme and, for a light one, claude's light theme. The page's theme comes
+   * with the request, else the last one a page reported. CSM's own schemes
+   * are (re)installed as a WT fragment the first time they are used.
+   * @param {*} body
+   */
+  function colors(body) {
+    const t = body && (body.theme === 'dark' || body.theme === 'light') ? body.theme : uiTheme;
+    const { scheme, claudeTheme } = schemeFor(readSettings(), t);
+    if (!scheme) return {};
+    if (!schemesInstalled && Object.values(CSM_SCHEMES).includes(scheme) && opts.installSchemes !== false) {
+      schemesInstalled = true;
+      installTerminalSchemes().catch(() => {});
+    }
+    const settingsFile = claudeTheme ? claudeThemeFile(claudeTheme) : null;
+    return { colorScheme: scheme, ...(settingsFile ? { settingsFile } : {}) };
+  }
 
   /** @type {{ at: number, data: import('@csm/core').Session[] }|null} */
   let cache = null;
@@ -247,12 +280,121 @@ export function createServer(opts = {}) {
         await taskService.ensureFresh(settings, all, {
           force: url.searchParams.get('force') === '1',
           key: key && TASK_KEY_RE.test(key) ? key : undefined,
+          queue: url.searchParams.get('queue') === '1',
         });
         const data = taskService.info(all, settings);
         if (url.searchParams.get('summary') === '1') {
-          return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines });
+          // The floating button's menu: "Start from Jira (N)" lists a few.
+          const q = data.queue;
+          const queue = q ? {
+            inMenu: q.inMenu,
+            count: q.items.length,
+            items: q.items.slice(0, 8).map((it) => ({ key: it.key, summary: it.summary, filter: it.filter, due: it.dueLabel ? it.dueLabel.text : null, command: it.command })),
+            filters: q.filters.map((f) => ({ id: f.id, name: f.name, run: f.run, session: f.session, target: f.target, folder: f.folder })),
+          } : null;
+          return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
         return send(res, 200, data);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/queue/start') {
+        // "From Jira": start a ticket of a saved filter. Only a ticket Jira
+        // listed in that filter (last read), and the command is built here
+        // from the settings: the page names the filter and the ticket.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const f = settings.jiraFilters.find((x) => x.id === body.filter);
+        if (!f) return send(res, 404, { error: 'That filter is not in Task settings any more.' });
+        const key = typeof body.key === 'string' && TASK_KEY_RE.test(body.key) ? body.key : null;
+        const ticket = key ? taskService.queueTicket(f.id, key) : null;
+        if (!ticket) return send(res, 404, { error: `${key || 'That ticket'} is not in the filter ${f.name || f.id} any more.` });
+        const command = buildFirstCommand(settings, { kind: 'filter', id: f.id, key }, key);
+        if (!command) return send(res, 400, { error: 'Set up a command for this filter (or the task command) in Task settings.' });
+        const all = await getSessions();
+        const started = (how, id) => updateState((st) => {
+          const cut = Date.now() - 60 * 86400_000;
+          st.queueStarted = Object.fromEntries(Object.entries(st.queueStarted || {}).filter(([, v]) => v && v.at > cut));
+          st.queueStarted[key] = { at: Date.now(), filter: f.id, how, id };
+        });
+        if (f.run === 'resume' && body.mode !== 'new') {
+          const target = taskService.resumeTarget(f, all);
+          if (target) {
+            const r = await handleOpen(res, { ...body, id: target.id, slug: target.projectSlug, fork: false }, findForAction, pipFree, { prompt: command, colors: colors(body) });
+            if (r && !r.dryRun) { await started('resume', target.id); cache = null; }
+            return;
+          }
+        }
+        const name = `${key} ${ticket.summary || ''}`.trim().slice(0, 80);
+        const linkable = parseTaskInput(key, settings.projectKeys) === key;
+        const cwd = taskService.startFolder(settings, f, all);
+        if (!cwd) {
+          return send(res, 409, { error: 'No folder to start it in yet', needNew: true, command, name, taskKey: linkable ? key : null });
+        }
+        const r = await handleNew(res, {
+          ...body, cwd, name, taskKey: linkable ? key : undefined, firstCommand: { kind: 'filter', id: f.id, key },
+        }, pipFree, colors(body));
+        if (r && !r.dryRun) {
+          if (r.linkTo) await updateState((st) => { st.links[r.id] = r.linkTo; });
+          await started('new', r.id);
+          cache = null;
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/queue/hide') {
+        // "Hide until tomorrow" (or back): only a ticket of a saved filter.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const key = typeof body.key === 'string' && TASK_KEY_RE.test(body.key) ? body.key : null;
+        if (!key || !settings.jiraFilters.some((f) => taskService.queueTicket(f.id, key))) return send(res, 404, { error: 'Not a ticket of your filters' });
+        const d = new Date();
+        const until = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+        await updateState((st) => {
+          const now = Date.now();
+          st.queueHidden = Object.fromEntries(Object.entries(st.queueHidden || {}).filter(([, v]) => Number(v) > now));
+          if (body.hide === false) delete st.queueHidden[key];
+          else st.queueHidden[key] = until;
+        });
+        return send(res, 200, { ok: true, key, until: body.hide === false ? null : until });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/jira/filter') {
+        // Task settings: a filter's name, from its number or link. Saved site
+        // and stored token only.
+        const id = cleanFilterId(url.searchParams.get('id') || '');
+        if (!id) return send(res, 400, { error: 'Paste a filter link (…/issues/?filter=12345) or its number.' });
+        return send(res, 200, await taskService.filterName(readSettings(), id));
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/ui-theme') {
+        // The page's theme (dark / light): terminals opened from the floating
+        // button's menu follow it too.
+        const body = (await readJson(req)) || {};
+        if (body.theme === 'dark' || body.theme === 'light') uiTheme = body.theme;
+        return send(res, 200, { ok: true, theme: uiTheme });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/terminal/install') {
+        // Write CSM Dark / CSM Light as a Windows Terminal fragment now.
+        const r = await installTerminalSchemes();
+        schemesInstalled = r.ok;
+        return send(res, r.ok ? 200 : 400, r.ok ? r : { error: r.error });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/trash') {
+        // How much is in csm's trash, and how much is older than N days.
+        const days = Math.min(3650, Math.max(0, Number.parseInt(url.searchParams.get('days') || '30', 10) || 0));
+        return send(res, 200, await trashStats(days));
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/trash/empty') {
+        // Delete for good what has been in the trash longer than N days
+        // (whole days, at least 1: "everything" is the CLI's job).
+        const body = (await readJson(req)) || {};
+        const days = Number(body.olderThanDays);
+        if (!Number.isInteger(days) || days < 1 || days > 3650) return send(res, 400, { error: 'olderThanDays must be a whole number of days (1–3650)' });
+        const removed = await emptyTrash(days);
+        return send(res, 200, { ok: true, removed, ...(await trashStats(days)) });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/task/preview') {
@@ -319,6 +461,14 @@ export function createServer(opts = {}) {
           hasJiraToken: hasJiraToken(),
           canStoreToken: process.platform === 'win32',
           gh,
+          // Terminal colours: only Windows Terminal takes a scheme.
+          terminal: {
+            wt: process.platform === 'win32' && !!findWindowsTerminal(),
+            fragment: process.platform === 'win32' ? fragmentPath() : null,
+            installed: process.platform === 'win32' && fs.existsSync(fragmentPath()),
+            schemes: process.platform === 'win32' ? listTerminalSchemes() : [],
+            uiTheme,
+          },
         });
       }
 
@@ -329,6 +479,15 @@ export function createServer(opts = {}) {
         cache = null;
         taskService.reset();
         return send(res, 200, { ok: true, settings: saved });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/settings/terminal') {
+        // The floating button's menu: Terminal colours (one field, so Jira and
+        // the PRs are not refetched as after a full settings save).
+        const body = (await readJson(req)) || {};
+        if (!TERMINAL_COLORS.includes(body.terminalColors)) return send(res, 400, { error: `terminalColors must be ${TERMINAL_COLORS.join(', ')}` });
+        const saved = await writeSettings({ ...readSettings(), terminalColors: body.terminalColors });
+        return send(res, 200, { ok: true, terminalColors: saved.terminalColors });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/settings/jira-token') {
@@ -380,12 +539,12 @@ export function createServer(opts = {}) {
           .filter((s) => s.task && s.task.routine === routine.id && s.cwdExists)
           .sort((a, b) => b.mtime - a.mtime)[0];
         if (!last) return send(res, 409, { error: 'no session yet', needNew: true, routineId: routine.id });
-        return handleOpen(res, { ...body, id: last.id, slug: last.projectSlug, fork: false }, findForAction, pipFree);
+        return handleOpen(res, { ...body, id: last.id, slug: last.projectSlug, fork: false }, findForAction, pipFree, { colors: colors(body) });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/open') {
         const body = await readJson(req);
-        return handleOpen(res, body, findForAction, pipFree);
+        return handleOpen(res, body, findForAction, pipFree, { colors: colors(body) });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/folders') {
@@ -408,10 +567,19 @@ export function createServer(opts = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/new') {
         const body = await readJson(req);
-        const r = await handleNew(res, body, pipFree);
+        const r = await handleNew(res, body, pipFree, colors(body));
         if (r && r.linkTo) {
           await updateState((st) => { st.links[r.id] = r.linkTo; });
           cache = null;
+        }
+        // A "From Jira" ticket started from the dialog leaves the queue now,
+        // before its transcript exists.
+        const fc = body && body.firstCommand;
+        if (r && !r.dryRun && fc && fc.kind === 'filter' && typeof fc.key === 'string' && TASK_KEY_RE.test(fc.key)) {
+          await updateState((st) => {
+            st.queueStarted = st.queueStarted || {};
+            st.queueStarted[fc.key] = { at: Date.now(), filter: String(fc.id || ''), how: 'new', id: r.id };
+          });
         }
         return;
       }
@@ -550,33 +718,39 @@ export function start(opts = {}) {
 
 // --- handlers -------------------------------------------------------------
 
-async function handleOpen(res, body, findForAction, pipFree) {
+/**
+ * @param {{ prompt?: string, colors?: { colorScheme?: string, settingsFile?: string } }} [extra]
+ *   prompt: a command csm built ("From Jira" resume); colors: the terminal's
+ * @returns {Promise<object|null>} what was sent on success, else null
+ */
+async function handleOpen(res, body, findForAction, pipFree, extra = {}) {
   const id = body && typeof body.id === 'string' ? body.id : null;
-  if (!id) return send(res, 400, { error: 'missing id' });
+  if (!id) { send(res, 400, { error: 'missing id' }); return null; }
 
   // slug pins which copy when the same UUID exists in two project folders.
   const slug = body && typeof body.slug === 'string' ? body.slug : undefined;
   const { match, ambiguous } = await findForAction(id, slug);
   if (!match) {
-    return send(res, ambiguous.length ? 409 : 404, {
+    send(res, ambiguous.length ? 409 : 404, {
       error: ambiguous.length ? 'ambiguous id' : 'unknown id',
       candidates: ambiguous.map((s) => ({ id: s.id, projectSlug: s.projectSlug })),
     });
+    return null;
   }
-  if (!match.cwd) return send(res, 422, { error: 'session has no cwd' });
+  if (!match.cwd) { send(res, 422, { error: 'session has no cwd' }); return null; }
 
   // A task's next step (Tasks layout): run it in the conversation that did
   // the task's work, which knows its branch and worktree. Only a reference
   // comes in ({kind: 'rule', id, key}); the text is built from the settings.
   // Not running → resumed with the command as its next message; running →
   // switched to (the page has copied the command to paste there).
-  let prompt = null;
-  if (body && body.command) {
+  let prompt = extra.prompt || null;
+  if (!prompt && body && body.command) {
     const settings = readSettings();
     const c = body.command;
     const key = c && typeof c.key === 'string' ? parseTaskInput(c.key, settings.projectKeys) : null;
     prompt = c && c.kind === 'rule' && key ? buildFirstCommand(settings, { kind: 'rule', id: c.id, key }, key) : null;
-    if (!prompt) return send(res, 400, { error: 'That command is not set up in Task settings.' });
+    if (!prompt) { send(res, 400, { error: 'That command is not set up in Task settings.' }); return null; }
   }
 
   // Already running → switch to its window instead of a second `claude
@@ -593,6 +767,7 @@ async function handleOpen(res, body, findForAction, pipFree) {
     // Sessions list pinned / desktop widget: put the terminal in its place.
     place: !!(body && body.place),
     ...placement(body, pipFree),
+    ...(extra.colors || {}),
     ...(prompt ? { prompt, fork: false } : {}),
   });
 
@@ -607,15 +782,19 @@ async function handleOpen(res, body, findForAction, pipFree) {
     ...(prompt ? { command: prompt } : {}),
   };
   if (r.dryRun) {
-    return send(res, 200, { dryRun: true, ...common, terminal: r.terminal, cmd: r.cmd, args: r.args });
+    const out = { dryRun: true, ...common, terminal: r.terminal, cmd: r.cmd, args: r.args };
+    send(res, 200, out);
+    return out;
   }
-  return send(res, 200, {
+  const out = {
     ok: true,
     ...common,
     terminal: r.terminal || null,
     focus: r.focus || null,
     placing: !!r.placing,
-  });
+  };
+  send(res, 200, out);
+  return out;
 }
 
 /**
@@ -648,7 +827,7 @@ function placement(body, pipFree) {
  * Start a new conversation in a folder of the user's choice (see the security
  * notes on createServer for what is accepted).
  */
-async function handleNew(res, body, pipFree) {
+async function handleNew(res, body, pipFree, colors = {}) {
   const b = body && typeof body === 'object' ? body : {};
   const settings = readSettings();
   // Task of the new session (linked right away, before any branch exists).
@@ -675,6 +854,7 @@ async function handleNew(res, body, pipFree) {
       dryRun: !!b.dryRun,
       place: !!b.place,
       ...placement(b, pipFree),
+      ...colors,
     });
   } catch (err) {
     if (err && err.code === 'BAD_FOLDER') { send(res, 400, { error: err.message }); return null; }
@@ -682,7 +862,7 @@ async function handleNew(res, body, pipFree) {
   }
   if (r.dryRun) {
     send(res, 200, { dryRun: true, action: r.action, id: r.id, cwd: r.cwd, name: r.name, firstCommand: r.firstCommand, taskKey, terminal: r.terminal, cmd: r.cmd, args: r.args });
-    return null;
+    return { id: r.id, linkTo: null, dryRun: true };
   }
   send(res, 200, {
     ok: true,

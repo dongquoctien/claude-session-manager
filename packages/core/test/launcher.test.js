@@ -181,3 +181,20 @@ test('a new session can carry a first command: one argv entry, last, `;` escaped
   const ps = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', newSession: true, prompt: "/cmd it's", terminal: 'powershell' });
   assert.match(ps.args[ps.args.length - 1], /'\/cmd it''s'$/);
 });
+
+test('wt: --colorScheme and --settings only for Windows Terminal', () => {
+  const { args } = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt', colorScheme: 'CSM Light', settingsFile: 'C:\\c\\t.json' });
+  const i = args.indexOf('--colorScheme');
+  assert.ok(i > 0 && i < args.indexOf('--'), 'a wt option, before --');
+  assert.equal(args[i + 1], 'CSM Light');
+  const s = args.indexOf('--settings');
+  assert.ok(s > args.indexOf('--'), 'a claude option, after --');
+  assert.equal(args[s + 1], 'C:\\c\\t.json');
+  const plain = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt' }).args;
+  assert.ok(!plain.includes('--colorScheme') && !plain.includes('--settings'));
+  const ps = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'powershell', colorScheme: 'CSM Light', settingsFile: 'C:\\t.json' });
+  assert.ok(!JSON.stringify(ps).includes('colorScheme') && !JSON.stringify(ps).includes('--settings'), 'other terminals keep their colours');
+  // the scheme name can't split the wt command line
+  const semi = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt', colorScheme: 'a;b' }).args;
+  assert.equal(semi[semi.indexOf('--colorScheme') + 1], 'a\\;b');
+});

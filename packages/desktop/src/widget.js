@@ -1,7 +1,8 @@
-import { BrowserWindow, Menu, Notification, globalShortcut, ipcMain, screen, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, app, clipboard, dialog, globalShortcut, ipcMain, screen, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { liveSessionMap } from '@csm/core';
+import { liveSessionMap, checkForUpdate, downloadInstaller } from '@csm/core';
 import {
   buttonWindow,
   clampButton,
@@ -324,6 +325,102 @@ export function createWidget(opts) {
     openPanel();
     setTimeout(() => panel.webContents.send('widget:new-session', preset), 120); // after the list has focused itself
   }
+  /**
+   * "Start from Jira": a ticket of a saved filter. Resumed in the filter's
+   * named session, or a new session in its folder; no folder yet → the
+   * list's New session dialog. An open session can't be typed into, so its
+   * command goes on the clipboard first.
+   */
+  async function startQueue(it, f) {
+    const live = f.run === 'resume' && f.target && f.target.live;
+    if (live && it.command) clipboard.writeText(it.command);
+    try {
+      const res = await agent('/api/queue/start', { method: 'POST', body: JSON.stringify({ filter: f.id, key: it.key, place: true, placeRect: placeRectPx() }) });
+      if (res.status === 409 && res.body.needNew) {
+        newSession({ firstCommand: { kind: 'filter', id: f.id, key: it.key }, firstCommandText: res.body.command, taskKey: res.body.taskKey || undefined, name: res.body.name });
+      } else if (!res.ok) {
+        tell(`Couldn't start ${it.key}`, res.body.error || `HTTP ${res.status}`);
+      } else if (live && ['focused', 'flashed', 'running'].includes(res.body.action)) {
+        tell(`${it.command} is copied`, `Paste it in “${f.target.title}” (Ctrl+V) and press Enter.`);
+      }
+    } catch (e) { tell(`Couldn't start ${it.key}`, e.message); }
+  }
+  async function setTerminalColors(v) {
+    try {
+      const r = await agent('/api/settings/terminal', { method: 'POST', body: JSON.stringify({ terminalColors: v }) });
+      if (!r.ok) tell("Couldn't change the terminal colours", r.body.error || `HTTP ${r.status}`);
+    } catch (e) { tell("Couldn't change the terminal colours", e.message); }
+  }
+
+  // --- updates -------------------------------------------------------------
+  /** Latest release, when it is newer than this app (from the quiet check). */
+  let update = null;
+  let updating = false;
+  async function checkUpdates() {
+    const r = await checkForUpdate(app.getVersion());
+    if (!r.ok) {
+      dialog.showMessageBox({ type: 'warning', title: 'Claude Session Manager', message: "Couldn't check for updates", detail: r.error, noLink: true });
+      return;
+    }
+    update = r.available ? r : null;
+    if (!r.available) {
+      dialog.showMessageBox({ type: 'info', title: 'Claude Session Manager', message: `You have the latest version (${r.current}).`, noLink: true });
+      return;
+    }
+    // Only the packaged Windows app installs itself, and only an installer
+    // GitHub published a SHA-256 for.
+    const canInstall = process.platform === 'win32' && app.isPackaged && !!(r.installer && r.installer.sha256);
+    const notes = r.notes ? `${r.notes.replace(/\r/g, '').trim().slice(0, 900)}${r.notes.length > 900 ? '…' : ''}\n\n` : '';
+    const { response } = await dialog.showMessageBox({
+      type: 'info',
+      title: 'Claude Session Manager',
+      message: `Version ${r.version} is out (you have ${r.current}).`,
+      detail: notes + (canInstall
+        ? 'Download the installer, check it against the SHA-256 GitHub published, and run it? Claude Session Manager closes while it installs.'
+        : 'Open the release page to download it?'),
+      buttons: canInstall ? ['Download and install', 'Release page', 'Later'] : ['Release page', 'Later'],
+      defaultId: 0,
+      cancelId: canInstall ? 2 : 1,
+      noLink: true,
+    });
+    if (canInstall && response === 0) await installUpdate(r);
+    else if ((canInstall && response === 1) || (!canInstall && response === 0)) shell.openExternal(r.page);
+  }
+  async function installUpdate(r) {
+    if (updating) return;
+    updating = true;
+    try {
+      tell(`Downloading version ${r.version}…`, `${r.installer.name}${r.installer.size ? ` · ${Math.round(r.installer.size / 1e6)} MB` : ''}`);
+      const d = await downloadInstaller(r.installer);
+      if (!d.ok) {
+        dialog.showMessageBox({ type: 'error', title: 'Claude Session Manager', message: "Couldn't download the update", detail: d.error, noLink: true });
+        return;
+      }
+      // The installer replaces this app: start it on its own, then quit.
+      const child = spawn(d.file, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+      opts.onQuit();
+    } finally {
+      updating = false;
+    }
+  }
+  /** Once at start and twice a day (packaged app only): say when a new version is out. */
+  let updateTimer = null;
+  let toldVersion = null;
+  if (app.isPackaged) {
+    const quiet = async () => {
+      const r = await checkForUpdate(app.getVersion()).catch(() => null);
+      if (!r || !r.ok) return;
+      update = r.available ? r : null;
+      if (update && toldVersion !== update.version) {
+        toldVersion = update.version;
+        tell(`Claude Session Manager ${update.version} is out`, 'Right-click the button → Update to the new version…');
+      }
+    };
+    setTimeout(quiet, 60_000);
+    updateTimer = setInterval(quiet, 12 * 3600_000);
+  }
+
   async function openRoutine(r) {
     try {
       const res = await agent('/api/routine/open', { method: 'POST', body: JSON.stringify({ routineId: r.id, place: true, placeRect: placeRectPx() }) });
@@ -339,9 +436,10 @@ export function createWidget(opts) {
     hidePeek();
     let live = new Map();
     try { live = liveSessionMap(); } catch (err) { /* registry unreadable: empty */ }
-    const [sessions, summary] = await Promise.all([
+    const [sessions, summary, settings] = await Promise.all([
       runningSessions(),
       agent('/api/tasks?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
+      agent('/api/settings').then((r) => (r.ok ? r.body : null)).catch(() => null),
     ]);
     if (button.isDestroyed()) return;
 
@@ -370,6 +468,21 @@ export function createWidget(opts) {
       click: () => openRoutine(r),
     }));
 
+    // "Start from Jira": tickets of the saved filters with no session yet.
+    const q = summary && summary.queue;
+    const fromJira = q && q.inMenu ? (q.items || []).map((it) => {
+      const f = (q.filters || []).find((x) => x.id === it.filter) || { id: it.filter, run: 'new' };
+      return {
+        label: menuText(`${it.key} · ${it.summary}`),
+        sublabel: [it.due, it.command].filter(Boolean).join(' · '),
+        enabled: !!it.command,
+        click: () => startQueue(it, f),
+      };
+    }) : null;
+    if (fromJira && q.count > fromJira.length) fromJira.push({ type: 'separator' }, { label: `${q.count - fromJira.length} more in the list…`, click: () => openPanel() });
+    const tc = settings && settings.settings ? settings.settings.terminalColors : null;
+    const wt = !!(settings && settings.terminal && settings.terminal.wt);
+
     const notifyOk = Notification.isSupported();
     Menu.buildFromTemplate([
       {
@@ -381,6 +494,11 @@ export function createWidget(opts) {
       { type: 'separator' },
       { label: 'Switch to', submenu: switchTo },
       { label: 'Routines', enabled: routines.length > 0, submenu: routines.length ? routines : [{ label: 'None', enabled: false }] },
+      ...(fromJira ? [{
+        label: q.count ? `Start from Jira (${q.count})` : 'Start from Jira',
+        enabled: q.count > 0,
+        submenu: fromJira.length ? fromJira : [{ label: 'Nothing new', enabled: false }],
+      }] : []),
       { label: 'New session…', click: () => newSession() },
       { type: 'separator' },
       {
@@ -417,6 +535,12 @@ export function createWidget(opts) {
       },
       // The list's own theme button is hidden in the widget; this is it.
       { label: 'Light / dark theme', click: () => panel.webContents.send('widget:theme') },
+      {
+        label: wt ? 'Terminal colours' : 'Terminal colours (Windows Terminal only)',
+        enabled: wt && !!tc,
+        submenu: [['follow', 'Follow csm (CSM Dark / Light)'], ['dark', 'Always dark'], ['light', 'Always light'], ['off', "Keep Windows Terminal's own"]]
+          .map(([v, label]) => ({ label, type: 'radio', checked: tc === v, click: () => setTerminalColors(v) })),
+      },
       { label: 'Move the button back to the corner', click: () => {
         const p = defaultButtonPosition(screen.getPrimaryDisplay().workArea, size());
         closePanel();
@@ -426,6 +550,9 @@ export function createWidget(opts) {
         tellButton();
       } },
       { type: 'separator' },
+      update
+        ? { label: `Update to version ${update.version}…`, click: () => checkUpdates() }
+        : { label: `Check for updates… (version ${app.getVersion()})`, click: () => checkUpdates() },
       { label: 'Quit Claude Session Manager', click: opts.onQuit },
     ]).popup({ window: button, callback: () => { menuOpen = false; } });
   });
@@ -541,6 +668,7 @@ export function createWidget(opts) {
     destroy() {
       endDrag();
       clearInterval(watchTimer);
+      clearInterval(updateTimer);
       clearTimeout(peekTimer);
       if (registered) globalShortcut.unregister(registered);
       for (const ch of CHANNELS) ipcMain.removeAllListeners(ch);

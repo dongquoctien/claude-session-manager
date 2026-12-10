@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {
   normalizeSettings, readSettings, writeSettings, defaultSettings, buildFirstCommand, cleanCommand, settingsPath,
+  cleanFilterId, cleanSchemeName, CSM_SCHEMES,
 } from '../src/settings.js';
 
 let cfg;
@@ -93,4 +94,57 @@ test('writeSettings validates before saving (unknown fields such as a token are 
   const raw = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
   assert.equal(raw.token, undefined);
   assert.deepEqual(readSettings().projectKeys, ['ELS']);
+});
+
+test('Jira filters: ids from links, deduped, commands checked, run mode and session name', () => {
+  const s = normalizeSettings({
+    jiraFilters: [
+      { id: 'https://x.atlassian.net/issues/?filter=0123&jql=y', name: 'Requests', command: '/fix-it {key}', run: 'resume', session: 'Requests' },
+      { id: 123, name: 'dup' },
+      { id: '456', name: 'Overdue', command: 'rm -rf /', run: 'bogus' },
+      { id: 'not a filter' },
+      ...Array.from({ length: 12 }, (_, i) => ({ id: String(1000 + i) })),
+    ],
+  });
+  assert.equal(s.jiraFilters.length, 10, 'at most 10');
+  assert.deepEqual(s.jiraFilters[0], { id: '123', name: 'Requests', command: '/fix-it {key}', run: 'resume', session: 'Requests' });
+  assert.deepEqual(s.jiraFilters[1], { id: '456', name: 'Overdue', command: '', run: 'new', session: '' });
+  assert.equal(cleanFilterId('https://x.atlassian.net/issues/?filter=12345'), '12345');
+  assert.equal(cleanFilterId(42), '42');
+  assert.equal(cleanFilterId('filter=1;drop'), '');
+  assert.equal(cleanFilterId('../filter/1'), '');
+});
+
+test('queue + terminal options: defaults and validation', () => {
+  const d = defaultSettings();
+  assert.deepEqual([d.jiraFilters, d.skipProjects, d.queueHideStarted, d.queueInMenu, d.terminalColors], [[], [], true, true, 'follow']);
+  assert.deepEqual(d.terminalSchemes, CSM_SCHEMES);
+  const s = normalizeSettings({
+    skipProjects: ['req', 'REQ', 'bad key', 'X'], queueHideStarted: false, queueInMenu: 'yes',
+    terminalColors: 'neon', terminalSchemes: { dark: 'One Half Dark', light: 'x"; calc' },
+  });
+  assert.deepEqual(s.skipProjects, ['REQ']);
+  assert.equal(s.queueHideStarted, false);
+  assert.equal(s.queueInMenu, true, 'not a boolean → default');
+  assert.equal(s.terminalColors, 'follow');
+  assert.deepEqual(s.terminalSchemes, { dark: 'One Half Dark', light: CSM_SCHEMES.light });
+  assert.equal(cleanSchemeName('Campbell Powershell'), 'Campbell Powershell');
+  assert.equal(cleanSchemeName('a;b'), '');
+});
+
+test('buildFirstCommand: a "From Jira" ticket uses its filter\'s command, else the task command', () => {
+  const s = normalizeSettings({
+    projectKeys: ['ABC'],
+    taskCommand: '/todo-ticket',
+    jiraFilters: [
+      { id: '1', name: 'Requests', command: '/plugin:fix {key} --quick', run: 'resume', session: 'Requests' },
+      { id: '2', name: 'Mine' },
+    ],
+  });
+  assert.equal(buildFirstCommand(s, { kind: 'filter', id: '1', key: 'REQ-12' }, null), '/plugin:fix REQ-12 --quick');
+  assert.equal(buildFirstCommand(s, { kind: 'filter', id: '2', key: 'ABC-7' }, null), '/todo-ticket ABC-7', 'key added at the end');
+  assert.equal(buildFirstCommand(s, { kind: 'filter', id: '3', key: 'ABC-7' }, null), null, 'unknown filter');
+  assert.equal(buildFirstCommand(s, { kind: 'filter', id: '2', key: 'abc-7; rm' }, null), null, 'not a key');
+  const none = normalizeSettings({ jiraFilters: [{ id: '2' }] });
+  assert.equal(buildFirstCommand(none, { kind: 'filter', id: '2', key: 'ABC-7' }, null), null, 'no command anywhere');
 });

@@ -14,7 +14,14 @@ import {
   updateState,
   trashDir,
   cachedCwds,
+  cachedBranches,
   worktreeName,
+  fetchFilter as coreFetchFilter,
+  searchFilter as coreSearchFilter,
+  buildQueue,
+  queueSessionKeys,
+  buildFirstCommand,
+  parseTaskInput,
 } from '@csm/core';
 
 /**
@@ -31,8 +38,12 @@ export function createTaskService(deps = {}) {
   const fetchMyPrs = deps.fetchMyPrs || coreFetchMyPrs;
   const ghStatus = deps.ghStatus || coreGhStatus;
   const loadJiraToken = deps.loadJiraToken || coreLoadJiraToken;
+  const fetchFilter = deps.fetchFilter || coreFetchFilter;
+  const searchFilter = deps.searchFilter || coreSearchFilter;
   const now = deps.now || Date.now;
   const cachePath = () => path.join(configDir(), 'csm-jira-cache.json');
+  /** "From Jira": filter id -> { name, issues, error, at } (last good issues kept on error). */
+  const queue = { results: new Map(), at: 0, running: null };
 
   /** @type {{ issues: Map<string, any>, at: number, error: string|null, running: Promise<void>|null, keysAt: Map<string, number> }} */
   const jira = { issues: new Map(), at: 0, error: null, running: null, keysAt: new Map() };
@@ -50,13 +61,17 @@ export function createTaskService(deps = {}) {
       for (const [k, v] of Object.entries(data.issues)) jira.issues.set(k, v);
       jira.at = Number(data.at) || 0;
     }
+    // The queue shows at once too; it is refetched on the first request.
+    if (data && data.queue && typeof data.queue === 'object') {
+      for (const [id, v] of Object.entries(data.queue)) if (v && Array.isArray(v.issues)) queue.results.set(id, { ...v, error: null });
+    }
   } catch { /* none yet */ }
 
   async function saveCache() {
     const file = cachePath();
     const tmp = `${file}.${process.pid}.tmp`;
     try {
-      await fsp.writeFile(tmp, JSON.stringify({ at: jira.at, issues: Object.fromEntries(jira.issues) }), 'utf8');
+      await fsp.writeFile(tmp, JSON.stringify({ at: jira.at, issues: Object.fromEntries(jira.issues), queue: Object.fromEntries(queue.results) }), 'utf8');
       await fsp.rename(tmp, file);
     } catch { /* next refresh retries */ }
   }
@@ -129,6 +144,40 @@ export function createTaskService(deps = {}) {
   }
 
   /**
+   * "From Jira": run every saved filter (in parallel). A filter that fails
+   * keeps its last tickets and says so; filters no longer in the settings
+   * are dropped.
+   * @param {import('@csm/core').Settings} settings
+   */
+  function refreshQueue(settings) {
+    if (queue.running) return queue.running;
+    queue.running = (async () => {
+      try {
+        const c = await credentials(settings);
+        if (!c || !settings.jiraFilters.length) { queue.at = now(); return; }
+        await Promise.all(settings.jiraFilters.map(async (f) => {
+          const prev = queue.results.get(f.id) || {};
+          try {
+            const [issues, meta] = await Promise.all([
+              searchFilter(c, f.id),
+              fetchFilter(c, f.id).catch(() => null),
+            ]);
+            queue.results.set(f.id, { name: (meta && meta.name) || prev.name || f.name, issues, error: null, at: now() });
+          } catch (err) {
+            queue.results.set(f.id, { ...prev, error: String(err && err.message ? err.message : err) });
+          }
+        }));
+        for (const id of [...queue.results.keys()]) if (!settings.jiraFilters.some((f) => f.id === id)) queue.results.delete(id);
+        queue.at = now();
+        await saveCache();
+      } finally {
+        queue.running = null;
+      }
+    })();
+    return queue.running;
+  }
+
+  /**
    * Refresh what is older than the interval. The very first load is awaited
    * (briefly) so the page gets statuses on its first paint; later refreshes
    * run in the background and the page sees them on its next poll.
@@ -149,6 +198,10 @@ export function createTaskService(deps = {}) {
     if (opts.force || now() - prs.at > ttl) {
       const p = refreshPrs(settings);
       if (!prs.at || opts.force) waits.push(p);
+    }
+    if (settings.jiraFilters.length && (opts.force || opts.queue || now() - queue.at > ttl)) {
+      const p = refreshQueue(settings);
+      if (!queue.at || opts.force || opts.queue) waits.push(p);
     }
     if (waits.length) {
       await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, deps.firstWaitMs ?? 4000))]);
@@ -205,6 +258,104 @@ export function createTaskService(deps = {}) {
       st.taskHistory = st.taskHistory || {};
       recordTaskHistory(st.taskHistory, sessions, now());
     }).catch(() => {}).finally(() => { historyWriting = false; });
+  }
+
+  /**
+   * The conversation a "resume" filter's tickets go to: the newest one
+   * /renamed to its session name (e.g. "VOC") whose folder still exists.
+   * @param {import('@csm/core').JiraFilter} f
+   * @param {import('@csm/core').Session[]} sessions
+   */
+  function resumeTarget(f, sessions) {
+    if (!f || f.run !== 'resume' || !f.session) return null;
+    const want = f.session.trim().toLowerCase();
+    return sessions
+      .filter((s) => s.cwdExists && s.titleSource === 'customName' && String(s.title || '').trim().toLowerCase() === want)
+      .sort((a, b) => b.mtime - a.mtime)[0] || null;
+  }
+
+  /**
+   * Folder a new session for a filter's ticket starts in: where its command
+   * was last started (a main checkout, not a worktree: the command makes its
+   * own), else where the newest task conversation was started.
+   * @param {import('@csm/core').Settings} settings
+   * @param {import('@csm/core').JiraFilter} f
+   * @param {import('@csm/core').Session[]} sessions
+   */
+  function startFolder(settings, f, sessions) {
+    const name = String((f && f.command) || settings.taskCommand || '').split(' ')[0].toLowerCase();
+    const main = (s) => s.cwdExists && s.cwd && !worktreeName(s.cwd);
+    const sorted = [...sessions].sort((a, b) => b.mtime - a.mtime);
+    const a = name && sorted.find((s) => main(s) && s.firstCommand && s.firstCommand.toLowerCase() === name);
+    if (a) return a.cwd;
+    const b = sorted.find((s) => main(s) && s.task && s.task.key && s.task.sure);
+    return b ? b.cwd : null;
+  }
+
+  /**
+   * "From Jira" for the page: the tickets of the saved filters, minus those
+   * that already have a conversation; each filter says where its button goes.
+   * @param {import('@csm/core').Session[]} sessions
+   * @param {import('@csm/core').Settings} settings
+   * @param {(key: string) => string} rollupOf
+   */
+  function queueInfo(sessions, settings, rollupOf) {
+    if (!settings.jiraFilters.length) return null;
+    const st = readState();
+    const sessionKeys = queueSessionKeys(sessions, {
+      projectKeys: settings.projectKeys,
+      rollup: rollupOf,
+      branchesOf: cachedBranches,
+      cwdsOf: cachedCwds,
+    });
+    const q = buildQueue({
+      filters: settings.jiraFilters,
+      results: queue.results,
+      sessionKeys,
+      started: st.queueStarted || {},
+      hidden: st.queueHidden || {},
+      history: st.taskHistory || {},
+      skipProjects: settings.skipProjects,
+      hideStarted: settings.queueHideStarted,
+      now: now(),
+    });
+    const byId = new Map(settings.jiraFilters.map((f) => [f.id, f]));
+    // linkable: its project is one of the task keys, so a new session for it
+    // is filed under it right away (a ticket of another project is not).
+    const withCmd = (it) => ({
+      ...it,
+      command: buildFirstCommand(settings, { kind: 'filter', id: it.filter, key: it.key }, it.key),
+      linkable: parseTaskInput(it.key, settings.projectKeys) === it.key,
+    });
+    return {
+      at: queue.at || null,
+      refreshing: !!queue.running,
+      inMenu: settings.queueInMenu,
+      hideStarted: settings.queueHideStarted,
+      filters: q.filters.map((f) => {
+        const conf = byId.get(f.id);
+        const target = resumeTarget(conf, sessions);
+        return {
+          ...f,
+          target: target ? { id: target.id, slug: target.projectSlug, title: target.title, cwd: target.cwd, live: !!target.live } : null,
+          folder: startFolder(settings, conf, sessions),
+        };
+      }),
+      items: q.items.map(withCmd),
+      others: q.others.map(withCmd),
+      members: q.members,
+    };
+  }
+
+  /**
+   * A ticket of a filter, as last read from Jira (null when it isn't in it):
+   * what /api/queue/start accepts — only tickets Jira listed, never a key
+   * from the page alone.
+   * @param {string} filterId @param {string} key
+   */
+  function queueTicket(filterId, key) {
+    const r = queue.results.get(filterId);
+    return (r && Array.isArray(r.issues) && r.issues.find((i) => i.key === key)) || null;
   }
 
   /**
@@ -338,6 +489,7 @@ export function createTaskService(deps = {}) {
       statusKinds: { inProgress: settings.rules.inProgress, merged: settings.rules.merged, inReview: settings.rules.inReview, ready: settings.rules.ready },
       taskCommand: settings.taskCommand || null,
       actionable,
+      queue: queueInfo(sessions, settings, rollupOf),
     };
   }
 
@@ -364,12 +516,28 @@ export function createTaskService(deps = {}) {
     return gh.running;
   }
 
+  /** A filter's name, for the settings dialog (saved site + stored token only). */
+  async function filterName(settings, id) {
+    const c = await credentials(settings);
+    if (!c) return { ok: false, error: 'Set up the Jira site and token first.' };
+    try {
+      const f = await fetchFilter(c, id);
+      return { ok: true, id: f.id, name: f.name };
+    } catch (err) {
+      return { ok: false, error: err && err.status === 404 ? `No filter ${id} (or it isn't shared with you).` : String(err && err.message ? err.message : err) };
+    }
+  }
+
   return {
     ensureFresh,
     info,
     preview,
     statusOf,
     githubStatus,
+    queueTicket,
+    resumeTarget,
+    startFolder,
+    filterName,
     /** Settings or token changed: re-read the token, refetch on next request. */
     reset() {
       cred = undefined;
@@ -377,6 +545,7 @@ export function createTaskService(deps = {}) {
       jira.error = null;
       jira.keysAt.clear();
       prs.at = 0;
+      queue.at = 0;
     },
   };
 }

@@ -42,9 +42,13 @@ export {
   defaultSettings,
   buildFirstCommand,
   cleanCommand,
+  cleanFilterId,
+  cleanSchemeName,
   settingsPath,
   KEY_SOURCES,
   RULE_COMMANDS,
+  TERMINAL_COLORS,
+  CSM_SCHEMES,
 } from './settings.js';
 export {
   detectTask,
@@ -62,7 +66,10 @@ export {
 export { cachedBranches, cachedCwds, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
 export { nextStep } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
-export { fetchIssues, testJira } from './jira.js';
+export { fetchIssues, testJira, fetchFilter, searchFilter } from './jira.js';
+export { buildQueue, queueSessionKeys, dueLabel } from './queue.js';
+export { schemeFor, terminalFragment, installTerminalSchemes, fragmentPath, claudeThemeFile, listTerminalSchemes, stripJsonc, CSM_PALETTE } from './terminalTheme.js';
+export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, RELEASE_REPO } from './update.js';
 export { ghStatus, fetchMyPrs, parsePrs } from './github.js';
-export { deleteSession, restoreSession, listTrash, emptyTrash, trashDir } from './trash.js';
+export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';

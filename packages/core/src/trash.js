@@ -171,6 +171,50 @@ export async function emptyTrash(olderThanDays = 0) {
   return removed;
 }
 
+/** Bytes under a path (files of a folder, recursively). Never throws. */
+async function sizeOf(p) {
+  let total = 0;
+  let entries;
+  try {
+    entries = await fsp.readdir(p, { withFileTypes: true });
+  } catch {
+    try { return (await fsp.stat(p)).size; } catch { return 0; }
+  }
+  for (const e of entries) {
+    const child = path.join(p, e.name);
+    if (e.isDirectory()) total += await sizeOf(child);
+    else if (e.isFile()) {
+      try { total += (await fsp.stat(child)).size; } catch { /* gone meanwhile */ }
+    }
+  }
+  return total;
+}
+
+/**
+ * What csm's trash holds, and how much of it was deleted more than
+ * `olderThanDays` days ago (what "Empty older than N days" would remove).
+ * @param {number} [olderThanDays=30]
+ * @param {{ now?: number }} [opts]
+ * @returns {Promise<{ count: number, bytes: number, older: number, olderBytes: number, days: number, oldest: number|null }>}
+ */
+export async function trashStats(olderThanDays = 30, opts = {}) {
+  const cutoff = (opts.now ?? Date.now()) - olderThanDays * 86400_000;
+  const buckets = await listTrash();
+  let bytes = 0;
+  let older = 0;
+  let olderBytes = 0;
+  for (const b of buckets) {
+    const n = await sizeOf(b.path);
+    bytes += n;
+    if (b.deletedAt < cutoff) {
+      older += 1;
+      olderBytes += n;
+    }
+  }
+  const oldest = buckets.length ? Math.min(...buckets.map((b) => b.deletedAt)) : null;
+  return { count: buckets.length, bytes, older, olderBytes, days: olderThanDays, oldest };
+}
+
 /**
  * Move a file/dir, falling back to copy+remove across filesystems/volumes
  * (rename fails with EXDEV across drives).

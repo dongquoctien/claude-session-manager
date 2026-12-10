@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { deleteSession, restoreSession, listTrash, emptyTrash, trashDir } from '../src/trash.js';
+import { deleteSession, restoreSession, listTrash, emptyTrash, trashDir, trashStats } from '../src/trash.js';
 
 let cfg, projects;
 
@@ -94,4 +94,19 @@ test('deleteSession throws if the conversation file is missing', async () => {
     () => deleteSession({ id: 'ffff1111-2222-3333-4444-555566667777', projectSlug: 'nope' }),
     /not found/,
   );
+});
+
+test('trashStats: count, size, and what is older than N days', async () => {
+  const id1 = 'c1111111-1111-4111-8111-111111111111';
+  const id2 = 'c2222222-2222-4222-8222-222222222222';
+  await deleteSession(makeSession('D--a', id1, { withDir: true }));
+  await deleteSession(makeSession('D--a', id2));
+  const now = Date.now();
+  const st = await trashStats(30, { now: now + 31 * 86400_000 });
+  assert.equal(st.count, 2);
+  assert.equal(st.older, 2);
+  assert.ok(st.bytes > 0 && st.olderBytes === st.bytes);
+  const fresh = await trashStats(30);
+  assert.deepEqual([fresh.count, fresh.older, fresh.olderBytes, fresh.days], [2, 0, 0, 30]);
+  assert.ok(fresh.oldest <= Date.now());
 });
