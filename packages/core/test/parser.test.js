@@ -169,3 +169,14 @@ test('the text "custom-title" inside a message is not a rename', async () => {
   const m = await parseHead(file);
   assert.equal(m.customTitle, null);
 });
+
+test("a skill's injected body (isMeta) is not the first typed message", async () => {
+  const file = tmpJsonl('meta.jsonl', [
+    { type: 'user', message: { content: '<command-message>clean</command-message>\n<command-name>/clean-worktree</command-name>' }, cwd: 'D:\\p' },
+    { type: 'user', isMeta: true, message: { content: [{ type: 'text', text: '# Clean up\nUsage: `/clean-worktree ELS-123-add-oauth`' }] } },
+    { type: 'user', message: { content: 'only the merged ones' } },
+  ]);
+  const m = await parseHead(file);
+  assert.deepEqual(m.firstCommand, { name: '/clean-worktree', args: '' });
+  assert.equal(m.firstUserText, 'only the merged ones');
+});

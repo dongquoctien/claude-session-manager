@@ -168,3 +168,13 @@ test('launchEnv: does not mutate the source env', () => {
   launchEnv(base);
   assert.deepEqual(base, { CLAUDECODE: '1', NO_COLOR: '1' });
 });
+
+test('a new session can carry a first command: one argv entry, last, `;` escaped for wt', () => {
+  const args = claudeArgsFor({ sessionId: 'id', newSession: true, name: 'n', prompt: '/todo-ticket ELS-1' });
+  assert.deepEqual(args, ['--session-id', 'id', '--name', 'n', '/todo-ticket ELS-1']);
+  // Never on a resume, and never something that could read as a flag.
+  assert.deepEqual(claudeArgsFor({ sessionId: 'id', prompt: '/x' }), ['--resume', 'id']);
+  assert.deepEqual(claudeArgsFor({ sessionId: 'id', newSession: true, prompt: '--dangerously-skip-permissions' }), ['--session-id', 'id']);
+  const ps = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', newSession: true, prompt: "/cmd it's", terminal: 'powershell' });
+  assert.match(ps.args[ps.args.length - 1], /'\/cmd it''s'$/);
+});

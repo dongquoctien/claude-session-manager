@@ -1,3 +1,5 @@
+import { createTasks } from './tasks.js';
+
 const TOKEN = window.CSM_TOKEN;
 
 // --- API client -----------------------------------------------------------
@@ -120,9 +122,14 @@ let activeIndex = -1;
 let activeFilter = 'all'; // 'all' | 'fav' | 'recent'
 let branchesLoaded = false;
 // List layout: 'folder' groups rows under a header per project; 'recent' is
-// one flat newest-first list with the folder shown on each row.
+// one flat newest-first list with the folder shown on each row; 'tasks'
+// groups them under their Jira task (tasks.js).
+const VIEW_MODES = ['folder', 'recent', 'tasks'];
 let viewMode = (() => {
-  try { return localStorage.getItem('csm-sessions-view') === 'recent' ? 'recent' : 'folder'; } catch (e) { return 'folder'; }
+  try {
+    const v = localStorage.getItem('csm-sessions-view');
+    return VIEW_MODES.includes(v) ? v : 'folder';
+  } catch (e) { return 'folder'; }
 })();
 let lastSessions = []; // last fetched list, so a layout switch re-renders without a refetch
 
@@ -433,6 +440,7 @@ function updateRunningChip() {
 
 function onLive(map) {
   const prevIds = liveMap ? Object.keys(liveMap).join('|') : null; // keys arrive sorted
+  tasks.onLive(liveMap, map); // a task's session went idle → refresh its Jira status
   liveMap = map;
   updateRunningChip();
   // Under the Running filter, rows appear/disappear when the set changes;
@@ -494,7 +502,7 @@ function connectLive() {
  *   showFolder — put the folder on the row (flat layout has no group header);
  *   syncGroupCheck — refreshes the owning group's select-all box.
  */
-function buildRow(s, { showFolder, syncGroupCheck }) {
+function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
   const rowIndex = allRows.length; // flat index for shift-click ranges
   // role=button (not a real <button>) so we can nest the star <button>.
   const row = el('div', 'row');
@@ -553,12 +561,18 @@ function buildRow(s, { showFolder, syncGroupCheck }) {
   if (s.titleSource !== 'aiTitle') {
     meta.appendChild(el('span', 'src', s.titleSource));
   }
+  // Task key / status / routine (tasks.js). In the Tasks layout only what
+  // the task's group head doesn't already say.
+  tasks.decorateMeta(meta, s, inTask);
   main.appendChild(meta);
   // Preview of the last prompt, if any and not already the title.
   if (s.lastPrompt && s.lastPrompt !== s.title) {
     main.appendChild(el('div', 'row-preview', s.lastPrompt));
   }
   row.appendChild(main);
+
+  // "Link task" (on hover).
+  row.appendChild(tasks.linkButton(s));
 
   // Label/icon set by updateRowLive: "Open" or, when running, "Switch to".
   row.appendChild(el('span', 'row-open'));
@@ -584,7 +598,24 @@ function buildRow(s, { showFolder, syncGroupCheck }) {
   return { row, check };
 }
 
+// Jira tasks: layout, chips, Link dialog, Task settings (tasks.js).
+const tasks = createTasks({
+  api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, collapseWidget,
+  refresh: () => refresh(),
+  rerender: () => render(lastSessions),
+  rerenderIfTasks: () => { if (viewMode === 'tasks' && selected.size === 0) render(lastSessions); },
+  allSessions: () => lastSessions,
+  skipPerms: () => $skipperms.checked,
+  openNewDialog: (preset) => openNewDialog(preset),
+  showTask: (key) => {
+    setViewMode('tasks');
+    $search.value = key;
+    refresh();
+  },
+});
+
 function render(fetched) {
+  tasks.closeMenu();
   lastSessions = fetched;
   $list.innerHTML = '';
   allRows = [];
@@ -599,6 +630,12 @@ function render(fetched) {
     $list.appendChild(el('div', 'empty', activeFilter === 'running'
       ? 'No conversation is open in a terminal right now.'
       : 'No conversations found.'));
+    return;
+  }
+
+  if (viewMode === 'tasks') {
+    tasks.render($list, sessions);
+    updateSelectionBar();
     return;
   }
 
@@ -896,6 +933,8 @@ function currentParams() {
 }
 
 let searchTimer;
+let branchRetryTimer = null;
+
 async function refresh() {
   try {
     const data = await fetchSessions(currentParams());
@@ -904,6 +943,16 @@ async function refresh() {
       branchesLoaded = true;
     }
     render(data.sessions);
+    // First run: the agent is still reading every branch of the conversations
+    // (a session on 3+ task branches is not filed) — ask again once it is done.
+    clearTimeout(branchRetryTimer);
+    if (data.branchPending) branchRetryTimer = setTimeout(() => { if (selected.size === 0) refresh(); }, 1500);
+    // Task statuses / PRs / next steps arrive separately (Jira can be slow);
+    // repaint once when they change what the rows show.
+    const before = JSON.stringify(tasks.info());
+    tasks.load().then((d) => {
+      if (d && JSON.stringify(d) !== before && selected.size === 0) render(lastSessions);
+    });
   } catch (err) {
     $list.innerHTML = '';
     $list.appendChild(el('div', 'empty err', `Error: ${err.message}`));
@@ -941,7 +990,7 @@ function setActive(i) {
 function onListKeydown(e) {
   if (e.currentTarget !== $list.ownerDocument) return;
   // A dialog is up: its keys (Enter, Escape, `/` in a path) are its own.
-  if (!$modalOverlay.hidden || !$newOverlay.hidden) return;
+  if (!$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen()) return;
   if (e.key === '/' && $list.ownerDocument.activeElement !== $search) {
     e.preventDefault();
     $search.focus();
@@ -1161,15 +1210,18 @@ function applyViewMode() {
   }
 }
 
+function setViewMode(mode) {
+  if (!VIEW_MODES.includes(mode) || mode === viewMode) return;
+  viewMode = mode;
+  try { localStorage.setItem('csm-sessions-view', viewMode); } catch (e) {}
+  applyViewMode();
+  lastCheckedIndex = -1; // row order changed, so the shift-click anchor is stale
+  render(lastSessions);
+  if (mode === 'tasks') tasks.load().then(() => { if (viewMode === 'tasks') render(lastSessions); });
+}
+
 for (const b of $viewBtns) {
-  b.addEventListener('click', () => {
-    if (b.dataset.view === viewMode) return;
-    viewMode = b.dataset.view === 'recent' ? 'recent' : 'folder';
-    try { localStorage.setItem('csm-sessions-view', viewMode); } catch (e) {}
-    applyViewMode();
-    lastCheckedIndex = -1; // row order changed, so the shift-click anchor is stale
-    render(lastSessions);
-  });
+  b.addEventListener('click', () => setViewMode(b.dataset.view));
 }
 applyViewMode();
 
@@ -3842,6 +3894,15 @@ const $newCmd = document.getElementById('new-cmd');
 const $newError = document.getElementById('new-error');
 const $newStart = document.getElementById('new-start');
 const $newCancel = document.getElementById('new-cancel');
+const $newTask = document.getElementById('new-task');
+const $newTaskList = document.getElementById('new-task-list');
+const $newTaskInfo = document.getElementById('new-task-info');
+const $newRecentNote = document.getElementById('new-recent-note');
+const $newFc = document.getElementById('new-fc');
+const $newFcOn = document.getElementById('new-fc-on');
+const $newFcText = document.getElementById('new-fc-text');
+let newPreset = {};      // { firstCommand, firstCommandText } from a routine / next-step button
+let newAutoName = '';    // the Name we filled in from the task (replaced while it is unchanged)
 
 const NEW_RECENT_SHOWN = 8;
 const LAST_FOLDER_KEY = 'csm-new-last-folder';
@@ -3878,7 +3939,62 @@ function updateNewCmd() {
   const parts = ['claude'];
   if ($newSkip.checked) parts.push('--dangerously-skip-permissions');
   if (name) parts.push(`--name "${name}"`);
+  const fc = newFirstCommand();
+  if (fc) parts.push(`"${fc.text}"`);
   $newCmd.textContent = parts.join(' ');
+}
+
+/** The task key typed / picked in the New session dialog (or null). */
+function newTaskKey() {
+  const m = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,7})(?![0-9])/.exec($newTask.value || '');
+  return m ? `${m[1].toUpperCase()}-${Number(m[2])}` : null;
+}
+
+/**
+ * The first command the session will start with: a routine / next-step one
+ * the dialog was opened for, else the task command from Task settings. The
+ * text is only a preview — the agent builds the real one from its settings.
+ * @returns {{ kind: string, id?: string, text: string }|null}
+ */
+function newFirstCommand() {
+  if (!$newFcOn.checked) return null;
+  if (newPreset.firstCommand) return { ...newPreset.firstCommand, text: newPreset.firstCommandText || '' };
+  const key = newTaskKey();
+  const tpl = tasks.info() && tasks.info().taskCommand;
+  if (!key || !tpl) return null;
+  return { kind: 'todo', text: tpl.replaceAll('{key}', key) };
+}
+
+function paintNewFc() {
+  const key = newTaskKey();
+  const tpl = tasks.info() && tasks.info().taskCommand;
+  const text = newPreset.firstCommand ? newPreset.firstCommandText : key && tpl ? tpl.replaceAll('{key}', key) : '';
+  $newFc.hidden = !text;
+  $newFcText.textContent = text || '';
+}
+
+/** Task picked: show its status + summary, folders of the task first, fill Name. */
+function onNewTask() {
+  const key = newTaskKey();
+  const opt = key && tasks.taskOptions().find((o) => o.key === key);
+  const pill = key && tasks.pillFor(key);
+  $newTaskInfo.replaceChildren();
+  if (!$newTask.value.trim()) {
+    $newTaskInfo.textContent = 'Leave empty for a session without a task.';
+  } else if (!key) {
+    $newTaskInfo.textContent = 'Type a task key such as ABC-123.';
+  } else {
+    if (pill) $newTaskInfo.append(pill, ' ');
+    $newTaskInfo.append(opt ? opt.summary : `${key} — linked to the new session right away.`);
+  }
+  const auto = key ? `${key}${opt && opt.summary && !opt.summary.startsWith(key) ? ` ${opt.summary}` : ''}`.slice(0, 80) : '';
+  if (!$newName.value.trim() || $newName.value === newAutoName) {
+    $newName.value = auto;
+    newAutoName = auto;
+  }
+  renderNewRecent();
+  paintNewFc();
+  updateNewCmd();
 }
 
 function chooseRecent(f) {
@@ -3900,7 +4016,14 @@ function setNewActive(i) {
 function renderNewRecent() {
   const q = folderKey($newFolder.value);
   const picked = q && newFolders.find((f) => folderKey(f.path) === q);
-  const list = q && !picked ? newFolders.filter((f) => f.path.toLowerCase().includes(q)) : newFolders;
+  let list = q && !picked ? newFolders.filter((f) => f.path.toLowerCase().includes(q)) : newFolders;
+  const key = newTaskKey();
+  const taskDirs = key ? tasks.taskFolders(key).map(folderKey) : [];
+  if (taskDirs.length) {
+    const rank = (f) => { const i = taskDirs.indexOf(folderKey(f.path)); return i === -1 ? 1e6 : i; };
+    list = list.slice().sort((a, b) => rank(a) - rank(b));
+  }
+  $newRecentNote.textContent = taskDirs.length ? ` · folders of ${key} first` : '';
   newShown = list.slice(0, NEW_RECENT_SHOWN);
   newActive = -1;
   if (!newShown.length) {
@@ -3922,6 +4045,11 @@ function renderNewRecent() {
     text.appendChild(el('span', 'new-recent-name', folderBase(f.path)));
     text.appendChild(el('span', 'new-recent-path', f.path));
     li.appendChild(text);
+    if (taskDirs.includes(folderKey(f.path))) {
+      const tag = el('span', 'recent-tag', key);
+      tag.title = `A folder of ${key}`;
+      li.appendChild(tag);
+    }
     li.appendChild(el('span', 'new-recent-when', f.lastActive ? timeAgo(f.lastActive) : ''));
     li.addEventListener('click', () => chooseRecent(f));
     li.addEventListener('dblclick', () => { chooseRecent(f); $newForm.requestSubmit(); });
@@ -3930,16 +4058,31 @@ function renderNewRecent() {
   }));
 }
 
-async function openNewDialog() {
+/**
+ * @param {{ taskKey?: string, cwd?: string, name?: string,
+ *           firstCommand?: { kind: string, id?: string }, firstCommandText?: string }} [preset]
+ *   from a task chip ("New session for …"), a routine, or a next-step button
+ */
+async function openNewDialog(preset = {}) {
   if (!$newOverlay.hidden) { $newFolder.focus(); return; }
+  if (!preset || preset instanceof Event) preset = {};
   setNewError('');
-  $newFolder.value = '';
-  $newName.value = '';
+  newPreset = preset.firstCommand ? { firstCommand: preset.firstCommand, firstCommandText: preset.firstCommandText || '' } : {};
+  $newFolder.value = preset.cwd || '';
+  $newName.value = preset.name || '';
+  newAutoName = '';
+  $newTask.value = preset.taskKey || '';
+  $newFcOn.checked = true;
+  $newTaskList.replaceChildren(...tasks.taskOptions().map((o) => {
+    const opt = document.createElement('option');
+    opt.value = o.key;
+    opt.label = `${o.status ? `[${o.status}] ` : ''}${o.summary}`;
+    return opt;
+  }));
   $newSkip.checked = $skipperms.checked; // same default as Open
-  updateNewCmd();
-  renderNewRecent();
+  onNewTask();
   $newOverlay.hidden = false;
-  $newFolder.focus();
+  (preset.taskKey ? $newFolder : $newTask).focus();
   // The dialog may be in the floating window: listen where it is now.
   newKeyDoc = $newOverlay.ownerDocument;
   newKeyDoc.addEventListener('keydown', onNewKey);
@@ -3973,6 +4116,8 @@ $newFolder.addEventListener('keydown', (e) => {
   }
 });
 $newName.addEventListener('input', updateNewCmd);
+$newTask.addEventListener('input', onNewTask);
+$newFcOn.addEventListener('change', updateNewCmd);
 $newSkip.addEventListener('change', updateNewCmd);
 $newCancel.addEventListener('click', closeNewDialog);
 $newOverlay.addEventListener('click', (e) => { if (e.target === $newOverlay) closeNewDialog(); });
@@ -4025,11 +4170,18 @@ $newForm.addEventListener('submit', async (e) => {
   try {
     const r = await api('/api/new', {
       method: 'POST',
-      body: JSON.stringify({ cwd, name: $newName.value, skipPermissions: $newSkip.checked, ...(await placement()) }),
+      body: JSON.stringify({
+        cwd,
+        name: $newName.value,
+        skipPermissions: $newSkip.checked,
+        ...(newTaskKey() ? { taskKey: newTaskKey() } : {}),
+        ...(newFirstCommand() ? { firstCommand: (({ text, ...fc }) => fc)(newFirstCommand()) } : {}),
+        ...(await placement()),
+      }),
     });
     rememberFolder(r.cwd);
     closeNewDialog();
-    const what = r.name ? `“${r.name}”` : 'New session';
+    const what = r.name ? `“${r.name}”` : r.firstCommand ? r.firstCommand : 'New session';
     const where = r.placing ? ` — ${placedWhere()}` : '';
     toast(`${what} is starting in ${folderBase(r.cwd)}${where}. It joins the list after your first message.`, 'ok');
     collapseWidget();
@@ -4178,6 +4330,7 @@ async function pinSessions() {
   pipMove($toast, doc.body);
   pipMove($modalOverlay, doc.body);
   pipMove($newOverlay, doc.body);
+  for (const o of tasks.overlays) pipMove(o, doc.body);
 
   pipPlaceholder = buildPipPlaceholder();
   pipMoved.find((m) => m.node === $views.sessions).mark.after(pipPlaceholder);

@@ -6,7 +6,10 @@ import { parseHead } from './parser.js';
 import { resolveTitle } from './title.js';
 import { sessionNameMap } from './sessionNames.js';
 import { readSessionRecords, liveSessionMap } from './liveSessions.js';
-import { favoriteSet } from './state.js';
+import { readState } from './state.js';
+import { readSettings } from './settings.js';
+import { detectTask, keyFinder } from './tasks.js';
+import { cachedBranches } from './branchHistory.js';
 import { MetricsCache, resolveActivity, isActive, bucketTokenSeries, Activity } from './metrics.js';
 
 /**
@@ -26,6 +29,9 @@ import { MetricsCache, resolveActivity, isActive, bucketTokenSeries, Activity } 
  * @property {boolean} favorite      whether the user pinned this conversation
  * @property {import('./liveSessions.js').LiveInfo|null} live
  *           set while a `claude` process has this conversation open
+ * @property {import('./tasks.js').TaskInfo|null} task
+ *           the Jira task it belongs to (or its routine), from tasks.js
+ * @property {string|null} firstCommand  slash command it was started with
  */
 
 const DEFAULT_CONCURRENCY = 24;
@@ -60,6 +66,7 @@ async function mapLimit(items, limit, fn) {
  * @param {string} [opts.dir]            override projects dir (testing)
  * @param {string} [opts.sessionsDir]    override the /rename sessions dir (testing)
  * @param {number} [opts.concurrency]
+ * @param {import('./settings.js').Settings} [opts.settings]  override settings (testing)
  * @returns {Promise<Session[]>}
  */
 export async function scanSessions(opts = {}) {
@@ -102,7 +109,10 @@ export async function scanSessions(opts = {}) {
   }
 
   const cwdExistsCache = new Map();
-  const favorites = favoriteSet();
+  const state = readState();
+  const favorites = new Set(state.favorites);
+  const settings = opts.settings || readSettings();
+  const taskCtx = { settings, links: state.links, dismissed: state.dismissed, finder: keyFinder(settings.projectKeys) };
   const sessions = await mapLimit(files, concurrency, async ({ file, slug }) => {
     let stat;
     try {
@@ -128,6 +138,18 @@ export async function scanSessions(opts = {}) {
       }
     }
 
+    const known = cachedBranches(file);
+    const task = detectTask({
+      id,
+      branch: meta.gitBranch,
+      cwd: meta.cwd,
+      customTitle: customName,
+      aiTitle: meta.aiTitle,
+      firstUserText: meta.firstUserText,
+      firstCommand: meta.firstCommand,
+      branches: known ? (meta.gitBranch ? [...known, meta.gitBranch] : known) : null,
+    }, taskCtx);
+
     /** @type {Session} */
     return {
       id,
@@ -144,6 +166,8 @@ export async function scanSessions(opts = {}) {
       cwdExists,
       favorite: favorites.has(id),
       live: live.get(id) || null,
+      task,
+      firstCommand: meta.firstCommand ? meta.firstCommand.name : null,
     };
   });
 
@@ -376,17 +400,21 @@ export function findSession(sessions, idOrPrefix, opts = {}) {
 }
 
 /**
- * Simple case-insensitive substring search across title, project and branch.
+ * Simple case-insensitive substring search across title, project, branch and
+ * task key (plus whatever `opts.extra` adds, e.g. the task's Jira status).
  * @param {Session[]} sessions
  * @param {string} query
+ * @param {{ extra?: (s: Session) => string }} [opts]
  * @returns {Session[]}
  */
-export function searchSessions(sessions, query) {
+export function searchSessions(sessions, query, opts = {}) {
   const q = query.trim().toLowerCase();
   if (!q) return sessions;
   const terms = q.split(/\s+/);
   return sessions.filter((s) => {
-    const hay = `${s.title} ${s.projectLabel} ${s.branch || ''} ${s.id}`.toLowerCase();
+    const task = s.task && s.task.key ? s.task.key : '';
+    const extra = opts.extra ? opts.extra(s) || '' : '';
+    const hay = `${s.title} ${s.projectLabel} ${s.branch || ''} ${s.id} ${task} ${extra}`.toLowerCase();
     return terms.every((t) => hay.includes(t));
   });
 }

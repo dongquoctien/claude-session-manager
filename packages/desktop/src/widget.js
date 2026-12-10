@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, ipcMain, screen } from 'electron';
+import { BrowserWindow, Menu, ipcMain, screen, shell } from 'electron';
 import fs from 'node:fs';
 import {
   BUTTON_WINDOW,
@@ -73,6 +73,18 @@ export function createWidget(opts) {
   });
   panel.setAlwaysOnTop(true, 'floating');
   panel.loadURL(`${opts.base}/?token=${token}&view=widget`);
+
+  // Jira / PR links (target=_blank) open in the default browser, never in an
+  // Electron window; anything that is not https is dropped. Same for a link
+  // that would navigate the panel itself away from the agent's pages.
+  const openOutside = (url) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); };
+  panel.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+  button.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  panel.webContents.on('will-navigate', (e, url) => {
+    if (url.startsWith(`${opts.base}/`)) return;
+    e.preventDefault();
+    openOutside(url);
+  });
 
   let open = false;
   let origin = 'right bottom';

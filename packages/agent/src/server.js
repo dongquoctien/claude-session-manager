@@ -23,7 +23,21 @@ import {
   projectsDir,
   generateChatter,
   resolveClaudeBin,
+  readSettings,
+  writeSettings,
+  buildFirstCommand,
+  parseTaskInput,
+  updateState,
+  updateBranchHistory,
+  saveJiraToken,
+  deleteJiraToken,
+  hasJiraToken,
+  loadJiraToken,
+  testJira,
+  normalizeSettings,
+  TASK_KEY_RE,
 } from '@csm/core';
+import { createTaskService } from './taskService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 
@@ -60,6 +74,12 @@ const MIME = {
  *    folder dialog; the path it returns still goes through /api/new's checks
  *  - `placeRect` (desktop widget) only says where csm puts the terminal it is
  *    opening or switching to: four integers, nothing else is taken from it
+ *  - tasks: /api/task/* only accept a sessionId from the current scan and a
+ *    key of the configured shape; a new session's first command is built
+ *    here from the settings file — the page only names its kind. The Jira
+ *    token goes from the page to the DPAPI store once and is never sent back
+ *    (GET /api/settings says only whether one is stored); Jira is called with
+ *    GET only, at the configured https site
  *
  * @param {Object} [opts]
  * @param {string} [opts.token]  override token (testing)
@@ -71,6 +91,7 @@ export function createServer(opts = {}) {
   const token = opts.token || crypto.randomBytes(24).toString('base64url');
   const cacheMs = opts.cacheMs ?? 3000;
   const liveHub = createLiveHub(opts.live);
+  const taskService = opts.taskService || createTaskService(opts.taskDeps);
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
 
@@ -81,7 +102,26 @@ export function createServer(opts = {}) {
     if (cache && now - cache.at < cacheMs) return cache.data;
     const data = await scanSessions();
     cache = { at: now, data };
+    kickBranchHistory(data);
     return data;
+  }
+
+  // Every branch of a conversation (for "3+ task branches = not filed") is
+  // read in the background after the list is on screen, cached by byte
+  // offset; when it learns something new the next request rescans.
+  let branchRunning = false;
+  let branchAt = 0;
+  function kickBranchHistory(data) {
+    if (branchRunning || Date.now() - branchAt < 30_000 || opts.branchHistory === false) return;
+    const files = data
+      .filter((s) => s.task && (s.task.source === 'multi' || (s.task.key && s.task.source !== 'linked')))
+      .map((s) => ({ file: s.file, size: s.size }));
+    if (!files.length) return;
+    branchRunning = true;
+    updateBranchHistory(files)
+      .then((changed) => { if (changed) cache = null; })
+      .catch(() => {})
+      .finally(() => { branchRunning = false; branchAt = Date.now(); });
   }
 
   /**
@@ -187,7 +227,7 @@ export function createServer(opts = {}) {
         const all = await getSessions();
         // Branch list (from the full set) so the UI can offer a branch filter.
         const branches = [...new Set(all.map((s) => s.branch).filter(Boolean))].sort();
-        let sessions = q.trim() ? searchSessions(all, q) : all;
+        let sessions = q.trim() ? searchSessions(all, q, { extra: taskService.statusOf }) : all;
         sessions = filterSessions(sessions, {
           runningOnly: url.searchParams.get('running') === '1',
           favoritesOnly: url.searchParams.get('fav') === '1',
@@ -195,7 +235,152 @@ export function createServer(opts = {}) {
           branch: url.searchParams.get('branch') || undefined,
           recentDays: Number(url.searchParams.get('recent')) || undefined,
         });
-        return send(res, 200, { sessions, count: sessions.length, branches });
+        // branchPending: every branch of the conversations is still being read
+        // (first run); the page asks again shortly, as the filing may change.
+        return send(res, 200, { sessions, count: sessions.length, branches, branchPending: branchRunning });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/tasks') {
+        const all = await getSessions();
+        const settings = readSettings();
+        const key = url.searchParams.get('refresh');
+        await taskService.ensureFresh(settings, all, {
+          force: url.searchParams.get('force') === '1',
+          key: key && TASK_KEY_RE.test(key) ? key : undefined,
+        });
+        const data = taskService.info(all, settings);
+        if (url.searchParams.get('summary') === '1') {
+          return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines });
+        }
+        return send(res, 200, data);
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/task/preview') {
+        const settings = readSettings();
+        const key = parseTaskInput(url.searchParams.get('key') || '', settings.projectKeys);
+        if (!key) return send(res, 400, { error: 'not a task key' });
+        const all = await getSessions();
+        const linked = all.filter((s) => s.task && s.task.key === key);
+        return send(res, 200, {
+          key,
+          issue: await taskService.preview(settings, key),
+          sessions: linked.length,
+          folders: [...new Set(linked.map((s) => s.projectLabel))].slice(0, 5),
+        });
+      }
+
+      if (req.method === 'POST' && (url.pathname === '/api/task/link' || url.pathname === '/api/task/confirm' || url.pathname === '/api/task/dismiss')) {
+        const body = await readJson(req);
+        const id = body && typeof body.id === 'string' ? body.id : null;
+        if (!id) return send(res, 400, { error: 'missing id' });
+        const slug = body && typeof body.slug === 'string' ? body.slug : undefined;
+        // Only a conversation of the current scan, never an arbitrary id.
+        const { match } = await findForAction(id, slug);
+        if (!match) return send(res, 404, { error: 'unknown id' });
+        const settings = readSettings();
+        let result;
+        if (url.pathname === '/api/task/link') {
+          let key = null;
+          if (body.key !== null) {
+            key = parseTaskInput(typeof body.key === 'string' ? body.key : '', settings.projectKeys);
+            if (!key) {
+              return send(res, 400, { error: settings.projectKeys.length
+                ? `Not a task key of ${settings.projectKeys.join(', ')}`
+                : 'Not a task key (e.g. ABC-123)' });
+            }
+          }
+          await updateState((st) => {
+            st.links[match.id] = key;
+            delete st.dismissed[match.id];
+          });
+          result = { ok: true, id: match.id, key };
+        } else {
+          const t = match.task;
+          if (!t || !t.key || t.sure) return send(res, 409, { error: 'nothing to confirm or dismiss' });
+          if (url.pathname === '/api/task/confirm') {
+            await updateState((st) => { st.links[match.id] = t.key; });
+          } else {
+            await updateState((st) => {
+              const list = Array.isArray(st.dismissed[match.id]) ? st.dismissed[match.id] : [];
+              if (!list.includes(t.key)) list.push(t.key);
+              st.dismissed[match.id] = list.slice(-20);
+            });
+          }
+          result = { ok: true, id: match.id, key: t.key };
+        }
+        cache = null; // the task of a row changed
+        return send(res, 200, result);
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/settings') {
+        const gh = url.searchParams.get('gh') === '1' ? await taskService.githubStatus() : null;
+        return send(res, 200, {
+          settings: readSettings(),
+          hasJiraToken: hasJiraToken(),
+          canStoreToken: process.platform === 'win32',
+          gh,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/settings') {
+        const body = await readJson(req);
+        if (!body || typeof body.settings !== 'object') return send(res, 400, { error: 'missing settings' });
+        const saved = await writeSettings(body.settings);
+        cache = null;
+        taskService.reset();
+        return send(res, 200, { ok: true, settings: saved });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/settings/jira-token') {
+        const body = await readJson(req);
+        if (body && body.clear === true) {
+          await deleteJiraToken();
+          taskService.reset();
+          return send(res, 200, { ok: true, hasJiraToken: hasJiraToken() });
+        }
+        const r = await saveJiraToken({
+          email: body && typeof body.email === 'string' ? body.email : '',
+          token: body && typeof body.token === 'string' ? body.token : '',
+        });
+        taskService.reset();
+        // Never echo the token.
+        return send(res, r.ok ? 200 : 400, r.ok ? { ok: true, hasJiraToken: true } : { error: r.error });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/jira/test') {
+        // Settings > Test: the site/email being typed, and the token being
+        // typed or else the stored one. GET /rest/api/3/myself, ok/error only.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const draft = { ...settings, jiraSite: body.site, jiraEmail: body.email };
+        const site = normalizeSettings(draft).jiraSite;
+        if (!site) return send(res, 400, { error: 'Enter the Jira site as https://…' });
+        const typed = typeof body.token === 'string' && body.token.trim();
+        // The stored token only ever goes to the saved site — never to one
+        // that is merely being typed.
+        if (!typed && settings.jiraSite && site !== settings.jiraSite) {
+          return send(res, 400, { error: `Paste the token to test another site — the stored one is only sent to ${settings.jiraSite}.` });
+        }
+        const stored = typed ? null : settings.jiraSite ? await loadJiraToken() : null;
+        const token = typeof body.token === 'string' && body.token ? body.token.trim() : stored && stored.token;
+        const email = (typeof body.email === 'string' && body.email.trim()) || (stored && stored.email) || settings.jiraEmail;
+        if (!token) return send(res, 400, { error: 'Enter an API token first.' });
+        if (!email) return send(res, 400, { error: 'Enter the email of the Jira account.' });
+        return send(res, 200, await testJira({ site, email, token }));
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/routine/open') {
+        // A routine chip: switch to its session if it is open, else resume
+        // its latest one. None yet → the page opens the New session dialog.
+        const body = await readJson(req);
+        const settings = readSettings();
+        const routine = settings.routines.find((r) => body && r.id === body.routineId);
+        if (!routine) return send(res, 404, { error: 'unknown routine' });
+        const last = (await getSessions())
+          .filter((s) => s.task && s.task.routine === routine.id && s.cwdExists)
+          .sort((a, b) => b.mtime - a.mtime)[0];
+        if (!last) return send(res, 409, { error: 'no session yet', needNew: true, routineId: routine.id });
+        return handleOpen(res, { ...body, id: last.id, slug: last.projectSlug, fork: false }, findForAction, pipFree);
       }
 
       if (req.method === 'POST' && url.pathname === '/api/open') {
@@ -223,7 +408,12 @@ export function createServer(opts = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/new') {
         const body = await readJson(req);
-        return handleNew(res, body, pipFree);
+        const r = await handleNew(res, body, pipFree);
+        if (r && r.linkTo) {
+          await updateState((st) => { st.links[r.id] = r.linkTo; });
+          cache = null;
+        }
+        return;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/pip/dock') {
@@ -444,11 +634,25 @@ function placement(body, pipFree) {
  */
 async function handleNew(res, body, pipFree) {
   const b = body && typeof body === 'object' ? body : {};
+  const settings = readSettings();
+  // Task of the new session (linked right away, before any branch exists).
+  let taskKey = null;
+  if (b.taskKey !== undefined && b.taskKey !== null && b.taskKey !== '') {
+    taskKey = parseTaskInput(String(b.taskKey), settings.projectKeys);
+    if (!taskKey) { send(res, 400, { error: 'Not a task key' }); return null; }
+  }
+  // First command: built from the settings; the page only names the kind.
+  let firstCommand = null;
+  if (b.firstCommand) {
+    firstCommand = buildFirstCommand(settings, b.firstCommand, taskKey);
+    if (!firstCommand) { send(res, 400, { error: 'That first command is not set up in Task settings.' }); return null; }
+  }
   let r;
   try {
     r = await startNewSession({
       cwd: b.cwd,
       name: b.name,
+      firstCommand,
       // Default ON, like Open; the UI sends false to opt out.
       skipPermissions: b.skipPermissions !== undefined ? !!b.skipPermissions : true,
       terminal: typeof b.terminal === 'string' ? b.terminal : 'auto',
@@ -457,21 +661,25 @@ async function handleNew(res, body, pipFree) {
       ...placement(b, pipFree),
     });
   } catch (err) {
-    if (err && err.code === 'BAD_FOLDER') return send(res, 400, { error: err.message });
+    if (err && err.code === 'BAD_FOLDER') { send(res, 400, { error: err.message }); return null; }
     throw err;
   }
   if (r.dryRun) {
-    return send(res, 200, { dryRun: true, action: r.action, id: r.id, cwd: r.cwd, name: r.name, terminal: r.terminal, cmd: r.cmd, args: r.args });
+    send(res, 200, { dryRun: true, action: r.action, id: r.id, cwd: r.cwd, name: r.name, firstCommand: r.firstCommand, taskKey, terminal: r.terminal, cmd: r.cmd, args: r.args });
+    return null;
   }
-  return send(res, 200, {
+  send(res, 200, {
     ok: true,
     action: r.action,
     id: r.id,
     cwd: r.cwd,
     name: r.name,
+    firstCommand: r.firstCommand,
+    taskKey,
     terminal: r.terminal || null,
     placing: !!r.placing,
   });
+  return { id: r.id, linkTo: taskKey };
 }
 
 /**

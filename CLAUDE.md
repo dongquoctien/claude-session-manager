@@ -19,10 +19,14 @@ packages/
   core/     @csm/core  — scan/parse .jsonl, titles, launcher, favorites, trash,
                          live sessions + switch-to-window (open.js),
                          new session in a chosen folder (newSession.js,
-                         folderPicker.js)
+                         folderPicker.js), Jira tasks (settings.js,
+                         tasks.js, branchHistory.js, jira.js, secrets.js,
+                         github.js, nextStep.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
-  ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons)
+  ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
+                         tasks.js = Tasks layout, task chips, Link + Task
+                         settings dialogs (ES module imported by app.js)
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js)
 ```
@@ -274,6 +278,56 @@ quotes stripped, one argv entry, never through a shell) and the
 skip-permissions flag. `/api/open` and `/api/new` also take a `placeRect` (desktop
 widget): four integers saying where the terminal being opened goes — nothing
 else is taken from it.
+`/api/new` may also get a `taskKey` (must match the key shape) and a
+`firstCommand` **reference** (`{kind: todo|routine|rule, id?, key?}`): the
+agent builds the command text from the saved settings (`buildFirstCommand`,
+`cleanCommand`: `/name args`, no quotes/`;`/`$`) — the client never sends
+command text. Task links/confirm/dismiss take a scanned sessionId only.
+The Jira token is never sent to the page (`/api/settings` says only
+`hasJiraToken`), and `/api/jira/test` sends the **stored** token only to the
+**saved** site — testing a site being typed needs the token pasted again.
+
+## Jira tasks (`core/tasks.js` + friends, `agent/src/taskService.js`, `ui/public/tasks.js`)
+
+Conversations are tied to Jira tasks; a "Tasks" layout groups them per task
+with its Jira status, PRs and the next step. Verified on real data — keep:
+- **The repo is public: nothing company-specific in code.** Site, project
+  keys, repos, statuses, routines and commands live only in
+  `~/.claude/csm-settings.json` (`normalizeSettings` validates every field;
+  defaults are empty / generic). Links, dismissed guesses and task history are
+  in `csm-state.json` (`updateState` serializes writes).
+- **Key detection** (`detectTask`): link > branch > worktree folder name >
+  `/rename` > first command's args (all "sure") > first prompt > AI title
+  (guesses, shown with `?` and Confirm / ✕). Only configured prefixes count
+  (so UTF-8 / SHA-256 / ISO-8601 never match).
+  - **`isMeta` user records are skipped** for the first prompt: after a slash
+    command Claude Code injects the skill's whole body as an `isMeta` user
+    message, and its example keys (`ABC-123-add-oauth`) were being guessed.
+  - **A text naming 3+ distinct keys files under none of them** (a pasted
+    list, a daily report): it used to take the first key it mentioned.
+  - **3+ task keys across the branch history → `multi`, not filed** (VOC,
+    long sessions): otherwise it lands under whichever branch came last.
+    Every branch is read in the background (`branchHistory.js`, cached by
+    byte offset in `csm-branch-cache.json`) after the list is on screen;
+    `/api/sessions` says `branchPending` during that first pass and the page
+    asks again 1.5s later, or VOC sessions sit under a task until a reload.
+  - Sub-tasks roll up to their parent (Jira `parent`); a session whose first
+    command is a routine's goes to the Routines row, not No task.
+- **Jira:** GET only (`/rest/api/3/search/jql`, 50 keys a batch, per-key
+  fallback on 400 for keys that don't exist), `redirect: 'manual'`, only the
+  saved https origin. Token: DPAPI (CurrentUser + entropy) in
+  `~/.claude/csm-jira.dat`, passed to PowerShell on stdin; elsewhere
+  `CSM_JIRA_TOKEN`/`CSM_JIRA_EMAIL`. Refreshed every N minutes and when a
+  task's session goes busy → idle (`/api/tasks?refresh=KEY`).
+- **PRs:** one `gh api graphql` search (`is:pr author:@me` in the configured
+  repos); a PR maps to a task by the key in its head branch, else its title.
+  A long task can have dozens: the group shows open PRs + the newest closed
+  one per repo/base, the rest as "+N older".
+- **First command of a new session** = claude's last positional argv entry
+  (`claude --session-id <id> … "/cmd args"`), only for new sessions and only
+  when it starts with `/`.
+- Without Jira the task head falls back to a PR title, then a session title,
+  minus the key (a session renamed to just the key says nothing).
 
 ## Desktop app = floating widget (`packages/desktop/src/widget.js`)
 
@@ -308,6 +362,9 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   in localStorage, which is per origin — on a random port each start they
   were lost. Busy → any free port.
 - X / Escape / a successful Open-Switch-Start fold it back (warnings stay up).
+- Links (`target=_blank`, `window.open`: Jira, PRs) open in the default
+  browser via `setWindowOpenHandler` → `shell.openExternal` (https only);
+  the panel never navigates away from the agent's pages.
 - Terminals opened from the widget: `place: true` + `placeRect` = the work
   area minus the button's column when it sits within 160px of a side edge
   (`terminalArea`, DIP → physical via `screen.dipToScreenRect`). The agent

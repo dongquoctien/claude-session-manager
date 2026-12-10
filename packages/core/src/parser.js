@@ -87,6 +87,9 @@ function readTail(filePath, fileSize) {
  * @property {string|null} summary
  * @property {string|null} firstUserText  first human message, for title fallback
  * @property {string|null} version         Claude Code version that wrote it
+ * @property {{ name: string, args: string }|null} firstCommand
+ *           the slash command the conversation started with (before any typed
+ *           text; Claude Code's own commands such as /model are skipped)
  */
 
 /**
@@ -109,6 +112,7 @@ export function parseHead(filePath) {
       summary: null,
       firstUserText: null,
       version: null,
+      firstCommand: null,
     };
 
     let fileSize = 0;
@@ -187,7 +191,13 @@ export function parseHead(filePath) {
       if (meta.summary == null && d.type === 'summary' && typeof d.summary === 'string') {
         meta.summary = d.summary.trim() || null;
       }
-      if (meta.firstUserText == null && d.type === 'user') {
+      // isMeta records are injected by Claude Code (a skill's body after its
+      // slash command, caveats…), not typed: they'd lend the conversation the
+      // example task keys and wording of the skill.
+      if (meta.firstUserText == null && d.type === 'user' && !d.isMeta) {
+        // A slash command before the first typed message is what the
+        // conversation was started for (routines, "/todo-ticket KEY").
+        if (meta.firstCommand == null) meta.firstCommand = commandOf(d.message);
         const text = extractUserText(d.message);
         if (text) meta.firstUserText = text;
       }
@@ -226,6 +236,39 @@ const HARNESS_PREFIXES = [
   '<system-reminder>',
   'Caveat: The messages below',
 ];
+
+/**
+ * Claude Code's own commands: they set the session up, they are not what it is
+ * for, so the first command after them still counts.
+ */
+const BUILTIN_COMMANDS = new Set([
+  'add-dir', 'agents', 'clear', 'color', 'compact', 'config', 'context', 'cost', 'doctor',
+  'effort', 'exit', 'export', 'fast', 'help', 'hooks', 'ide', 'init', 'login', 'logout',
+  'mcp', 'memory', 'model', 'output-style', 'permissions', 'plugin', 'plugins', 'reload-plugins',
+  'rename', 'resume', 'status', 'statusline', 'terminal-setup', 'theme', 'usage', 'vim',
+]);
+
+/**
+ * The slash command in a user message (`<command-name>/x</command-name>` +
+ * `<command-args>`), or null. Built-in commands return null.
+ * @param {*} message
+ * @returns {{ name: string, args: string }|null}
+ */
+function commandOf(message) {
+  if (!message || typeof message !== 'object') return null;
+  let c = message.content;
+  if (Array.isArray(c)) {
+    const blk = c.find((b) => b && b.type === 'text' && typeof b.text === 'string');
+    c = blk ? blk.text : null;
+  }
+  if (typeof c !== 'string' || c.indexOf('<command-name>') === -1) return null;
+  const name = /<command-name>\s*(\/?[^<\s]{1,120})\s*<\/command-name>/.exec(c);
+  if (!name) return null;
+  const n = name[1].startsWith('/') ? name[1] : `/${name[1]}`;
+  if (BUILTIN_COMMANDS.has(n.slice(1).toLowerCase())) return null;
+  const args = /<command-args>([\s\S]{0,2000}?)<\/command-args>/.exec(c);
+  return { name: n, args: args ? args[1].replace(/\s+/g, ' ').trim().slice(0, 300) : '' };
+}
 
 /** @param {string} t @returns {boolean} */
 function looksLikeHarnessText(t) {
