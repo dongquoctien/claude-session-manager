@@ -1,6 +1,6 @@
 {
   "name": "@csm/cli",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "csm — list and reopen Claude Code conversations from the terminal.",
   "type": "module",
@@ -8,6 +8,6 @@
     "csm": "bin/csm.js"
   },
   "dependencies": {
-    "@csm/core": "0.4.1"
+    "@csm/core": "0.4.2"
   }
 }
