@@ -144,6 +144,13 @@
       <g id="i-folder-open" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
       </g>
+      <g id="i-sliders-horizontal" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/>
+        <path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/>
+      </g>
+      <g id="i-x" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+      </g>
     </defs>
   </svg>
 
@@ -205,19 +212,22 @@
 
   <section id="view-sessions" class="view">
     <div class="filterbar">
-      <button class="chip" data-filter="all" aria-pressed="true">All</button>
-      <button class="chip" data-filter="fav">
-        <svg class="icon" viewBox="0 0 24 24"><use href="#i-star"/></svg> Favorites
-      </button>
-      <button class="chip" data-filter="recent">Last 7 days</button>
+      <!-- Only the filters pinned in the "Filters" popover show here (default:
+           All, Running, Favorites; saved in localStorage). Every control keeps
+           working the same whether it is in the bar or only in the popover. -->
+      <button class="chip" data-filter="all" data-fkey="all" aria-pressed="true">All</button>
       <!-- Conversations open in a running `claude` right now (live, from
            Claude Code's process registry via /api/live). -->
-      <button class="chip chip-running" data-filter="running"
+      <button class="chip chip-running" data-filter="running" data-fkey="running"
               title="Conversations open in a terminal right now">
         <span class="live-dot" aria-hidden="true"></span> Running
         <span class="chip-count" id="running-count" hidden>0</span>
       </button>
-      <div id="branch-dd" class="dropdown">
+      <button class="chip" data-filter="fav" data-fkey="fav" title="Favorites">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-star"/></svg> <span class="lbl-t">Favorites</span>
+      </button>
+      <button class="chip" data-filter="recent" data-fkey="recent">Last 7 days</button>
+      <div id="branch-dd" class="dropdown" data-fkey="branch">
         <button type="button" class="chip dropdown-trigger" id="branch-dd-trigger"
                 aria-haspopup="listbox" aria-expanded="false">
           <svg class="icon" viewBox="0 0 24 24"><use href="#i-git-branch"/></svg>
@@ -226,16 +236,66 @@
         </button>
         <ul class="dropdown-menu" id="branch-dd-menu" role="listbox" hidden></ul>
       </div>
-      <label class="chip chip-check">
+      <label class="chip chip-check" data-fkey="orphans">
         <input id="hide-orphans" type="checkbox" /> Hide&nbsp;missing
       </label>
       <!-- Switch: turns on multi-select mode so row checkboxes appear for
            bulk delete. Off by default. -->
-      <label class="switch" title="Show checkboxes to select and delete multiple conversations">
+      <label class="switch" data-fkey="select" title="Show checkboxes to select and delete multiple conversations">
         <input id="select-toggle" type="checkbox" />
         <span class="switch-track"><span class="switch-knob"></span></span>
         <span class="switch-label">Multi-select</span>
       </label>
+      <!-- A filter that is on but not pinned: one chip each, so the list is
+           never filtered without it showing; its x turns the filter off. -->
+      <span id="filter-active" class="filter-active"></span>
+      <div class="fwrap" id="filters-wrap">
+        <button type="button" class="chip chip-filters" id="filters-btn" aria-haspopup="dialog"
+                aria-expanded="false" aria-controls="filters-pop"
+                title="Choose filters, and which ones show in this bar">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-sliders-horizontal"/></svg> <span class="lbl-t">Filters</span>
+          <span class="chip-count" id="filters-count" hidden>0</span>
+        </button>
+        <div class="dropdown-menu filters-pop" id="filters-pop" role="dialog" aria-label="Filters" hidden>
+          <div class="fp-h">Show</div>
+          <div class="fp-row" data-fkey="all">
+            <button type="button" class="fp-main" data-filter="all"><span class="radio"></span>All conversations</button><button type="button" class="pin-btn" data-pin="all" aria-pressed="false" title="Show All in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="running">
+            <button type="button" class="fp-main" data-filter="running"><span class="radio"></span><span class="live-dot" aria-hidden="true"></span>Running</button><button type="button" class="pin-btn" data-pin="running" aria-pressed="false" title="Show Running in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="fav">
+            <button type="button" class="fp-main" data-filter="fav"><span class="radio"></span><svg class="icon" viewBox="0 0 24 24"><use href="#i-star"/></svg>Favorites</button><button type="button" class="pin-btn" data-pin="fav" aria-pressed="false" title="Show Favorites in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="recent">
+            <button type="button" class="fp-main" data-filter="recent"><span class="radio"></span><svg class="icon" viewBox="0 0 24 24"><use href="#i-clock"/></svg>Last 7 days</button><button type="button" class="pin-btn" data-pin="recent" aria-pressed="false" title="Show Last 7 days in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-h">Narrow down</div>
+          <div class="fp-row" data-fkey="branch">
+            <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-branch"/></svg>Branch</span>
+            <div id="branch-dd-pop" class="dropdown fp-dd">
+              <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Branch">
+                <span class="dropdown-label">All branches</span>
+                <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+              </button>
+              <ul class="dropdown-menu" role="listbox" hidden></ul>
+            </div><button type="button" class="pin-btn" data-pin="branch" aria-pressed="false" title="Show the branch filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="orphans">
+            <label class="fp-main" for="hide-orphans-pop"><svg class="icon" viewBox="0 0 24 24"><use href="#i-folder"/></svg>Hide missing folders</label>
+            <label class="switch"><input id="hide-orphans-pop" type="checkbox" /><span class="switch-track"><span class="switch-knob"></span></span></label><button type="button" class="pin-btn" data-pin="orphans" aria-pressed="false" title="Show Hide missing in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-h fp-mode">Mode</div>
+          <div class="fp-row" data-fkey="select">
+            <label class="fp-main" for="select-toggle-pop"><svg class="icon" viewBox="0 0 24 24"><use href="#i-check"/></svg>Multi-select</label>
+            <label class="switch"><input id="select-toggle-pop" type="checkbox" /><span class="switch-track"><span class="switch-knob"></span></span></label><button type="button" class="pin-btn" data-pin="select" aria-pressed="false" title="Show Multi-select in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-foot">
+            <span><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg> = shown in the bar</span>
+            <button type="button" class="btn btn-ghost" id="filters-reset" title="Show only All, Running and Favorites in the bar">Reset to default</button>
+          </div>
+        </div>
+      </div>
       <!-- List layout: grouped under folder headers, or one flat newest-first
            list with the folder shown on each row. Remembered per browser. -->
       <div id="view-mode" class="seg view-mode-seg" role="group" aria-label="List layout">

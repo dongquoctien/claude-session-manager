@@ -1561,6 +1561,38 @@ html, body {
 .view-mode-seg { margin-left: auto; }
 .view-mode-seg .seg-btn { display: inline-flex; align-items: center; gap: 5px; }
 .view-mode-seg .icon { width: 13px; height: 13px; }
+
+/* Filter picker: only pinned filters show in the bar; the rest live in the
+   "Filters" popover. */
+.filterbar .fb-off { display: none !important; }
+.filter-active { display: contents; }               /* its chips flow in the bar */
+.chip.chip-on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.chip.chip-on .icon.x { width: 12px; height: 12px; opacity: 0.7; }
+.chip.chip-on .live-dot { color: var(--ok); }
+.fwrap { position: relative; display: inline-flex; }
+.chip-filters[aria-expanded="true"] { border-color: var(--accent); color: var(--text); }
+.filters-pop { width: 300px; max-width: 300px; max-height: none; overflow: visible; padding: 6px; z-index: 30; }
+.fp-h { margin: 8px 6px 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); }
+.fp-h:first-child { margin-top: 2px; }
+.fp-row { display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 2px; border-radius: 6px; font-size: 13px; color: var(--text); min-height: 30px; }
+.fp-row:hover { background: var(--bg-row-hover); }
+.fp-main { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 4px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.fp-main .icon { width: 14px; height: 14px; color: var(--text-dim); flex: none; }
+.fp-main .live-dot { color: var(--ok); }
+.fp-row .switch { gap: 0; }
+.radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--text-dim); flex: none; box-sizing: border-box; }
+.radio.on { border: 4.5px solid var(--accent); }
+.fp-dd .dropdown-trigger { padding: 2px 8px; font-size: 12px; max-width: 150px; }
+.fp-dd .dropdown-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-dd .dropdown-menu { left: auto; right: 0; z-index: 31; }
+.pin-btn { display: inline-flex; width: 26px; height: 26px; align-items: center; justify-content: center; flex: none; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--text-dim); opacity: 0.5; cursor: pointer; }
+.pin-btn .icon { width: 14px; height: 14px; }
+.pin-btn:hover { opacity: 1; background: var(--bg-row); }
+.pin-btn.on { opacity: 1; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.pin-btn:focus-visible, .fp-main:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: 1px; }
+.fp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding: 8px 4px 2px 6px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--text-dim); }
+.fp-foot .icon { width: 12px; height: 12px; vertical-align: -2px; }
+.fp-foot .btn { padding: 3px 9px; font-size: 12px; }
 #office-classic {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1885,6 +1917,11 @@ html, body {
      font-size 0); the buttons keep their title tooltips. */
   .view-mode-seg .seg-btn { padding: 4px 8px; font-size: 0; }
   .view-mode-seg .icon { width: 14px; height: 14px; }
+  /* Favorites / Filters show only their icon (title keeps the name), so the
+     default bar fits one line in the pinned window and the desktop widget. */
+  .filterbar .lbl-t { display: none; }
+  .fwrap { position: static; }                       /* popover spans the (sticky) bar */
+  .filters-pop { left: 8px; right: 8px; width: auto; max-width: none; }
 
   .selection-bar { padding: 8px 10px; margin: 6px 10px 0; }
   .list { padding: 8px 10px 72px; }
@@ -2013,7 +2050,9 @@ body.widget .topbar { gap: 8px; padding: 10px 12px 8px; }
 body.widget .topbar .brand,
 body.widget #live-pill,
 body.widget #theme-toggle,
-body.widget .filterbar .switch { display: none !important; }
+body.widget .filterbar .switch,
+body.widget .fp-row[data-fkey="select"],
+body.widget .fp-mode { display: none !important; }
 body.widget .topbar .actions { display: contents; }
 body.widget .topbar .search-wrap { order: 1; flex: 1 1 0; min-width: 0; max-width: none; }
 body.widget .topbar #new-session {
