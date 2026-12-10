@@ -1,0 +1,353 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import {
+  configDir,
+  fetchIssues as coreFetchIssues,
+  fetchMyPrs as coreFetchMyPrs,
+  ghStatus as coreGhStatus,
+  loadJiraToken as coreLoadJiraToken,
+  nextStep,
+  removedOf,
+  recordTaskHistory,
+  readState,
+  updateState,
+  trashDir,
+} from '@csm/core';
+
+/**
+ * Everything the Tasks layout needs beyond the session list: Jira summary /
+ * status (read-only, cached, refreshed every `refreshMinutes`), the user's
+ * PRs (gh), the next step of each task, conversations Claude Code removed,
+ * and the routines. Sessions are grouped by task here too, so the next step
+ * sees all of a task's sessions and PRs (a sub-task rolls up into its parent).
+ *
+ * @param {Object} [deps]  injection points (testing)
+ */
+export function createTaskService(deps = {}) {
+  const fetchIssues = deps.fetchIssues || coreFetchIssues;
+  const fetchMyPrs = deps.fetchMyPrs || coreFetchMyPrs;
+  const ghStatus = deps.ghStatus || coreGhStatus;
+  const loadJiraToken = deps.loadJiraToken || coreLoadJiraToken;
+  const now = deps.now || Date.now;
+  const cachePath = () => path.join(configDir(), 'csm-jira-cache.json');
+
+  /** @type {{ issues: Map<string, any>, at: number, error: string|null, running: Promise<void>|null, keysAt: Map<string, number> }} */
+  const jira = { issues: new Map(), at: 0, error: null, running: null, keysAt: new Map() };
+  /** @type {{ list: any[], at: number, error: string|null, running: Promise<void>|null }} */
+  const prs = { list: [], at: 0, error: null, running: null };
+  /** @type {{ value: any, at: number, running: Promise<any>|null }} */
+  const gh = { value: null, at: 0, running: null };
+  /** undefined = not read yet; null = none */
+  let cred;
+
+  // Last statuses survive a restart, so the list shows them at once.
+  try {
+    const data = JSON.parse(fs.readFileSync(cachePath(), 'utf8'));
+    if (data && data.issues) {
+      for (const [k, v] of Object.entries(data.issues)) jira.issues.set(k, v);
+      jira.at = Number(data.at) || 0;
+    }
+  } catch { /* none yet */ }
+
+  async function saveCache() {
+    const file = cachePath();
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      await fsp.writeFile(tmp, JSON.stringify({ at: jira.at, issues: Object.fromEntries(jira.issues) }), 'utf8');
+      await fsp.rename(tmp, file);
+    } catch { /* next refresh retries */ }
+  }
+
+  /** @param {import('@csm/core').Settings} settings */
+  async function credentials(settings) {
+    if (!settings.jiraSite) return null;
+    if (cred === undefined) cred = await loadJiraToken();
+    if (!cred || !cred.token) return null;
+    const email = cred.email || settings.jiraEmail;
+    return email ? { site: settings.jiraSite, email, token: cred.token } : null;
+  }
+
+  /**
+   * Keys worth asking Jira about: those of conversations touched in the last
+   * 90 days (most recent first, at most 150), plus parents not seen yet.
+   */
+  function wantedKeys(sessions) {
+    const cutoff = now() - 90 * 86400_000;
+    const keys = [];
+    for (const s of [...sessions].sort((a, b) => b.mtime - a.mtime)) {
+      const k = s.task && s.task.key;
+      if (k && s.mtime >= cutoff && !keys.includes(k)) keys.push(k);
+      if (keys.length >= 150) break;
+    }
+    return keys;
+  }
+
+  /**
+   * @param {import('@csm/core').Settings} settings
+   * @param {string[]} keys
+   */
+  function refreshJira(settings, keys) {
+    if (jira.running) return jira.running;
+    jira.running = (async () => {
+      try {
+        const c = await credentials(settings);
+        if (!c) { jira.error = null; return; }
+        if (!keys.length) { jira.at = now(); jira.error = null; return; }
+        const got = await fetchIssues(c, keys);
+        const parents = [...got.values()].filter((i) => i.subtask && i.parent && !got.has(i.parent.key)).map((i) => i.parent.key);
+        if (parents.length) for (const [k, v] of await fetchIssues(c, parents)) got.set(k, v);
+        for (const [k, v] of got) { jira.issues.set(k, v); jira.keysAt.set(k, now()); }
+        jira.at = now();
+        jira.error = null;
+        await saveCache();
+      } catch (err) {
+        jira.error = String(err && err.message ? err.message : err);
+      } finally {
+        jira.running = null;
+      }
+    })();
+    return jira.running;
+  }
+
+  /** @param {import('@csm/core').Settings} settings */
+  function refreshPrs(settings) {
+    if (prs.running) return prs.running;
+    prs.running = (async () => {
+      try {
+        if (!settings.githubRepos.length) { prs.list = []; prs.error = null; return; }
+        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys });
+        if (r.ok) { prs.list = r.prs; prs.error = null; } else prs.error = r.error || 'gh failed';
+        prs.at = now();
+      } finally {
+        prs.running = null;
+      }
+    })();
+    return prs.running;
+  }
+
+  /**
+   * Refresh what is older than the interval. The very first load is awaited
+   * (briefly) so the page gets statuses on its first paint; later refreshes
+   * run in the background and the page sees them on its next poll.
+   * @param {import('@csm/core').Settings} settings
+   * @param {import('@csm/core').Session[]} sessions
+   * @param {{ force?: boolean, key?: string }} [opts]
+   */
+  async function ensureFresh(settings, sessions, opts = {}) {
+    const ttl = settings.refreshMinutes * 60_000;
+    const waits = [];
+    const keys = wantedKeys(sessions);
+    if (opts.key && settings.refreshOnIdle && now() - (jira.keysAt.get(opts.key) || 0) > 30_000) {
+      waits.push(refreshJira(settings, [opts.key]));
+    } else if (opts.force || now() - jira.at > ttl || keys.some((k) => !jira.issues.has(k) && !jira.keysAt.has(k))) {
+      const p = refreshJira(settings, keys);
+      if (!jira.at || opts.force) waits.push(p);
+    }
+    if (opts.force || now() - prs.at > ttl) {
+      const p = refreshPrs(settings);
+      if (!prs.at || opts.force) waits.push(p);
+    }
+    if (waits.length) {
+      await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, deps.firstWaitMs ?? 4000))]);
+    }
+  }
+
+  /** Jira status of a session's task (for search). */
+  function statusOf(s) {
+    const k = s.task && s.task.key;
+    if (!k) return '';
+    const i = jira.issues.get(k);
+    if (!i) return '';
+    return [i.status, i.parent && i.parent.status, i.summary].filter(Boolean).join(' ');
+  }
+
+  /** @type {Map<string, { worktree: boolean, main: string|null }>} */
+  const wtCache = new Map();
+  /** Is `cwd` a git worktree (its `.git` is a file)? Which repo is it from? */
+  function worktreeOf(cwd) {
+    if (!cwd) return null;
+    if (wtCache.has(cwd)) return wtCache.get(cwd);
+    let v = { worktree: false, main: null };
+    try {
+      const dotGit = path.join(cwd, '.git');
+      const st = fs.statSync(dotGit);
+      if (st.isFile()) {
+        const m = /gitdir:\s*(.+)/.exec(fs.readFileSync(dotGit, 'utf8'));
+        const gitdir = m ? m[1].trim() : '';
+        const i = gitdir.replace(/\\/g, '/').lastIndexOf('/.git/worktrees/');
+        v = { worktree: true, main: i > 0 ? path.normalize(gitdir.slice(0, i)) : null };
+      }
+    } catch { /* not a repo, or gone */ }
+    wtCache.set(cwd, v);
+    return v;
+  }
+
+  function trashedIds() {
+    try {
+      return new Set(fs.readdirSync(trashDir()).map((n) => n.slice(n.indexOf('-') + 1)));
+    } catch {
+      return new Set();
+    }
+  }
+
+  let historyWriting = false;
+  /** Fold the scan into taskHistory (written only when something changed). */
+  function recordHistory(sessions) {
+    if (historyWriting) return;
+    const state = readState();
+    const copy = JSON.parse(JSON.stringify(state.taskHistory || {}));
+    if (!recordTaskHistory(copy, sessions, now())) return;
+    historyWriting = true;
+    updateState((st) => {
+      st.taskHistory = st.taskHistory || {};
+      recordTaskHistory(st.taskHistory, sessions, now());
+    }).catch(() => {}).finally(() => { historyWriting = false; });
+  }
+
+  /**
+   * The /api/tasks answer.
+   * @param {import('@csm/core').Session[]} sessions  the full scan
+   * @param {import('@csm/core').Settings} settings
+   */
+  function info(sessions, settings) {
+    recordHistory(sessions);
+    const finishedList = settings.finishedStatuses.map((x) => x.toLowerCase());
+    const isFinished = (status) => !!status && finishedList.includes(status.toLowerCase());
+    const rollupOf = (key) => {
+      const i = jira.issues.get(key);
+      return i && i.subtask && i.parent ? i.parent.key : key;
+    };
+
+    /** @type {Map<string, { keys: Set<string>, sessions: any[] }>} */
+    const groups = new Map();
+    for (const s of sessions) {
+      const k = s.task && s.task.key;
+      if (!k) continue;
+      const rk = rollupOf(k);
+      if (!groups.has(rk)) groups.set(rk, { keys: new Set([rk]), sessions: [] });
+      const g = groups.get(rk);
+      g.keys.add(k);
+      g.sessions.push(s);
+    }
+
+    const present = new Set(sessions.map((s) => s.id));
+    const trashed = trashedIds();
+    const history = readState().taskHistory || {};
+    const tasks = {};
+    let actionable = 0;
+    for (const [rk, g] of groups) {
+      const own = jira.issues.get(rk);
+      const child = [...g.keys].map((k) => jira.issues.get(k)).find((i) => i && i.parent && i.parent.key === rk);
+      const issue = own || (child ? { key: rk, summary: child.parent.summary, status: child.parent.status, type: child.parent.type, subtask: false, parent: null, links: [] } : null);
+      const status = issue ? issue.status : null;
+      const finished = isFinished(status);
+      const taskPrs = prs.list.filter((p) => p.key && g.keys.has(p.key));
+      const worktrees = [];
+      const mains = new Set();
+      if (finished) {
+        for (const s of g.sessions) {
+          const w = s.cwdExists ? worktreeOf(s.cwd) : null;
+          if (w && w.worktree && !worktrees.includes(s.cwd)) {
+            worktrees.push(s.cwd);
+            if (w.main) mains.add(w.main);
+          }
+        }
+      }
+      const hasBranch = g.sessions.some((s) => s.branch && [...g.keys].some((k) => s.branch.toUpperCase().includes(k)));
+      const next = nextStep({ key: rk, status, prs: taskPrs, finished, worktrees, hasBranch }, settings.rules);
+      if (next && next.kind === 'action' && !finished) actionable += 1;
+      // Folder to run the next step's command in: the newest of its sessions
+      // whose folder still exists (prefer one in the PR's repo).
+      const live = g.sessions.filter((s) => s.cwdExists).sort((a, b) => b.mtime - a.mtime);
+      const repoName = next && next.repo ? next.repo.split('/').pop().toLowerCase() : null;
+      const runIn = (repoName && live.find((s) => (s.cwd || '').toLowerCase().includes(repoName))) || live[0] || null;
+      const removed = [];
+      for (const k of g.keys) removed.push(...removedOf(history[k], present, trashed));
+      tasks[rk] = {
+        key: rk,
+        keys: [...g.keys],
+        issue,
+        finished,
+        prs: taskPrs.map(({ key, ...p }) => p),
+        next,
+        runIn: runIn ? { id: runIn.id, slug: runIn.projectSlug, cwd: runIn.cwd } : null,
+        worktrees,
+        cleanupIn: [...mains],
+        removed: removed.sort((a, b) => b.lastAt - a.lastAt).slice(0, 50),
+      };
+    }
+
+    // Keys that roll up into another task, so the page groups them the same way.
+    const rollup = {};
+    for (const [rk, g] of groups) for (const k of g.keys) if (k !== rk) rollup[k] = rk;
+
+    const routines = settings.routines.map((r) => {
+      const mine = sessions.filter((s) => s.task && s.task.routine === r.id).sort((a, b) => b.mtime - a.mtime);
+      const last = mine[0];
+      return {
+        id: r.id,
+        label: r.label,
+        command: r.commands[0],
+        count: mine.length,
+        last: last ? { id: last.id, slug: last.projectSlug, mtime: last.mtime, live: !!last.live, cwd: last.cwd } : null,
+      };
+    });
+
+    return {
+      configured: {
+        keys: settings.projectKeys.length > 0,
+        jira: !!settings.jiraSite,
+        github: settings.githubRepos.length > 0,
+      },
+      jiraSite: settings.jiraSite || null,
+      jira: { at: jira.at || null, error: jira.error, refreshing: !!jira.running },
+      github: { at: prs.at || null, error: prs.error },
+      tasks,
+      rollup,
+      routines,
+      finishedStatuses: settings.finishedStatuses,
+      taskCommand: settings.taskCommand || null,
+      actionable,
+    };
+  }
+
+  /** One issue for the Link dialog preview (cache first, else one fetch). */
+  async function preview(settings, key) {
+    if (jira.issues.has(key)) return jira.issues.get(key);
+    const c = await credentials(settings);
+    if (!c) return null;
+    try {
+      const got = await fetchIssues(c, [key]);
+      for (const [k, v] of got) jira.issues.set(k, v);
+      return got.get(key) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** gh install / sign-in state for Settings (cached 60s). */
+  async function githubStatus() {
+    if (gh.value && now() - gh.at < 60_000) return gh.value;
+    if (!gh.running) {
+      gh.running = ghStatus().then((v) => { gh.value = v; gh.at = now(); return v; }).finally(() => { gh.running = null; });
+    }
+    return gh.running;
+  }
+
+  return {
+    ensureFresh,
+    info,
+    preview,
+    statusOf,
+    githubStatus,
+    /** Settings or token changed: re-read the token, refetch on next request. */
+    reset() {
+      cred = undefined;
+      jira.at = 0;
+      jira.error = null;
+      jira.keysAt.clear();
+      prs.at = 0;
+    },
+  };
+}
