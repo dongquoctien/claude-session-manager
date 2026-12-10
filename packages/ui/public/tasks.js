@@ -1445,10 +1445,51 @@ export function createTasks(ctx) {
 
   // --------------------------------------- settings: terminal + trash
 
+  /**
+   * Windows Terminal's tab bar: drawn from its theme (one for all its
+   * windows), not from a tab's colours — csm can switch it to its theme
+   * "CSM Follow", whose tab bar takes the colour of the terminal in front.
+   * @param {{ follows: boolean, files: { path: string, follows: boolean, theme: *, error?: string }[] }|null} tb
+   */
+  function paintTabBar(tb) {
+    const row = $('set-term-tabbar');
+    row.hidden = !tb || !tb.files || !tb.files.length;
+    if (row.hidden) return;
+    const text = $('set-term-tabbar-text');
+    const btn = $('set-term-tabbar-btn');
+    const other = tb.files.find((f) => !f.follows) || tb.files[0];
+    const themeName = (v) => (v == null ? 'dark' : typeof v === 'string' ? v : 'as Windows');
+    const broken = tb.files.find((f) => f.error);
+    row.classList.toggle('on', tb.follows);
+    if (tb.follows) {
+      text.textContent = 'It takes the colour of the terminal in front: light above a light one, dark above a dark one (Windows Terminal theme “CSM Follow”, in all its windows).';
+      btn.textContent = 'Put the old theme back';
+    } else {
+      text.textContent = `Windows Terminal draws it from its theme (“${themeName(other.theme)}” now), the same in all its windows, so it doesn't change with a tab's colours. `
+        + 'csm can set a theme whose tab bar takes the colour of the terminal in front. It edits Windows Terminal\'s settings.json for that and keeps a copy as settings.json.csm-backup.';
+      btn.textContent = 'Make it follow the terminal';
+    }
+    if (broken) text.textContent += ` Couldn't read ${broken.path}: ${broken.error}`;
+    btn.disabled = false;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      setSetError('');
+      try {
+        const r = await api('/api/terminal/tabbar', { method: 'POST', body: JSON.stringify({ follow: !tb.follows }) });
+        paintTabBar(r.tabBar);
+        toast(r.tabBar.follows ? 'The tab bar of Windows Terminal follows the terminal colours now' : 'Windows Terminal has its old theme back', 'ok');
+      } catch (err) {
+        setSetError(`Couldn't change Windows Terminal's theme: ${err.message}`);
+        btn.disabled = false;
+      }
+    };
+  }
+
   function paintTerminal(t) {
     const box = $('set-term-state');
     box.replaceChildren();
     $('set-term-sec').classList.toggle('na', !t || !t.wt);
+    paintTabBar(t && t.wt ? t.tabBar : null);
     if (!t || !t.wt) {
       box.append(el('span', null, 'Windows Terminal is not installed here: terminals keep their own colours.'));
       return;

@@ -792,14 +792,20 @@ function jiraHiddenLine(n) {
 // --- actions --------------------------------------------------------------
 
 let toastTimer;
+const TOAST_ICONS = { ok: 'circle-check', warn: 'alert', err: 'alert' };
 /**
  * Show a toast. Optional action = { label, fn } renders a button (e.g. Undo)
  * and keeps the toast up longer.
+ * @param {string} msg
+ * @param {'ok'|'warn'|'err'} [kind]
+ * @param {{ label: string, fn: Function }|null} [action]
+ * @param {string} [iconName]  instead of the kind's icon
  */
-function toast(msg, kind = 'ok', action = null) {
+function toast(msg, kind = 'ok', action = null, iconName = null) {
   clearTimeout(toastTimer);
   $toast.replaceChildren();
-  $toast.appendChild(el('span', null, msg));
+  $toast.appendChild(icon(iconName || TOAST_ICONS[kind] || 'circle-check', 'toast-icon'));
+  $toast.appendChild(el('span', 'toast-msg', msg));
   if (action) {
     const btn = el('button', 'toast-action', action.label);
     btn.addEventListener('click', () => {
@@ -812,6 +818,15 @@ function toast(msg, kind = 'ok', action = null) {
   toastTimer = setTimeout(() => {
     $toast.className = 'toast';
   }, action ? 6000 : 3500);
+}
+
+/** A title short enough for a toast: cut at a word, about `max` characters. */
+function shortTitle(t, max = 70) {
+  const s = String(t || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:–—-]+$/, '')}…`;
 }
 
 /** Toast text when a conversation is already open but can't be brought up. */
@@ -913,18 +928,18 @@ async function doDelete(s, rowEl) {
   try {
     await deleteSessionReq(s.id, s.projectSlug);
     rowEl.remove(); // immediate visual feedback
-    toast(`Moved “${s.title}” to trash`, 'warn', {
+    toast(`Moved to trash: “${shortTitle(s.title)}”`, 'warn', {
       label: 'Undo',
       fn: async () => {
         try {
           await restoreSessionReq(s.id);
-          toast(`Restored “${s.title}”`, 'ok');
+          toast(`Restored “${shortTitle(s.title)}”`, 'ok');
           refresh();
         } catch (err) {
           toast(`Undo failed: ${err.message}`, 'err');
         }
       },
-    });
+    }, 'trash');
   } catch (err) {
     toast(`Failed to delete: ${err.message}`, 'err');
   }
@@ -997,7 +1012,7 @@ async function doDeleteBulk() {
     const msg = r.failed > 0
       ? `Moved ${r.deleted} to trash · ${r.failed} failed`
       : `Moved ${r.deleted} to trash`;
-    toast(msg, r.failed > 0 ? 'warn' : 'warn', {
+    toast(msg, 'warn', {
       label: 'Undo',
       fn: async () => {
         try {
@@ -1008,7 +1023,7 @@ async function doDeleteBulk() {
           toast(`Undo failed: ${err.message}`, 'err');
         }
       },
-    });
+    }, 'trash');
   } catch (err) {
     toast(`Bulk delete failed: ${err.message}`, 'err');
   }
@@ -4162,6 +4177,7 @@ const $newStart = document.getElementById('new-start');
 const $newCancel = document.getElementById('new-cancel');
 const $newTask = document.getElementById('new-task');
 const $newTaskList = document.getElementById('new-task-list');
+const $newTaskToggle = document.getElementById('new-task-toggle');
 const $newTaskInfo = document.getElementById('new-task-info');
 const $newRecentNote = document.getElementById('new-recent-note');
 const $newFc = document.getElementById('new-fc');
@@ -4178,6 +4194,9 @@ let newActive = -1;      // keyboard highlight in that list
 let newPicking = false;  // the native folder dialog is open
 let newStarting = false; // a /api/new request is in flight
 let newKeyDoc = null;    // document the dialog's key handler is bound on
+let taskOpts = [];       // [{ key, summary, status }] the Task list offers
+let taskShown = [];      // the ones listed now (filtered by what is typed)
+let taskActive = -1;     // keyboard highlight in that list
 
 function lastFolder() {
   try { return localStorage.getItem(LAST_FOLDER_KEY) || ''; } catch (e) { return ''; }
@@ -4237,6 +4256,73 @@ function paintNewFc() {
   const text = newPreset.firstCommand ? newPreset.firstCommandText : key && tpl ? tpl.replaceAll('{key}', key) : '';
   $newFc.hidden = !text;
   $newFcText.textContent = text || '';
+}
+
+// --- Task list: key + status on one line, the summary under it --------------
+
+/** Tasks matching what is typed; all of them when it is empty or a listed key. */
+function matchingTasks() {
+  const q = $newTask.value.trim().toLowerCase();
+  if (!q || taskOpts.some((o) => o.key.toLowerCase() === q)) return taskOpts;
+  return taskOpts.filter((o) => o.key.toLowerCase().includes(q) || String(o.summary || '').toLowerCase().includes(q));
+}
+
+function setTaskActive(i) {
+  taskActive = taskShown.length ? Math.max(-1, Math.min(i, taskShown.length - 1)) : -1;
+  [...$newTaskList.children].forEach((li, idx) => {
+    li.classList.toggle('active', idx === taskActive);
+    if (idx === taskActive) li.scrollIntoView({ block: 'nearest' });
+  });
+  if (taskActive >= 0) $newTask.setAttribute('aria-activedescendant', `new-task-opt-${taskActive}`);
+  else $newTask.removeAttribute('aria-activedescendant');
+}
+
+function renderTaskList() {
+  taskShown = matchingTasks();
+  const cur = newTaskKey();
+  $newTaskList.replaceChildren(...taskShown.map((o, i) => {
+    const li = el('li', 'combo-item');
+    li.id = `new-task-opt-${i}`;
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', String(o.key === cur));
+    if (o.key === cur) li.classList.add('picked');
+    li.title = o.summary ? `${o.key} — ${o.summary}` : o.key;
+    const top = el('div', 'combo-top');
+    top.appendChild(el('span', 'combo-key', o.key));
+    const pill = tasks.pillFor(o.key);
+    if (pill) top.appendChild(pill);
+    li.appendChild(top);
+    if (o.summary) li.appendChild(el('div', 'combo-sub', o.summary));
+    li.addEventListener('mousemove', () => { if (taskActive !== i) setTaskActive(i); });
+    return li;
+  }));
+  if (!taskShown.length) {
+    $newTaskList.appendChild(el('li', 'combo-empty', taskOpts.length
+      ? 'None of your tasks matches — the key is used as typed.'
+      : 'No open tasks yet — type a key such as ABC-123.'));
+  }
+  taskActive = -1;
+}
+
+function openTaskList() {
+  if (!taskOpts.length && !$newTask.value.trim()) return closeTaskList();
+  renderTaskList();
+  $newTaskList.hidden = false;
+  $newTask.setAttribute('aria-expanded', 'true');
+}
+
+function closeTaskList() {
+  $newTaskList.hidden = true;
+  $newTask.setAttribute('aria-expanded', 'false');
+  $newTask.removeAttribute('aria-activedescendant');
+  taskActive = -1;
+}
+
+function pickTask(o) {
+  $newTask.value = o.key;
+  closeTaskList();
+  onNewTask();
+  $newFolder.focus();
 }
 
 /** Task picked: show its status + summary, folders of the task first, fill Name. */
@@ -4339,12 +4425,8 @@ async function openNewDialog(preset = {}) {
   newAutoName = '';
   $newTask.value = preset.taskKey || '';
   $newFcOn.checked = true;
-  $newTaskList.replaceChildren(...tasks.taskOptions().map((o) => {
-    const opt = document.createElement('option');
-    opt.value = o.key;
-    opt.label = `${o.status ? `[${o.status}] ` : ''}${o.summary}`;
-    return opt;
-  }));
+  taskOpts = tasks.taskOptions();
+  closeTaskList();
   $newSkip.checked = $skipperms.checked; // same default as Open
   onNewTask();
   $newOverlay.hidden = false;
@@ -4363,6 +4445,7 @@ async function openNewDialog(preset = {}) {
 }
 
 function closeNewDialog() {
+  closeTaskList();
   $newOverlay.hidden = true;
   if (newKeyDoc) newKeyDoc.removeEventListener('keydown', onNewKey);
   newKeyDoc = null;
@@ -4382,7 +4465,34 @@ $newFolder.addEventListener('keydown', (e) => {
   }
 });
 $newName.addEventListener('input', updateNewCmd);
-$newTask.addEventListener('input', onNewTask);
+$newTask.addEventListener('input', () => { onNewTask(); openTaskList(); });
+$newTask.addEventListener('click', () => { if ($newTaskList.hidden) openTaskList(); });
+$newTask.addEventListener('keydown', (e) => {
+  const open = !$newTaskList.hidden;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!open) { openTaskList(); if (e.key === 'ArrowUp') setTaskActive(taskShown.length - 1); return; }
+    setTaskActive(e.key === 'ArrowDown' ? taskActive + 1 : (taskActive === -1 ? taskShown.length - 1 : taskActive - 1));
+  } else if (e.key === 'Enter' && open && taskShown[taskActive]) {
+    e.preventDefault(); // pick it; Enter with nothing highlighted submits the form
+    pickTask(taskShown[taskActive]);
+  } else if (e.key === 'Escape' && open) {
+    e.preventDefault();
+    e.stopPropagation(); // close the list, not the dialog
+    closeTaskList();
+  }
+});
+// Leaving the field closes the list (a click on it lands first: see mousedown).
+$newTask.addEventListener('blur', () => closeTaskList());
+$newTaskList.addEventListener('mousedown', (e) => {
+  e.preventDefault(); // keep the focus (and the list) while clicking in it
+  const li = e.target.closest('.combo-item');
+  if (li) pickTask(taskShown[[...$newTaskList.children].indexOf(li)]);
+});
+$newTaskToggle.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  if ($newTaskList.hidden) { $newTask.focus(); openTaskList(); } else closeTaskList();
+});
 $newFcOn.addEventListener('change', updateNewCmd);
 $newSkip.addEventListener('change', updateNewCmd);
 $newCancel.addEventListener('click', closeNewDialog);

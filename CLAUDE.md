@@ -420,8 +420,9 @@ conversation yet, each with a button that starts one. Verified on real data:
 - **CSM Dark / CSM Light** (csm's palette) go to Windows Terminal as a
   **fragment**: `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Claude
   Session Manager\csm.json`, written the first time one is used (or "Add them
-  now"). The user's settings.json is only ever **read** (JSONC: comments,
-  trailing commas) for the scheme pickers. WT reads fragments at start-up.
+  now"). The user's settings.json is **read** (JSONC: comments, trailing
+  commas, maybe a BOM) for the scheme pickers, and **written only by the Tab
+  bar button** (below). WT reads fragments at start-up.
 - `wt -d <cwd> --colorScheme <name> -- claude …`: a new-tab option, so
   **before `--`**; through `wtEscape` like every wt arg. Other terminals
   ignore it.
@@ -434,6 +435,23 @@ conversation yet, each with a button that starts one. Verified on real data:
   new / queue start (`placement()`), and `/api/ui-theme` for the widget's
   menu. Tests pass `installSchemes: false` to `createServer` so the real
   fragment is never written.
+- **The tab bar (= title bar) is not part of a scheme**: it is WT's *theme*,
+  one for the whole app, only in settings.json. Fragments can't hold themes
+  (WT source `SettingsLoader::_parseFragment`: profiles, schemes, actions)
+  and `wt` has no option for it — so a CSM Light tab sat under a dark bar.
+  Task settings › Tab bar (also the widget's Terminal colours menu,
+  `/api/terminal/tabbar {follow}`) sets `"theme": "CSM Follow"`, whose
+  `tabRow.background` is `terminalBackground` = the pane in front, re-read on
+  every focus change. Verified on WT 1.25: bar #F7F3EC above CSM Light,
+  #1A1815 above CSM Dark, caption buttons and tab text switch dark/light by
+  themselves. Inactive tabs get a grey veil (`#8080802E`): with
+  `terminalBackground` they vanished into a row of the same colour.
+  The edit is made **in place** (`editTabBarTheme`, a small JSONC scanner:
+  comments, order, indent, CRLF kept; only `theme` changes + our entry in
+  `themes`), checked to parse before writing, the file copied to
+  `settings.json.csm-backup` first; the old `theme` value is kept in
+  csm-state `wtThemeBefore` and put back by the same button — only while
+  the theme is still ours. Tests pass `wtSettingsFiles` to `createServer`.
 
 ## Updates (`core/update.js`, widget menu)
 
@@ -570,6 +588,13 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
 - Full-page scroll: `body { min-height: 100% }` (NOT `height: 100%`, which
   clamps body to the viewport and breaks sticky bars on scroll).
 - No emoji in the UI — inline Lucide SVG sprite + `icon(name)` helper.
+- **No `<datalist>` for options with a label** (New session › Task is its
+  own list, `.combo`): Chromium/Electron draws value and label on one line
+  and a long Jira summary ran over the key.
+- **The toast is centred with `left` + `right` + `margin: auto` +
+  `width: fit-content`**, not `left: 50%` + `translate(-50%)`: a fixed box at
+  `left: 50%` gets at most half the viewport, so in the 440px widget card
+  its text was a ~150px column. Long titles in it go through `shortTitle`.
 - All dialogs are `.modal-overlay` with one z-index, so a later one in the
   DOM covers an earlier one: the confirm dialog (`#modal-overlay`) is raised
   above them because Task settings › Trash opens it from inside a dialog.

@@ -28,6 +28,7 @@ import {
   buildFirstCommand,
   parseTaskInput,
   updateState,
+  readState,
   updateBranchHistory,
   saveJiraToken,
   deleteJiraToken,
@@ -45,6 +46,10 @@ import {
   trashStats,
   emptyTrash,
   listTerminalSchemes,
+  tabBarState,
+  setTabBarFollows,
+  wtSettingsFiles,
+  CSM_TABBAR_THEME,
   CSM_SCHEMES,
   TERMINAL_COLORS,
 } from '@csm/core';
@@ -91,11 +96,16 @@ const MIME = {
  *    token goes from the page to the DPAPI store once and is never sent back
  *    (GET /api/settings says only whether one is stored); Jira is called with
  *    GET only, at the configured https site
+ *  - /api/terminal/tabbar takes only `follow` (true / false): it edits the
+ *    `theme` of Windows Terminal's own settings.json files, found here —
+ *    no path comes from the request
  *
  * @param {Object} [opts]
  * @param {string} [opts.token]  override token (testing)
  * @param {number} [opts.cacheMs] how long a scan is reused (default 3000)
  * @param {Parameters<typeof createLiveHub>[0]} [opts.live]  live hub options (testing)
+ * @param {string[]} [opts.wtSettingsFiles]  Windows Terminal settings.json files (testing:
+ *   never the real ones)
  * @returns {{ server: http.Server, token: string }}
  */
 export function createServer(opts = {}) {
@@ -108,6 +118,7 @@ export function createServer(opts = {}) {
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
   let uiTheme = null;
   let schemesInstalled = false;
+  const wtFiles = () => opts.wtSettingsFiles || wtSettingsFiles();
 
   /**
    * Colours of a terminal csm opens now (settings.terminalColors): the WT
@@ -381,6 +392,33 @@ export function createServer(opts = {}) {
         return send(res, r.ok ? 200 : 400, r.ok ? r : { error: r.error });
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/terminal/tabbar') {
+        // Windows Terminal's tab bar follows the terminal colours (its theme
+        // "CSM Follow") or goes back to the theme it had. Asked by the user
+        // in Task settings; WT's settings.json is copied to .csm-backup first.
+        const body = (await readJson(req)) || {};
+        if (typeof body.follow !== 'boolean') return send(res, 400, { error: 'follow must be true or false' });
+        if (process.platform !== 'win32' && !opts.wtSettingsFiles) return send(res, 400, { error: 'Windows Terminal only' });
+        const files = wtFiles();
+        if (!files.length) return send(res, 400, { error: "Windows Terminal's settings.json was not found. Open Windows Terminal once, then try again." });
+        const before = (readState().wtThemeBefore) || {};
+        const results = await setTabBarFollows(body.follow, { files, previous: before });
+        // Remember what each file had, to put it back later (never our own name).
+        await updateState((st) => {
+          const map = st.wtThemeBefore && typeof st.wtThemeBefore === 'object' ? { ...st.wtThemeBefore } : {};
+          for (const r of results) {
+            if (!r.ok) continue;
+            if (body.follow && r.previous !== CSM_TABBAR_THEME) map[r.path] = r.previous === undefined ? null : r.previous;
+            if (!body.follow) delete map[r.path];
+          }
+          st.wtThemeBefore = map;
+        });
+        const failed = results.filter((r) => !r.ok);
+        const state = tabBarState({ files });
+        if (failed.length === results.length) return send(res, 400, { error: failed.map((r) => `${r.path}: ${r.error}`).join('; '), tabBar: state });
+        return send(res, 200, { ok: true, results, tabBar: state });
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/trash') {
         // How much is in csm's trash, and how much is older than N days.
         const days = Math.min(3650, Math.max(0, Number.parseInt(url.searchParams.get('days') || '30', 10) || 0));
@@ -467,6 +505,7 @@ export function createServer(opts = {}) {
             fragment: process.platform === 'win32' ? fragmentPath() : null,
             installed: process.platform === 'win32' && fs.existsSync(fragmentPath()),
             schemes: process.platform === 'win32' ? listTerminalSchemes() : [],
+            tabBar: process.platform === 'win32' || opts.wtSettingsFiles ? tabBarState({ files: wtFiles() }) : null,
             uiTheme,
           },
         });
