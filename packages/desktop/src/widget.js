@@ -1,10 +1,16 @@
-import { BrowserWindow, Menu, ipcMain, screen, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, globalShortcut, ipcMain, screen, shell } from 'electron';
 import fs from 'node:fs';
+import path from 'node:path';
+import { liveSessionMap } from '@csm/core';
 import {
-  BUTTON_WINDOW,
+  buttonWindow,
   clampButton,
   defaultButtonPosition,
+  dockSide,
+  dockedPosition,
   panelBounds,
+  peekBounds,
+  sizeOf,
   terminalArea,
 } from './widgetLayout.js';
 
@@ -12,18 +18,21 @@ import {
  * The floating widget: a round button that stays on top of everything (like a
  * chat widget) and opens the Sessions list above it.
  *
- * Two transparent, frameless, always-on-top windows, both showing pages the
+ * Three transparent, frameless, always-on-top windows, all showing pages the
  * local agent serves (127.0.0.1 + the per-run token, like the web UI):
- *  - button: `fab.html` — the circle with the running count and a dot when a
- *    session waits for input. Never takes focus (clicking it doesn't steal
- *    the keyboard from a terminal). Drag it anywhere; click toggles the list;
- *    right-click: menu (list, light/dark theme, back to the corner, quit).
- *    Its position is remembered.
+ *  - button: `fab.html` — the circle with a status ring (one segment per
+ *    session working / waiting), a badge, a green dot when a task has a next
+ *    step. Never takes focus (clicking it doesn't steal the keyboard from a
+ *    terminal). Drag it anywhere; click toggles the list; hover shows the
+ *    peek; right-click: menu. Size, fade, dock, notifications and the
+ *    shortcut are remembered with its position (`widget.json`).
  *  - panel: the regular web UI with `?view=widget` — a rounded card with a
  *    shadow. Created once and only shown / hidden, so opening is instant.
+ *  - peek: `peek.html` — what is waiting / working, shown on hover, never
+ *    focused; a click switches to that session.
  *
- * Terminals opened from the panel are placed in `terminalArea` (asked for by
- * the page via IPC, converted to physical pixels here).
+ * Terminals opened from the widget are placed in `terminalArea` (asked for
+ * by the pages via IPC, converted to physical pixels here).
  *
  * @param {{ base: string, token: string, preload: string, stateFile: string,
  *           openOnStart?: boolean, onQuit: () => void }} opts
@@ -50,12 +59,14 @@ export function createWidget(opts) {
     },
   };
   const token = encodeURIComponent(opts.token);
+  const prefs = loadPrefs(opts.stateFile);
+  const size = () => sizeOf(prefs.size);
 
   const start = startPosition();
   const button = new BrowserWindow({
     ...common,
-    width: BUTTON_WINDOW,
-    height: BUTTON_WINDOW,
+    width: buttonWindow(size()),
+    height: buttonWindow(size()),
     x: start.x,
     y: start.y,
     focusable: false,
@@ -74,30 +85,57 @@ export function createWidget(opts) {
   panel.setAlwaysOnTop(true, 'floating');
   panel.loadURL(`${opts.base}/?token=${token}&view=widget`);
 
-  // Jira / PR links (target=_blank) open in the default browser, never in an
-  // Electron window; anything that is not https is dropped. Same for a link
-  // that would navigate the panel itself away from the agent's pages.
-  const openOutside = (url) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); };
-  panel.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
-  button.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  panel.webContents.on('will-navigate', (e, url) => {
-    if (url.startsWith(`${opts.base}/`)) return;
-    e.preventDefault();
-    openOutside(url);
+  const peek = new BrowserWindow({
+    ...common,
+    width: PEEK_WIDTH,
+    height: 200,
+    focusable: false,
+    title: 'Claude Session Manager — peek',
   });
+  peek.setAlwaysOnTop(true, 'pop-up-menu');
+  peek.loadURL(`${opts.base}/peek.html?token=${token}`);
+
+  // Jira / PR links (target=_blank) open in the default browser, never in an
+  // Electron window; anything that is not https is dropped. No window may
+  // navigate away from the agent's pages.
+  const openOutside = (url) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); };
+  for (const w of [panel, button, peek]) {
+    w.webContents.setWindowOpenHandler(({ url }) => { if (w === panel) openOutside(url); return { action: 'deny' }; });
+    w.webContents.on('will-navigate', (e, url) => {
+      if (url.startsWith(`${opts.base}/`)) return;
+      e.preventDefault();
+      if (w === panel) openOutside(url);
+    });
+  }
 
   let open = false;
   let origin = 'right bottom';
   let hideTimer = null;
+  /** @type {'left'|'right'|null} */
+  let docked = null;
+  let menuOpen = false;
+  let shortcutOk = false;
+  let registered = null;
 
   const pos = () => { const [x, y] = button.getPosition(); return { x, y }; };
   const work = () => screen.getDisplayMatching(button.getBounds()).workArea;
   const tellPanel = (isOpen) => panel.webContents.send('widget:panel', { open: isOpen, origin });
-  const tellButton = () => button.webContents.send('widget:state', { open });
+  function tellButton() {
+    const state = {
+      open,
+      size: size(),
+      docked,
+      fade: prefs.fade,
+      shortcut: shortcutOk ? accelLabel(prefs.shortcut) : null,
+    };
+    if (!button.isDestroyed()) button.webContents.send('widget:state', state);
+    if (!peek.isDestroyed()) peek.webContents.send('widget:state', state);
+  }
 
   function openPanel() {
     clearTimeout(hideTimer);
-    const layout = panelBounds(pos(), work());
+    hidePeek();
+    const layout = panelBounds(pos(), work(), size());
     origin = layout.origin;
     panel.setBounds(layout.bounds);
     tellPanel(false); // start from the closed look, then animate open
@@ -127,11 +165,69 @@ export function createWidget(opts) {
     firstLoad = false;
   });
   button.webContents.on('did-finish-load', tellButton);
+  peek.webContents.on('did-finish-load', tellButton);
+
+  // --- dock: a half tab at the screen edge --------------------------------
+  /** With Dock on, snap to a side edge the button was released near. */
+  function applyDock() {
+    docked = prefs.dock ? dockSide(pos(), work(), size()) : null;
+    if (docked) {
+      const p = dockedPosition(docked, pos(), work(), size());
+      button.setPosition(p.x, p.y);
+    }
+  }
+  applyDock();
+
+  // --- peek: the hover preview --------------------------------------------
+  let hoverButton = false;
+  let hoverPeek = false;
+  let peekTimer = null;
+  let peekHeight = 200;
+  let drag = null;
+  function placePeek() {
+    peek.setBounds(peekBounds(pos(), work(), { width: PEEK_WIDTH, height: peekHeight }, size()));
+  }
+  function showPeek() {
+    if (open || drag || menuOpen || peek.isDestroyed()) return;
+    placePeek();
+    peek.showInactive();
+    button.moveTop();
+  }
+  function hidePeek() {
+    clearTimeout(peekTimer);
+    if (!peek.isDestroyed() && peek.isVisible()) peek.hide();
+  }
+  /** Show after a short hover; hide once the pointer is on neither window. */
+  function schedulePeek() {
+    clearTimeout(peekTimer);
+    if (hoverButton && !open && !drag && !menuOpen) peekTimer = setTimeout(showPeek, PEEK_DELAY);
+    else if (!hoverButton && !hoverPeek) peekTimer = setTimeout(hidePeek, 250);
+  }
+  ipcMain.on('widget:hover', (e, on) => {
+    if (e.sender !== button.webContents) return;
+    hoverButton = !!on;
+    schedulePeek();
+  });
+  ipcMain.on('widget:peek-hover', (e, on) => {
+    if (e.sender !== peek.webContents) return;
+    hoverPeek = !!on;
+    schedulePeek();
+  });
+  ipcMain.on('widget:peek-size', (e, h) => {
+    if (e.sender !== peek.webContents || !Number.isFinite(h)) return;
+    peekHeight = Math.max(60, Math.min(900, Math.round(h)));
+    if (peek.isVisible()) placePeek();
+  });
+  ipcMain.on('widget:peek-done', (e) => {
+    if (e.sender !== peek.webContents) return;
+    hoverPeek = false;
+    hidePeek();
+  });
 
   // --- drag: follow the cursor while the button is held -------------------
-  let drag = null;
   ipcMain.on('widget:press', (e) => {
     if (e.sender !== button.webContents) return;
+    hidePeek();
     const cur = screen.getCursorScreenPoint();
     const p = pos();
     drag = { cx: cur.x, cy: cur.y, x: p.x, y: p.y, moved: false, timer: null, started: Date.now() };
@@ -143,10 +239,11 @@ export function createWidget(opts) {
       if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 4) {
         drag.moved = true;
         closePanel();
+        if (docked) { docked = null; tellButton(); }
       }
       if (drag.moved) {
         const area = screen.getDisplayNearestPoint(c).workArea;
-        const next = clampButton({ x: drag.x + dx, y: drag.y + dy }, area);
+        const next = clampButton({ x: drag.x + dx, y: drag.y + dy }, area, size());
         button.setPosition(next.x, next.y);
       }
       if (Date.now() - drag.started > 30_000) endDrag(); // a lost release can't keep it going
@@ -165,80 +262,304 @@ export function createWidget(opts) {
     if (e.sender !== button.webContents) return;
     const was = endDrag();
     if (!was) return;
-    if (was.moved) savePosition(pos());
-    else toggle();
+    if (was.moved) {
+      applyDock();
+      savePosition(pos());
+      tellButton();
+    } else toggle();
   });
 
   ipcMain.on('widget:toggle', (e) => {
-    if (e.sender === button.webContents || e.sender === panel.webContents) toggle();
+    if (e.sender === button.webContents || e.sender === panel.webContents || e.sender === peek.webContents) toggle();
   });
   ipcMain.on('widget:collapse', (e) => {
     if (e.sender === panel.webContents) closePanel();
   });
 
-  ipcMain.on('widget:menu', (e) => {
-    if (e.sender !== button.webContents) return;
+  // --- talking to the agent (same process, over its HTTP API) ------------
+  async function agent(p, init = {}) {
+    const r = await fetch(`${opts.base}${p}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-csm-token': opts.token },
+    });
+    const body = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, body };
+  }
+  /** Conversations open right now, by id (title, task, folder). */
+  async function runningSessions() {
+    try {
+      const r = await agent('/api/sessions?running=1');
+      return new Map(((r.body && r.body.sessions) || []).map((s) => [s.id, s]));
+    } catch (e) { return new Map(); }
+  }
+  function placeRectPx() {
+    const area = terminalArea(pos(), work(), size());
+    const px = process.platform === 'win32' ? screen.dipToScreenRect(null, area) : area;
+    return { x: Math.round(px.x), y: Math.round(px.y), w: Math.round(px.width), h: Math.round(px.height) };
+  }
+  function tell(title, body) {
+    if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
+  }
+  async function openSession(id, slug) {
+    try {
+      const r = await agent('/api/open', { method: 'POST', body: JSON.stringify({ id, slug, place: true, placeRect: placeRectPx() }) });
+      if (!r.ok) tell("Couldn't open the session", r.body.error || `HTTP ${r.status}`);
+    } catch (e) { tell("Couldn't open the session", e.message); }
+  }
+  /** Open the list with the New session dialog (optionally for a routine). */
+  function newSession(preset = {}) {
+    openPanel();
+    setTimeout(() => panel.webContents.send('widget:new-session', preset), 120); // after the list has focused itself
+  }
+  async function openRoutine(r) {
+    try {
+      const res = await agent('/api/routine/open', { method: 'POST', body: JSON.stringify({ routineId: r.id, place: true, placeRect: placeRectPx() }) });
+      if (res.status === 409 && res.body.needNew) newSession({ firstCommand: { kind: 'routine', id: r.id }, firstCommandText: r.command });
+      else if (!res.ok) tell(`Couldn't open ${r.label}`, res.body.error || `HTTP ${res.status}`);
+    } catch (e) { tell(`Couldn't open ${r.label}`, e.message); }
+  }
+
+  // --- right-click menu ----------------------------------------------------
+  ipcMain.on('widget:menu', async (e) => {
+    if (e.sender !== button.webContents || menuOpen) return;
+    menuOpen = true;
+    hidePeek();
+    let live = new Map();
+    try { live = liveSessionMap(); } catch (err) { /* registry unreadable: empty */ }
+    const [sessions, summary] = await Promise.all([
+      runningSessions(),
+      agent('/api/tasks?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
+    ]);
+    if (button.isDestroyed()) return;
+
+    const item = (id) => {
+      const s = sessions.get(id);
+      if (!s) return { label: 'Starting…', enabled: false };
+      const key = s.task && s.task.key;
+      return { label: menuText(`${key ? `${key} · ` : ''}${s.title}`), click: () => openSession(s.id, s.projectSlug) };
+    };
+    const byStatus = (st) => [...live]
+      .filter(([, l]) => (st === 'idle' ? l.status !== 'busy' && l.status !== 'waiting' : l.status === st))
+      .sort((a, b) => (b[1].since || 0) - (a[1].since || 0))
+      .map(([id]) => id);
+    const waiting = byStatus('waiting');
+    const busy = byStatus('busy');
+    const idle = byStatus('idle');
+    const switchTo = [];
+    if (waiting.length) switchTo.push({ label: 'Waiting for you', enabled: false }, ...waiting.map(item));
+    if (busy.length) switchTo.push({ label: 'Working', enabled: false }, ...busy.map(item));
+    if (idle.length) switchTo.push({ label: `Idle (${idle.length})`, submenu: idle.map(item) });
+    if (!switchTo.length) switchTo.push({ label: 'Nothing is open', enabled: false });
+
+    const routines = (summary && Array.isArray(summary.routines) ? summary.routines : []).map((r) => ({
+      label: menuText(r.label),
+      sublabel: r.command,
+      click: () => openRoutine(r),
+    }));
+
+    const notifyOk = Notification.isSupported();
     Menu.buildFromTemplate([
-      { label: open ? 'Close the list' : 'Open the list', click: toggle },
+      {
+        label: open ? 'Close the list' : 'Open the list',
+        accelerator: shortcutOk ? prefs.shortcut : undefined,
+        registerAccelerator: false,
+        click: toggle,
+      },
+      { type: 'separator' },
+      { label: 'Switch to', submenu: switchTo },
+      { label: 'Routines', enabled: routines.length > 0, submenu: routines.length ? routines : [{ label: 'None', enabled: false }] },
+      { label: 'New session…', click: () => newSession() },
+      { type: 'separator' },
+      {
+        label: 'Button size',
+        submenu: [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) => ({
+          label, type: 'radio', checked: prefs.size === k, click: () => setSize(k),
+        })),
+      },
+      { label: 'Fade while nothing needs me', type: 'checkbox', checked: prefs.fade, click: (mi) => { prefs.fade = mi.checked; savePrefs(); tellButton(); } },
+      { label: 'Dock to the screen edge', type: 'checkbox', checked: prefs.dock, click: (mi) => { prefs.dock = mi.checked; applyDock(); savePosition(pos()); tellButton(); } },
+      {
+        label: notifyOk ? 'Notify me when a session waits' : 'Notify me when a session waits (not supported here)',
+        type: 'checkbox',
+        checked: prefs.notify && notifyOk,
+        enabled: notifyOk,
+        click: (mi) => { prefs.notify = mi.checked; savePrefs(); watchLive(); },
+      },
+      {
+        label: prefs.shortcut && !shortcutOk
+          ? `Shortcut: ${accelLabel(prefs.shortcut)} — taken by another app`
+          : `Shortcut: ${prefs.shortcut ? accelLabel(prefs.shortcut) : 'off'}`,
+        submenu: [
+          ...SHORTCUTS.map((a) => ({ label: accelLabel(a), type: 'radio', checked: prefs.shortcut === a, click: () => setShortcut(a) })),
+          { type: 'separator' },
+          { label: 'Off', type: 'radio', checked: !prefs.shortcut, click: () => setShortcut('') },
+        ],
+      },
       // The list's own theme button is hidden in the widget; this is it.
       { label: 'Light / dark theme', click: () => panel.webContents.send('widget:theme') },
-      { type: 'separator' },
       { label: 'Move the button back to the corner', click: () => {
-        const p = defaultButtonPosition(screen.getPrimaryDisplay().workArea);
+        const p = defaultButtonPosition(screen.getPrimaryDisplay().workArea, size());
         closePanel();
         button.setPosition(p.x, p.y);
-        savePosition(p);
+        applyDock();
+        savePosition(pos());
+        tellButton();
       } },
       { type: 'separator' },
       { label: 'Quit Claude Session Manager', click: opts.onQuit },
-    ]).popup({ window: button });
+    ]).popup({ window: button, callback: () => { menuOpen = false; } });
   });
 
-  // Where terminals opened from the list go — in physical pixels, which is
-  // what the switch helper works in.
+  function setSize(name) {
+    const before = buttonWindow(size());
+    const p0 = pos();
+    prefs.size = name;
+    const win = buttonWindow(size());
+    // Grow / shrink around the circle's centre, then keep it on screen.
+    const p = clampButton({ x: p0.x + (before - win) / 2, y: p0.y + (before - win) / 2 }, work(), size());
+    button.setBounds({ x: p.x, y: p.y, width: win, height: win });
+    applyDock();
+    savePosition(pos());
+    tellButton();
+    if (open) openPanel();
+  }
+
+  // --- global shortcut -----------------------------------------------------
+  function registerShortcut() {
+    if (registered) globalShortcut.unregister(registered);
+    registered = null;
+    shortcutOk = false;
+    if (!prefs.shortcut) return;
+    try { shortcutOk = globalShortcut.register(prefs.shortcut, toggle); } catch (e) { shortcutOk = false; }
+    if (shortcutOk) registered = prefs.shortcut;
+  }
+  function setShortcut(accel) {
+    prefs.shortcut = accel;
+    savePrefs();
+    registerShortcut();
+    tellButton();
+  }
+  registerShortcut();
+
+  // --- notifications: a session starts waiting for you --------------------
+  let watchTimer = null;
+  /** @type {Map<string, string>|null} */
+  let lastStatus = null;
+  function watchLive() {
+    clearInterval(watchTimer);
+    watchTimer = null;
+    lastStatus = null;
+    if (!prefs.notify || !Notification.isSupported()) return;
+    const tick = () => {
+      let map;
+      try { map = liveSessionMap(); } catch (e) { return; }
+      const now = new Map([...map].map(([id, l]) => [id, l.status]));
+      if (lastStatus) {
+        for (const [id, st] of now) {
+          if (st === 'waiting' && lastStatus.get(id) !== 'waiting') notifyWaiting(id, map.get(id));
+        }
+      }
+      lastStatus = now;
+    };
+    tick();
+    watchTimer = setInterval(tick, 2000);
+  }
+  async function notifyWaiting(id, l) {
+    const s = (await runningSessions()).get(id);
+    const key = s && s.task && s.task.key;
+    const folder = s && s.cwd ? path.basename(s.cwd) : '';
+    const n = new Notification({
+      title: key ? `${key} needs your input` : 'A session needs your input',
+      body: [s ? s.title : '', folder, l && l.waitingFor ? `waiting for ${l.waitingFor}` : ''].filter(Boolean).join(' · '),
+    });
+    n.on('click', () => openSession(id, s && s.projectSlug));
+    n.show();
+  }
+  watchLive();
+
+  // Where terminals opened from the list or the peek go — in physical pixels,
+  // which is what the switch helper works in.
   ipcMain.handle('widget:place-rect', (e) => {
-    if (e.sender !== panel.webContents) return null;
-    const area = terminalArea(pos(), work());
-    const px = process.platform === 'win32' ? screen.dipToScreenRect(null, area) : area;
-    return { x: Math.round(px.x), y: Math.round(px.y), w: Math.round(px.width), h: Math.round(px.height) };
+    if (e.sender !== panel.webContents && e.sender !== peek.webContents) return null;
+    return placeRectPx();
   });
 
   // Screens change (resolution, a monitor unplugged): keep the button visible.
   const keepOnScreen = () => {
-    const p = clampButton(pos(), work());
+    const p = clampButton(pos(), work(), size());
     button.setPosition(p.x, p.y);
+    applyDock();
+    tellButton();
     if (open) openPanel();
   };
   screen.on('display-metrics-changed', keepOnScreen);
   screen.on('display-removed', keepOnScreen);
 
   function startPosition() {
-    try {
-      const saved = JSON.parse(fs.readFileSync(opts.stateFile, 'utf8'));
-      if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
-        const area = screen.getDisplayNearestPoint({ x: saved.x, y: saved.y }).workArea;
-        return clampButton(saved, area);
-      }
-    } catch (e) { /* first run, or an unreadable file: default corner */ }
-    return defaultButtonPosition(screen.getPrimaryDisplay().workArea);
+    if (Number.isFinite(prefs.x) && Number.isFinite(prefs.y)) {
+      const area = screen.getDisplayNearestPoint({ x: prefs.x, y: prefs.y }).workArea;
+      return clampButton({ x: prefs.x, y: prefs.y }, area, size());
+    }
+    return defaultButtonPosition(screen.getPrimaryDisplay().workArea, size());
   }
 
   function savePosition(p) {
-    try { fs.writeFileSync(opts.stateFile, JSON.stringify({ x: p.x, y: p.y })); } catch (e) { /* not fatal */ }
+    prefs.x = p.x;
+    prefs.y = p.y;
+    savePrefs();
+  }
+  function savePrefs() {
+    try { fs.writeFileSync(opts.stateFile, JSON.stringify(prefs)); } catch (e) { /* not fatal */ }
   }
 
+  const CHANNELS = ['widget:press', 'widget:release', 'widget:toggle', 'widget:collapse', 'widget:menu',
+    'widget:hover', 'widget:peek-hover', 'widget:peek-size', 'widget:peek-done'];
   return {
     toggle,
     open: () => { if (!open) openPanel(); else panel.focus(); },
     close: closePanel,
     destroy() {
       endDrag();
-      for (const ch of ['widget:press', 'widget:release', 'widget:toggle', 'widget:collapse', 'widget:menu']) ipcMain.removeAllListeners(ch);
+      clearInterval(watchTimer);
+      clearTimeout(peekTimer);
+      if (registered) globalShortcut.unregister(registered);
+      for (const ch of CHANNELS) ipcMain.removeAllListeners(ch);
       ipcMain.removeHandler('widget:place-rect');
       screen.removeListener('display-metrics-changed', keepOnScreen);
       screen.removeListener('display-removed', keepOnScreen);
-      if (!panel.isDestroyed()) panel.destroy();
-      if (!button.isDestroyed()) button.destroy();
+      for (const w of [peek, panel, button]) if (!w.isDestroyed()) w.destroy();
     },
   };
+}
+
+/** The peek window: a 330px card + PAD on both sides for its shadow. */
+const PEEK_WIDTH = 354;
+/** Hover this long before the peek shows (a pass-over doesn't flash it). */
+const PEEK_DELAY = 300;
+/** Shortcut choices (menu: Shortcut). The first is the default. */
+const SHORTCUTS = ['Control+Alt+Space', 'Control+Shift+Space', 'Control+Alt+C', 'Alt+Shift+Space'];
+const DEFAULT_PREFS = { size: 'm', fade: false, dock: false, notify: false, shortcut: SHORTCUTS[0] };
+
+/** `Control+Alt+Space` → `Ctrl+Alt+Space` for labels. @param {string} a */
+const accelLabel = (a) => a.replace(/Control/g, 'Ctrl');
+
+/** A menu label: one line, `&` not taken as a mnemonic, not too long. @param {string} s */
+function menuText(s) {
+  const one = String(s).replace(/\s+/g, ' ').trim();
+  return (one.length > 64 ? `${one.slice(0, 63)}…` : one).replace(/&/g, '&&');
+}
+
+/**
+ * widget.json: position + options. Anything missing or invalid → default.
+ * @param {string} file
+ */
+function loadPrefs(file) {
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { /* first run */ }
+  const p = { ...DEFAULT_PREFS };
+  if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) { p.x = saved.x; p.y = saved.y; }
+  if (['s', 'm', 'l'].includes(saved.size)) p.size = saved.size;
+  for (const k of ['fade', 'dock', 'notify']) if (typeof saved[k] === 'boolean') p[k] = saved[k];
+  if (saved.shortcut === '' || SHORTCUTS.includes(saved.shortcut)) p.shortcut = saved.shortcut;
+  return p;
 }

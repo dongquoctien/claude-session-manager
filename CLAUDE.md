@@ -337,16 +337,40 @@ Office (those are in the web UI). The list opens once at start, and again
 when the app is started a second time (single instance).
 The website does NOT have it (a Chrome PiP version was tried and dropped:
 window regions can't be anti-aliased and lose the shadow — PR #29, closed).
-- Two transparent, frameless, always-on-top `BrowserWindow`s, both loading
+- Three transparent, frameless, always-on-top `BrowserWindow`s, all loading
   pages the agent serves (same origin/token as the main window):
-  - **button** — `ui/public/fab.html`, 80x80 window (56px circle + room for
-    its CSS shadow). `focusable: false`, so clicking it never steals the
-    keyboard from a terminal. Live count + waiting dot from `/api/live`.
-    Drag = the main process follows `screen.getCursorScreenPoint()` while it
-    is held (a click is a release without moving); position saved in
-    `userData/widget.json`. Right-click → menu (list, light/dark theme —
-    the list's own theme button is hidden —, back to the corner, quit). A
-    pointer-less click (UIA Invoke) also toggles.
+  - **button** — `ui/public/fab.html`, circle (S/M/L = 44/56/68px) + 12px
+    room for its CSS shadow. `focusable: false`, so clicking it never steals
+    the keyboard from a terminal. From `/api/live`: a **ring** with one
+    segment per session working (green) or waiting (amber) — idle ones are
+    NOT drawn (10 open terminals a day would otherwise be 10 grey
+    segments); over 8 → one arc per colour (`ui/public/fabRing.js`, pure,
+    tested from the desktop package). Badge = waiting count (amber), else
+    open count. Green dot = a task has a next step (`/api/tasks?summary=1`,
+    every 60s). Options: fade while nothing needs you; **dock** — released
+    within 24px of a side edge, the window sits flush with that edge (still
+    entirely on that monitor) and the page slides the circle half out of it,
+    so a half tab shows; hover slides it back. Drag = the main process
+    follows `screen.getCursorScreenPoint()` while it is held (a click is a
+    release without moving). Position + options in `userData/widget.json`
+    (`loadPrefs` validates every field). A pointer-less click (UIA Invoke)
+    also toggles.
+  - **peek** — `ui/public/peek.html`, `focusable: false`, shown inactive
+    300ms into a hover and hidden 250ms after the pointer is on neither
+    window; waiting + working sessions (idle folded into "N idle"); a click
+    opens/switches like the list (`placeRect` from the main process). It
+    reports its content height; `peekBounds` places it on the button's side.
+  - **Right-click menu** (built per click from `liveSessionMap` + the
+    agent's `/api/sessions?running=1` and `/api/tasks?summary=1`): Open the
+    list, Switch to (Waiting / Working / Idle (N)), Routines (409 needNew →
+    the list's New session dialog, routine id only), New session…, Button
+    size, Fade, Dock, Notify, Shortcut, theme (the list's own theme button is
+    hidden), back to the corner, Quit.
+  - **Shortcut** `Ctrl+Alt+Space` (`globalShortcut`); taken by another app →
+    the menu says so and offers others / Off. **Notifications** (off by
+    default): a session turning `waiting` (registry polled every 2s);
+    click → switch to it. `app.setAppUserModelId` = the installer's appId,
+    or Windows shows them under the wrong name.
   - **panel** — the normal web UI with `?view=widget` (`body.widget`: the body
     is the rounded card with a real shadow, and the scroll container). Created
     once and only shown/hidden → instant; scale+fade from the button corner.
@@ -377,7 +401,11 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   running app's list. The app runs until Quit (button menu).
 - Dev: `npm run desktop`. The Electron binary may need
   `node node_modules/electron/install.js` once. For driving the pages in a
-  test, start it with `--remote-debugging-port=<port>` and use CDP.
+  test, start it with `--remote-debugging-port=<port>` and use CDP. To test
+  the main process without stealing focus, call `createWidget` with
+  `openOnStart: false` from a small Electron script (button and peek only
+  ever `showInactive`), and stub `Menu.buildFromTemplate` to inspect / click
+  the menu instead of popping a real one.
 
 ## Web UI build/serve notes
 

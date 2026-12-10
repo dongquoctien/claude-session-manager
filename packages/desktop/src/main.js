@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, globalShortcut } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { start } from '@csm/agent';
@@ -11,6 +11,10 @@ import { createWidget } from './widget.js';
 // browser uses (127.0.0.1, per-run token), so no Electron-specific UI path.
 
 const PRELOAD = fileURLToPath(new URL('./preload.cjs', import.meta.url));
+
+// Windows shows notifications under the app's AppUserModelID (the same as the
+// installer's appId), so they carry the app's name and click back into it.
+if (process.platform === 'win32') app.setAppUserModelId('com.dongquoctien.csm');
 
 /**
  * The desktop agent's port. Fixed on purpose: the page's own settings (theme,
@@ -71,6 +75,8 @@ app.on('window-all-closed', () => {
   if (agentServer) agentServer.close();
   if (process.platform !== 'darwin') app.quit();
 });
+
+app.on('will-quit', () => globalShortcut.unregisterAll());
 
 app.on('before-quit', () => {
   if (widget) widget.destroy();

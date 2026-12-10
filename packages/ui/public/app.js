@@ -63,6 +63,14 @@ if (isWidget) {
   });
   // The theme button is hidden in the widget; the button's menu switches it.
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
+  // The button's menu: New session…, or a routine that has no session yet.
+  // Only a routine id crosses over; the agent builds its command.
+  if (desktop.widget.onNewSession) desktop.widget.onNewSession((preset) => {
+    const fc = preset && preset.firstCommand;
+    openNewDialog(fc && fc.kind === 'routine' && typeof fc.id === 'string'
+      ? { firstCommand: { kind: 'routine', id: fc.id }, firstCommandText: String(preset.firstCommandText || '') }
+      : {});
+  });
 }
 
 /**
