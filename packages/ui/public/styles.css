@@ -2107,13 +2107,17 @@ body.widget .toast { bottom: 24px; max-width: calc(100vw - 48px); }
 .task-chip.open { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
 .key-src { font-style: italic; color: var(--dim-2); }
 .mini-btn {
+  flex: none; box-sizing: border-box; height: 22px; justify-content: center;
   display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--border); background: var(--bg-elev);
   color: var(--text); border-radius: 5px; font: 600 11px/20px -apple-system, "Segoe UI", sans-serif; padding: 0 7px; cursor: pointer;
 }
 .mini-btn .icon { width: 11px; height: 11px; }
 .mini-btn.ok { color: var(--ok-fg); border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
-.mini-btn.no { padding: 0 5px; }
-.row-meta .chip-wrap { display: inline-flex; align-items: center; gap: 5px; position: relative; }
+.mini-btn.no { width: 22px; padding: 0; }            /* square, as tall as Confirm (it was 13px: icon only) */
+.row-meta .chip-wrap { display: inline-flex; align-items: center; gap: 5px; position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+/* The chip and its buttons keep their size; only the "guessed from …" note shortens. */
+.row-meta .chip-wrap > * { flex: none; }
+.row-meta .chip-wrap > .key-src { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Jira status pill */
 .st { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font: 600 11px/18px -apple-system, "Segoe UI", sans-serif; white-space: nowrap; flex: none; }
