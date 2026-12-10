@@ -73,10 +73,13 @@ export function claudeArgsFor({ sessionId, newSession = false, name, fork = fals
   if (newSession && name) args.push('--name', name);
   if (fork && !newSession) args.push('--fork-session');
   if (skipPermissions) args.push('--dangerously-skip-permissions');
-  // First message of a new session (a slash command built from settings, see
-  // settings.buildFirstCommand): claude's positional prompt, one argv entry,
-  // last. It always starts with "/", so claude never takes it for a flag.
-  if (newSession && typeof prompt === 'string' && prompt.startsWith('/')) args.push(prompt);
+  // A slash command built from settings (settings.buildFirstCommand) sent as
+  // the next message: the first one of a new session, or a task's next step
+  // in the conversation that did the task's work (`claude --resume <id>
+  // "/cmd"` resumes it and sends the command — verified). claude's
+  // positional prompt, one argv entry, last. It always starts with "/", so
+  // claude never takes it for a flag.
+  if (typeof prompt === 'string' && prompt.startsWith('/')) args.push(prompt);
   return args;
 }
 

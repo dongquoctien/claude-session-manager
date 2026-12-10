@@ -54,10 +54,12 @@ export {
   routineOf,
   recordTaskHistory,
   removedOf,
+  taskBranchOf,
+  worktreeName,
   TASK_KEY_RE,
   MULTI_TASK_BRANCHES,
 } from './tasks.js';
-export { cachedBranches, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
+export { cachedBranches, cachedCwds, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
 export { nextStep } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
 export { fetchIssues, testJira } from './jira.js';

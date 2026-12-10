@@ -65,6 +65,11 @@ npm run desktop:dist     # build Windows .exe installer
   branches mid-session). Claude Code's `/resume` shows the LATEST branch, so we
   read it from the file TAIL (`readTail`), not the head — the head branch
   is the oldest. Using the head made web disagree with `/resume`.
+- **`gitBranch` is the branch of the folder claude was STARTED in.** A
+  session that `cd`s into a worktree keeps writing that branch: one wrote
+  `develop` on 471 records whose `cwd` was `.claude\worktree\<task>-…`.
+  So where the work happened is in the `cwd` history too
+  (`branchHistory.js` collects both, cache format v2).
 - `aiTitle` may sit deep in the file; `lastPrompt` around line ~16. The parser
   streams the head, capped (`MAX_HEAD_LINES`), so 50MB+ files stay fast.
 - ~30% of conversations have no `aiTitle` → 5-tier title fallback
@@ -277,7 +282,10 @@ server-side, and the client only adds an optional name (control chars and
 quotes stripped, one argv entry, never through a shell) and the
 skip-permissions flag. `/api/open` and `/api/new` also take a `placeRect` (desktop
 widget): four integers saying where the terminal being opened goes — nothing
-else is taken from it.
+else is taken from it. `/api/open` may take a `command` reference
+(`{kind: 'rule', id, key}`, key checked against the configured prefixes)
+for a task's next step: built from the settings like `/api/new`'s, sent
+as the resumed conversation's next message, never free text.
 `/api/new` may also get a `taskKey` (must match the key shape) and a
 `firstCommand` **reference** (`{kind: todo|routine|rule, id?, key?}`): the
 agent builds the command text from the saved settings (`buildFirstCommand`,
@@ -319,10 +327,38 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   `~/.claude/csm-jira.dat`, passed to PowerShell on stdin; elsewhere
   `CSM_JIRA_TOKEN`/`CSM_JIRA_EMAIL`. Refreshed every N minutes and when a
   task's session goes busy → idle (`/api/tasks?refresh=KEY`).
-- **PRs:** one `gh api graphql` search (`is:pr author:@me` in the configured
-  repos); a PR maps to a task by the key in its head branch, else its title.
-  A long task can have dozens: the group shows open PRs + the newest closed
-  one per repo/base, the rest as "+N older".
+- **PRs:** `gh api graphql` searches (`author:@me` in the configured repos):
+  every open PR (with `reviewDecision` + review threads) in one search, then
+  the closed / merged ones of the last 60 days per repo, side by side,
+  `sort:updated-desc`, page after page (≤ 1,000 a search). One search of
+  100 used to be all: GitHub's "best match" order dropped 556 of 657 PRs at
+  random, so tasks showed no PR and a false "no PR to master yet". Closed
+  ones skip `reviewDecision` (computed per PR: 2.4s → 1.4s a page); 657 PRs
+  take ~6s. A failed page fails the fetch (the last list is kept — a partial
+  one invents steps). A PR maps to a task by the key in its head branch,
+  else its title. A task with NO PR of its own borrows the PRs of a worktree
+  its conversations worked in (a follow-up done on another task's branch),
+  marked `via` and shown as "via <branch>". A long task can have dozens:
+  the group shows open PRs + the newest closed one per repo/base, the rest
+  as "+N older".
+- **Branch on a row** of a conversation filed under a task: `taskBranch`
+  (`tasks.js taskBranchOf`) when the branch it ended on doesn't name the
+  task — 23 of 27 real ones ended on develop / master / HEAD. From the branch
+  history (the one its `-develop` / `-staging` copies extend), else a
+  worktree folder (the segment after a `worktree(s)` folder — a
+  `verify\ELS-1-shots` folder is not one). Shown as `<task branch> · now
+  develop`; a last branch not naming the task is greyed, `HEAD` reads
+  "detached HEAD".
+- **Next step runs in the conversation that did the task's work**
+  (`runIn`), not in a new session: a new one in the main checkout had to
+  guess the branch and opened a PR from develop (the user runs these
+  commands in the working session, worktree-based). Ranked: worked on a
+  branch / worktree of the task > worked in any worktree > running > in the
+  PR's repo > newest. Not running → `/api/open` with a `command` reference
+  resumes it as `claude --resume <id> "/cmd KEY"` (verified: the command is
+  sent as its next message). Running → switched to, and the page copies the
+  command first (the clipboard refuses a page that lost the focus) for the
+  user to paste: nothing types into a live terminal.
 - **First command of a new session** = claude's last positional argv entry
   (`claude --session-id <id> … "/cmd args"`), only for new sessions and only
   when it starts with `/`.
@@ -402,6 +438,11 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
     In a row, the guessed key's Confirm / ✕ come right after the chip and
     only the "guessed from …" note shortens, so they never reach the open
     icon on a 440px card.
+  - **On a meta line only the folder shrinks.** The task chip block and the
+    branch keep their size, capped at the line's width (`max-width: 100%`).
+    Letting the chip block shrink (0.5.0) made it draw past its box at full
+    width: "4 task branches · not filed" sat on top of the folder path, and
+    a shrinkable branch became "m…".
 - The page side only exists with `window.csmDesktop` (`preload.cjs`, sandboxed,
   contextBridge, nothing but the widget calls) **and** `?view=widget` — in a
   browser none of it runs.

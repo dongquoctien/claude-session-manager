@@ -21,6 +21,12 @@ const ID = {
   routine: 'b0000000-0000-4000-8000-000000000004',
   voc: 'b0000000-0000-4000-8000-000000000005',
   plain: 'b0000000-0000-4000-8000-000000000006',
+  // ELS-9 was done in ELS-8's worktree (cd'd in, so every record says develop)
+  work: 'b0000000-0000-4000-8000-000000000007',
+  // a newer ELS-9 conversation that never left develop
+  later: 'b0000000-0000-4000-8000-000000000008',
+  // ELS-10: worked on its branch, then went back to develop
+  back: 'b0000000-0000-4000-8000-000000000009',
 };
 
 function writeConv(slug, id, lines, ageMin = 1) {
@@ -36,6 +42,7 @@ const issues = {
   'ELS-5120': { key: 'ELS-5120', summary: 'Cancellation fee shows the wrong currency', status: 'Ready for Prod', type: 'Story', subtask: false, parent: null, links: [] },
   'ELS-5121': { key: 'ELS-5121', summary: 'DEV QA', status: 'Done', type: 'Sub-task', subtask: true, parent: { key: 'ELS-5120', summary: 'Cancellation fee shows the wrong currency', status: 'Ready for Prod', type: 'Story' }, links: [] },
   'ELS-7': { key: 'ELS-7', summary: 'Rounding', status: 'In Progress', type: 'Bug', subtask: false, parent: null, links: [] },
+  'ELS-9': { key: 'ELS-9', summary: 'Follow-up', status: 'In Progress', type: 'Bug', subtask: false, parent: null, links: [] },
 };
 
 before(async () => {
@@ -50,7 +57,7 @@ before(async () => {
     routines: [{ id: 'review', label: 'Review PR', commands: ['/review-pr'] }],
     finishedStatuses: ['Done'],
     githubRepos: ['o/oh-api'],
-    rules: { masterBranch: 'master', ready: ['Ready for Prod'], commands: { prPost: '/pr-post {key}' } },
+    rules: { masterBranch: 'master', ready: ['Ready for Prod'], commands: { prPost: '/pr-post {key}', openPrMaster: '/open-pr {key}' } },
   }));
   const cwd = repoDir;
   writeConv('D--oh-api', ID.branch, [
@@ -77,6 +84,22 @@ before(async () => {
   writeConv('D--oh-api', ID.plain, [
     { type: 'user', message: { content: 'hello' }, cwd, gitBranch: 'main' },
   ], 40);
+  const wt = path.join(repoDir, '.claude', 'worktree', 'ELS-8-shared-fix');
+  writeConv('D--oh-api', ID.work, [
+    { type: 'user', message: { content: 'fix it' }, cwd, gitBranch: 'develop' },
+    { type: 'user', message: { content: 'go on' }, cwd: wt, gitBranch: 'develop' },
+    { type: 'custom-title', customTitle: 'ELS-9' },
+  ], 50);
+  writeConv('D--oh-api', ID.later, [
+    { type: 'user', message: { content: 'open the PR' }, cwd, gitBranch: 'develop' },
+    { type: 'custom-title', customTitle: 'ELS-9 open PR' },
+  ], 45);
+  writeConv('D--oh-api', ID.back, [
+    { type: 'user', message: { content: 'build it' }, cwd, gitBranch: 'ELS-10-feature' },
+    { type: 'user', message: { content: 'cherry-pick' }, cwd, gitBranch: 'ELS-10-feature-develop' },
+    { type: 'user', message: { content: 'done' }, cwd, gitBranch: 'develop' },
+    { type: 'custom-title', customTitle: 'ELS-10' },
+  ], 60);
 
   const { server: srv } = createServer({
     token: TOKEN,
@@ -90,6 +113,8 @@ before(async () => {
       },
       fetchMyPrs: async () => ({ ok: true, prs: [
         { repo: 'o/oh-api', number: 1890, title: 't', url: 'u', base: 'master', head: 'ELS-5120-x', isDraft: true, state: 'OPEN', reviewDecision: null, unresolved: 0, key: 'ELS-5120' },
+        { repo: 'o/oh-api', number: 2119, title: 'ELS-8 fix', url: 'u', base: 'master', head: 'ELS-8-shared-fix', isDraft: false, state: 'MERGED', reviewDecision: null, unresolved: 0, key: 'ELS-8' },
+        { repo: 'o/oh-api', number: 2120, title: 'ELS-8 fix', url: 'u', base: 'develop', head: 'ELS-8-shared-fix-develop', isDraft: false, state: 'MERGED', reviewDecision: null, unresolved: 0, key: 'ELS-8' },
       ] }),
       ghStatus: async () => ({ installed: true, signedIn: true, login: 'me' }),
     },
@@ -236,4 +261,57 @@ test('a conversation that sat on 3+ task branches ends up unfiled once its branc
   assert.equal(s.task.key, null);
   assert.equal(s.task.source, 'multi');
   assert.equal(s.task.branchKeys, 3);
+});
+
+/** Poll until the background branch / folder history pass has run. */
+async function settle(check) {
+  for (let i = 0; i < 40; i++) {
+    const v = await check();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return check();
+}
+
+test('a task conversation back on develop shows the branch its work was done on', async () => {
+  const s = await settle(async () => {
+    const x = byId((await api('/api/sessions')).body.sessions, ID.back);
+    return x && x.taskBranch ? x : null;
+  });
+  assert.equal(s.branch, 'develop');
+  assert.deepEqual(s.taskBranch, { name: 'ELS-10-feature', via: 'branch' }, 'the branch the others extend, not its -develop copy');
+  assert.equal(byId((await api('/api/sessions')).body.sessions, ID.branch).taskBranch, null, 'its branch already names the task');
+});
+
+test('a task with no PR of its own gets the PRs of the worktree branch it was done in; its next step runs in that conversation', async () => {
+  const t = await settle(async () => {
+    const x = (await api('/api/tasks')).body.tasks['ELS-9'];
+    return x && x.prs.length ? x : null;
+  });
+  assert.deepEqual(t.prs.map((p) => [p.number, p.via]), [[2119, 'ELS-8-shared-fix'], [2120, 'ELS-8-shared-fix']]);
+  assert.equal(t.runIn.id, ID.work, 'the conversation that worked in a worktree, not the newer one on develop');
+  assert.equal(t.runIn.title, 'ELS-9');
+  assert.equal(t.runIn.live, false);
+  // A task that has PRs of its own never borrows.
+  assert.ok((await api('/api/tasks')).body.tasks['ELS-5120'].prs.every((p) => !p.via));
+});
+
+test('/api/open runs a next step in an existing conversation: resumed with the command built from settings', async () => {
+  const r = await api('/api/open', { method: 'POST', body: { id: ID.work, command: { kind: 'rule', id: 'openPrMaster', key: 'ELS-9' }, dryRun: true, terminal: 'powershell' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.command, '/open-pr ELS-9');
+  assert.ok(r.body.args.join(' ').includes('--resume'));
+  assert.match(r.body.args[r.body.args.length - 1], /\/open-pr ELS-9/);
+  const plain = await api('/api/open', { method: 'POST', body: { id: ID.work, dryRun: true, terminal: 'powershell' } });
+  assert.ok(!plain.body.args.join(' ').includes('/open-pr'), 'no command unless asked for');
+  assert.equal(plain.body.command, undefined);
+  for (const command of [
+    { kind: 'rule', id: 'nope', key: 'ELS-9' },
+    { kind: 'rule', id: 'openPrMaster', key: 'X; rm -rf' },
+    { kind: 'text', text: '/evil' },
+    { kind: 'todo', key: 'ELS-9' },
+  ]) {
+    const bad = await api('/api/open', { method: 'POST', body: { id: ID.work, command, dryRun: true } });
+    assert.equal(bad.status, 400, JSON.stringify(command));
+  }
 });

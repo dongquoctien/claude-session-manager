@@ -122,7 +122,7 @@ export function createTasks(ctx) {
     const k = prKind(p);
     const a = el('a', `pr-chip pr-${k.cls}`);
     if (p.url) { a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; }
-    a.title = `${p.repo} #${p.number}: ${p.head} → ${p.base}`;
+    a.title = `${p.repo} #${p.number}: ${p.head} → ${p.base}${p.via ? `\nA PR of ${p.via}, the branch this task's conversation worked on` : ''}`;
     a.append(icon(k.icon), el('span', 'repo', `${p.repo.split('/').pop()} #${p.number}`), el('span', 'base', `→ ${p.base}`), el('span', 'state', k.label));
     return a;
   }
@@ -195,7 +195,7 @@ export function createTasks(ctx) {
           wrap.append(src);
         } else {
           if (t.key !== rk) wrap.append(taskChip(s, t.key, rk, false, true));
-          const visible = [s.title, s.branch, s.cwd].some((x) => x && x.toUpperCase().includes(t.key));
+          const visible = [s.title, s.branch, s.taskBranch && s.taskBranch.name, s.cwd].some((x) => x && x.toUpperCase().includes(t.key));
           if (SOURCE_NOTE[t.source] && (!visible || t.source === 'linked')) wrap.append(el('span', 'key-src', SOURCE_NOTE[t.source]));
         }
       } else {
@@ -538,16 +538,55 @@ export function createTasks(ctx) {
     const txt = el('span', 'txt');
     for (const seg of n.text) txt.append(seg.code ? el('code', null, seg.t) : seg.b ? el('b', null, seg.t) : el('span', null, seg.t));
     box.append(txt);
-    const cwd = g.t.runIn && g.t.runIn.cwd;
-    if (n.command && cwd) {
+    const run = g.t.runIn;
+    if (n.command && run && run.cwd) {
       const b = el('button', `btn ${cls === 'action' ? 'btn-primary' : 'btn-ghost'}`);
       b.type = 'button';
       b.append(icon('play'), el('span', 'mono', n.command));
-      b.title = `Start a new claude session in ${cwd} that runs ${n.command}`;
-      b.addEventListener('click', () => startNew({ cwd, taskKey: g.rk, firstCommand: { kind: 'rule', id: n.id, key: g.rk } }, b, n.command));
+      b.title = run.live
+        ? `Switch to “${run.title}” (open now; it did this task's work) and copy ${n.command} to paste there`
+        : `Resume “${run.title}” (it did this task's work, in ${run.cwd}) and send it ${n.command}`;
+      b.addEventListener('click', () => runStep(g, n, b));
       box.append(b);
     }
     return box;
+  }
+
+  /**
+   * Run a task's next step in the conversation that did the task's work: it
+   * knows the branch and the worktree (a new session in the main checkout
+   * had to guess, and opened a PR from develop). Not running → the agent
+   * resumes it with the command as its next message. Running → switched to,
+   * and the command is on the clipboard to paste: nothing can type into a
+   * live terminal. Copied first, while this page still has the focus.
+   */
+  async function runStep(g, n, b) {
+    const run = g.t.runIn;
+    let copied = false;
+    if (run.live) {
+      try { await navigator.clipboard.writeText(n.command); copied = true; } catch { /* no clipboard here */ }
+    }
+    const paste = copied ? `${n.command} is copied: paste it there (Ctrl+V) and press Enter.` : `Type ${n.command} there.`;
+    b.disabled = true;
+    try {
+      const r = await api('/api/open', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: run.id, slug: run.slug, fork: false, skipPermissions: ctx.skipPerms(),
+          command: { kind: 'rule', id: n.id, key: g.rk }, ...(await ctx.placement()),
+        }),
+      });
+      const name = `“${r.title || run.title}”`;
+      if (r.action === 'focused') toast(`Switched to ${name}, which is open. ${paste}`, 'ok');
+      else if (r.action === 'flashed') toast(`${name} is open; Windows kept the focus here, so its taskbar button is flashing. ${paste}`, 'warn');
+      else if (r.action === 'running') toast(`${name} is open, but its window couldn't be brought up. ${paste}`, 'warn');
+      else toast(`Resuming ${name} with ${r.command || n.command}${r.placing ? ` — ${ctx.placedWhere()}` : ''}.`, 'ok');
+      if (r.action === 'focused' || r.action === 'launched') ctx.doneOpening();
+    } catch (err) {
+      toast(`Couldn't run it: ${err.message}`, 'err');
+    } finally {
+      b.disabled = false;
+    }
   }
 
   function removedLine(g) {
@@ -573,6 +612,16 @@ export function createTasks(ctx) {
     const prs = (g.t && g.t.prs) || [];
     if (prs.length) {
       const full = el('div', 'task-prs full');
+      // PRs borrowed from the branch its conversation worked on (a follow-up
+      // done on another task's branch): say whose they are.
+      const via = (prs.find((p) => p.via) || {}).via;
+      const viaNote = () => {
+        const n = el('span', 'pr-via');
+        n.append(icon('git-branch'), el('span', null, `via ${via}`));
+        n.title = `No PR names this task. These are the PRs of ${via}, the branch its conversation worked on.`;
+        return n;
+      };
+      if (via) full.append(viaNote());
       const { shown, rest } = visiblePrs(prs);
       for (const p of shown) full.append(prChip(p));
       if (rest.length) {
@@ -582,6 +631,7 @@ export function createTasks(ctx) {
       }
       const sum = el('div', 'task-prs sum');
       sum.append(prSummary(prs));
+      if (via) sum.append(viaNote());
       box.append(full, sum);
     }
     if (g.t && g.t.next) box.append(nextBox(g));

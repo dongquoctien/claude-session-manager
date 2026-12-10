@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { cachedBranches, updateBranchHistory, resetBranchCache, branchCachePath } from '../src/branchHistory.js';
+import { cachedBranches, cachedCwds, updateBranchHistory, resetBranchCache, branchCachePath } from '../src/branchHistory.js';
 
 let cfg;
 before(() => {
@@ -42,4 +42,27 @@ test('a rewritten (smaller) file is read again from the start', async () => {
   fs.writeFileSync(f, line('z'));
   await updateBranchHistory([{ file: f, size: size(f) }]);
   assert.deepEqual(cachedBranches(f), ['z']);
+});
+
+test('also collects the folders it worked in (a cd into a worktree keeps the old branch)', async () => {
+  const f = path.join(cfg, 'w.jsonl');
+  const rec = (cwd) => JSON.stringify({ type: 'user', cwd, gitBranch: 'develop', message: { content: 'x' } }) + '\n';
+  fs.writeFileSync(f, rec('D:\\Code\\oh-api') + rec('D:\\Code\\oh-api\\.claude\\worktree\\ELS-8-fix'));
+  await updateBranchHistory([{ file: f, size: size(f) }]);
+  assert.deepEqual(cachedBranches(f), ['develop']);
+  assert.deepEqual(cachedCwds(f), ['D:\\Code\\oh-api', 'D:\\Code\\oh-api\\.claude\\worktree\\ELS-8-fix'], 'backslashes unescaped');
+  fs.appendFileSync(f, rec('/d/Code/oh-api/.claude/worktree/ELS-9-next'));
+  assert.equal(await updateBranchHistory([{ file: f, size: size(f) }]), 1, 'a new folder counts as a change');
+  assert.equal(cachedCwds(f).length, 3);
+});
+
+test('a cache written before folders were collected (v1) is read again', async () => {
+  const f = path.join(cfg, 'old.jsonl');
+  fs.writeFileSync(f, JSON.stringify({ type: 'user', cwd: 'C:\\x', gitBranch: 'ELS-1-a' }) + '\n');
+  fs.writeFileSync(branchCachePath(), JSON.stringify({ v: 1, files: { [f]: { size: size(f), offset: size(f), branches: ['ELS-1-a'] } } }));
+  resetBranchCache();
+  assert.equal(cachedBranches(f), null, 'v1 entries are not trusted');
+  await updateBranchHistory([{ file: f, size: size(f) }]);
+  assert.deepEqual(cachedCwds(f), ['C:\\x']);
+  assert.equal(JSON.parse(fs.readFileSync(branchCachePath(), 'utf8')).v, 2);
 });

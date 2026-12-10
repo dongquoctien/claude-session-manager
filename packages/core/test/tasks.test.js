@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectTask, parseTaskInput, keyFinder, findKey, routineOf, recordTaskHistory, removedOf } from '../src/tasks.js';
+import { detectTask, parseTaskInput, keyFinder, findKey, routineOf, recordTaskHistory, removedOf, taskBranchOf, worktreeName } from '../src/tasks.js';
 import { normalizeSettings } from '../src/settings.js';
 
 const settings = normalizeSettings({
@@ -107,4 +107,29 @@ test('a text naming 3+ tasks (a pasted list, a daily report) files under none of
   // …but a later source still counts, and two keys are still one subject.
   assert.equal(detectTask({ id: 's', firstCommand: { name: '/report', args: list }, aiTitle: 'Investigate ELS-11' }, ctx()).key, 'ELS-11');
   assert.equal(detectTask({ id: 's', firstUserText: 'ELS-5 relates to ELS-6' }, ctx()).key, 'ELS-5');
+});
+
+test('worktreeName: the folder right after a worktree(s) folder, nothing else', () => {
+  assert.equal(worktreeName('D:\\Code\\oh-api\\.claude\\worktree\\ELS-200-queues\\queue-api'), 'ELS-200-queues');
+  assert.equal(worktreeName('/home/u/app/.claude/worktrees/feat-x'), 'feat-x');
+  assert.equal(worktreeName('/d/app/.worktrees/ELS-1-a'), 'ELS-1-a');
+  assert.equal(worktreeName('D:\\Code\\oh-api\\verify\\ELS-300-shots'), null, 'a folder named for a task is not a worktree');
+  assert.equal(worktreeName('D:\\Code\\worktree'), null);
+  assert.equal(worktreeName(null), null);
+});
+
+test('taskBranchOf: the branch its work was done on when it ended back on develop', () => {
+  const s = { branch: 'develop', branches: ['develop', 'ELS-100-fix-develop', 'ELS-100-fix', 'ELS-100-fix-staging'] };
+  assert.deepEqual(taskBranchOf(s, ['ELS-100']), { name: 'ELS-100-fix', via: 'branch' }, 'the one the others extend');
+  assert.equal(taskBranchOf({ ...s, branch: 'ELS-100-fix' }, ['ELS-100']), null, 'already on it');
+  assert.deepEqual(taskBranchOf({ branch: 'develop', branches: ['ELS-1-b', 'ELS-1-a'] }, ['ELS-1']), { name: 'ELS-1-b', via: 'branch' }, 'none extends another: first seen');
+  assert.equal(taskBranchOf({ branch: 'develop', branches: ['ELS-12-x'] }, ['ELS-1']), null, 'ELS-12 is not ELS-1');
+  assert.equal(taskBranchOf({ branch: 'develop', branches: ['develop'] }, []), null);
+});
+
+test('taskBranchOf: a worktree folder of the task when no branch says it', () => {
+  const cwds = ['D:\\Code\\app', 'D:\\Code\\app\\.claude\\worktree\\DBZ-42-market', 'D:\\Code\\app\\verify\\DBZ-42-shots'];
+  assert.deepEqual(taskBranchOf({ branch: 'master', branches: ['master'], cwds }, ['DBZ-42']), { name: 'DBZ-42-market', via: 'worktree' });
+  assert.equal(taskBranchOf({ branch: 'develop', cwds: ['D:\\a\\.claude\\worktree\\ELS-8-other'] }, ['ELS-9']), null, 'another task\'s worktree is not this task\'s branch');
+  assert.deepEqual(taskBranchOf({ branch: 'develop', branches: ['ELS-9-fix'], cwds: ['/x/worktrees/ELS-9-wt'] }, ['ELS-9']), { name: 'ELS-9-fix', via: 'branch' }, 'a branch wins over a folder');
 });
