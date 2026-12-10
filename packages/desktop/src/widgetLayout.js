@@ -13,8 +13,18 @@
 
 export const BUTTON = 56;
 export const PAD = 12;
-/** The button window's size. */
+/** The button window's size (default size). */
 export const BUTTON_WINDOW = BUTTON + 2 * PAD;
+
+/** Button sizes (menu: Button size). The window is the circle + PAD around it. */
+export const SIZES = { s: 44, m: 56, l: 68 };
+/** @param {string} [name] @returns {number} the circle's diameter */
+export const sizeOf = (name) => SIZES[name] || BUTTON;
+/** @param {number} [size] @returns {number} the button window's width/height */
+export const buttonWindow = (size = BUTTON) => size + 2 * PAD;
+
+/** Released this close to a left/right edge (with Dock on) → docks there. */
+export const DOCK_SNAP = 24;
 
 const EDGE_GAP = 8;        // screen edge → button window
 const CARD_WIDTH = 440;
@@ -33,10 +43,11 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
  * from both edges).
  * @param {Rect} work
  */
-export function defaultButtonPosition(work) {
+export function defaultButtonPosition(work, size = BUTTON) {
+  const win = buttonWindow(size);
   return {
-    x: work.x + work.width - BUTTON_WINDOW - EDGE_GAP,
-    y: work.y + work.height - BUTTON_WINDOW - EDGE_GAP,
+    x: work.x + work.width - win - EDGE_GAP,
+    y: work.y + work.height - win - EDGE_GAP,
   };
 }
 
@@ -46,16 +57,46 @@ export function defaultButtonPosition(work) {
  * @param {{ x: number, y: number }} pos
  * @param {Rect} work
  */
-export function clampButton(pos, work) {
+export function clampButton(pos, work, size = BUTTON) {
+  const win = buttonWindow(size);
   return {
-    x: Math.round(clamp(pos.x, work.x, work.x + work.width - BUTTON_WINDOW)),
-    y: Math.round(clamp(pos.y, work.y, work.y + work.height - BUTTON_WINDOW)),
+    x: Math.round(clamp(pos.x, work.x, work.x + work.width - win)),
+    y: Math.round(clamp(pos.y, work.y, work.y + work.height - win)),
   };
 }
 
-/** The circle inside the button window. @param {{ x: number, y: number }} btn */
-function circleOf(btn) {
-  return { x: btn.x + PAD, y: btn.y + PAD, width: BUTTON, height: BUTTON };
+/**
+ * The edge a released button docks to: 'left' / 'right' when its window is
+ * within DOCK_SNAP of that side of the work area, else null.
+ * @param {{ x: number, y: number }} pos
+ * @param {Rect} work
+ * @param {number} [size]
+ * @returns {'left'|'right'|null}
+ */
+export function dockSide(pos, work, size = BUTTON) {
+  const win = buttonWindow(size);
+  if (pos.x - work.x <= DOCK_SNAP) return 'left';
+  if (work.x + work.width - (pos.x + win) <= DOCK_SNAP) return 'right';
+  return null;
+}
+
+/**
+ * Docked: the window flush with that edge, still entirely on this work area
+ * (never reaching onto the next monitor). The page then slides the circle
+ * half out of the window, so a half tab shows at the screen edge.
+ * @param {'left'|'right'} side
+ * @param {{ x: number, y: number }} pos
+ * @param {Rect} work
+ * @param {number} [size]
+ */
+export function dockedPosition(side, pos, work, size = BUTTON) {
+  const p = clampButton(pos, work, size);
+  return { x: side === 'left' ? work.x : work.x + work.width - buttonWindow(size), y: p.y };
+}
+
+/** The circle inside the button window. @param {{ x: number, y: number }} btn @param {number} [size] */
+function circleOf(btn, size = BUTTON) {
+  return { x: btn.x + PAD, y: btn.y + PAD, width: size, height: size };
 }
 
 /**
@@ -69,8 +110,8 @@ function circleOf(btn) {
  * @param {Rect} work
  * @returns {{ bounds: Rect, origin: string }}
  */
-export function panelBounds(btn, work) {
-  const c = circleOf(btn);
+export function panelBounds(btn, work, size = BUTTON) {
+  const c = circleOf(btn, size);
   const right = c.x + c.width / 2 >= work.x + work.width / 2;
   const below = c.y + c.height / 2 < work.y + work.height / 2;
   const cardW = Math.min(CARD_WIDTH, work.width - 2 * CARD_MARGIN);
@@ -110,8 +151,8 @@ export function panelBounds(btn, work) {
  * @param {Rect} work
  * @returns {Rect}
  */
-export function terminalArea(btn, work) {
-  const c = circleOf(btn);
+export function terminalArea(btn, work, size = BUTTON) {
+  const c = circleOf(btn, size);
   const right = work.x + work.width;
   let x0 = work.x;
   let x1 = right;
@@ -119,4 +160,30 @@ export function terminalArea(btn, work) {
   else if (c.x - work.x <= NEAR_EDGE) x0 = c.x + c.width + EDGE_GAP;
   if (x1 - x0 < MIN_TERMINAL_WIDTH) { x0 = work.x; x1 = right; }
   return { x: x0, y: work.y, width: x1 - x0, height: work.height };
+}
+
+/**
+ * The hover preview (peek.html) next to the button: on the button's side,
+ * above it in the lower half of the screen, else below; as tall as its
+ * content asks for, within the room there is. Both sizes include PAD.
+ *
+ * @param {{ x: number, y: number }} btn
+ * @param {Rect} work
+ * @param {{ width: number, height: number }} want  the window size the page asks for
+ * @param {number} [size]
+ * @returns {Rect}
+ */
+export function peekBounds(btn, work, want, size = BUTTON) {
+  const c = circleOf(btn, size);
+  const right = c.x + c.width / 2 >= work.x + work.width / 2;
+  const below = c.y + c.height / 2 < work.y + work.height / 2;
+  const width = Math.min(want.width, work.width);
+  let x = right ? c.x + c.width + PAD - width : c.x - PAD;
+  x = clamp(x, work.x, work.x + work.width - width);
+  const room = below
+    ? work.y + work.height - (c.y + c.height + CARD_GAP - PAD)
+    : c.y - CARD_GAP + PAD - work.y;
+  const height = Math.max(80, Math.min(want.height, room));
+  const y = below ? c.y + c.height + CARD_GAP - PAD : c.y - CARD_GAP + PAD - height;
+  return { x: Math.round(x), y: Math.round(clamp(y, work.y, work.y + work.height - height)), width: Math.round(width), height: Math.round(height) };
 }

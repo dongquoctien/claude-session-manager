@@ -8,6 +8,12 @@ import {
   clampButton,
   panelBounds,
   terminalArea,
+  SIZES,
+  sizeOf,
+  buttonWindow,
+  dockSide,
+  dockedPosition,
+  peekBounds,
 } from '../src/widgetLayout.js';
 
 // A 1920x1080 screen with a 48px taskbar at the bottom.
@@ -72,4 +78,39 @@ test('terminalArea: button at the left edge -> start after it', () => {
 
 test('terminalArea: button in the middle -> the whole work area', () => {
   assert.deepEqual(terminalArea({ x: 900, y: 500 }, work), { x: 0, y: 0, width: 1920, height: 1032 });
+});
+
+test('sizes S/M/L: 44/56/68, the window follows, unknown → M', () => {
+  assert.deepEqual(SIZES, { s: 44, m: 56, l: 68 });
+  assert.equal(sizeOf('l'), 68);
+  assert.equal(sizeOf('xl'), 56);
+  assert.equal(buttonWindow(44), 44 + 2 * PAD);
+  const p = defaultButtonPosition(work, 68);
+  assert.equal(p.x + PAD + 68, work.width - 20);
+  assert.deepEqual(clampButton({ x: 5000, y: 5000 }, work, 44), { x: work.width - buttonWindow(44), y: work.height - buttonWindow(44) });
+});
+
+test('dock: released within 24px of a side edge, docked flush on that work area only', () => {
+  assert.equal(dockSide({ x: 10, y: 300 }, work), 'left');
+  assert.equal(dockSide({ x: work.width - BUTTON_WINDOW - 20, y: 300 }, work), 'right');
+  assert.equal(dockSide({ x: 900, y: 300 }, work), null);
+  assert.equal(dockSide({ x: 30, y: 300 }, work), null);
+  assert.deepEqual(dockedPosition('right', { x: 1830, y: 2000 }, work), { x: work.width - BUTTON_WINDOW, y: work.height - BUTTON_WINDOW });
+  // A monitor on the left: docking to its right edge stays on it (x + window <= 0).
+  const left = { x: -1920, y: 0, width: 1920, height: 1040 };
+  const d = dockedPosition('right', { x: -60, y: 100 }, left, 68);
+  assert.equal(d.x + buttonWindow(68), 0);
+  assert.equal(dockedPosition('left', { x: -1900, y: 100 }, left).x, -1920);
+});
+
+test('peek: next to the button on its side, above in the lower half, capped by the room', () => {
+  const btn = defaultButtonPosition(work);
+  const r = peekBounds(btn, work, { width: 354, height: 300 });
+  assert.equal(r.x + r.width, btn.x + BUTTON_WINDOW); // right edges line up
+  assert.ok(r.y + r.height - PAD <= btn.y + PAD, 'card above the circle');
+  assert.equal(r.height, 300);
+  const top = peekBounds({ x: 10, y: 10 }, work, { width: 354, height: 5000 });
+  assert.equal(top.x, 10); // left edges line up
+  assert.ok(top.y + PAD >= 10 + PAD + BUTTON, 'card below the circle');
+  assert.ok(top.y + top.height <= work.height);
 });

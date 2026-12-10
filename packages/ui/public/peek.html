@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Claude Session Manager peek</title>
+  <!--
+    The desktop widget's hover preview (packages/desktop/src/widget.js): a
+    transparent, never-focused window next to the round button, shown after
+    a short hover. Lists the sessions waiting for you and those working; idle
+    ones fold into "N idle". Click a row: switch to its terminal (or resume
+    it), placed like terminals opened from the list. Not used by the website.
+  -->
+  <script>
+    try { if (localStorage.getItem('csm-theme') === 'light') document.documentElement.setAttribute('data-theme', 'light'); } catch (e) {}
+  </script>
+  <style>
+    :root {
+      --bg-elev: #242019; --row-hover: #342e26; --border: #3a342b; --text: #ece6db; --text-dim: #9a9286;
+      --accent-fg: #d97757; --warn-fg: #e0a458; --ok: #7fc8a0; --idle: #6f675c; --err-fg: #e0806e;
+    }
+    :root[data-theme="light"] {
+      --bg-elev: #fffdf8; --row-hover: #e9e1d3; --border: #ddd3c4; --text: #2b2620; --text-dim: #6a6155;
+      --accent-fg: #93462d; --warn-fg: #7a4e0f; --ok: #2b7550; --idle: #a39a8c; --err-fg: #a83f31;
+    }
+    html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; }
+    body { padding: 12px; font: 12.5px/1.35 -apple-system, "Segoe UI", sans-serif; color: var(--text); }
+    .peek { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); padding: 8px; }
+    .head { display: flex; justify-content: space-between; gap: 8px; padding: 2px 6px 6px; color: var(--text-dim); font-size: 11.5px; }
+    .head b { color: var(--warn-fg); }
+    .rows { max-height: 420px; overflow-y: auto; }
+    .row { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 7px; cursor: pointer; border: 0; background: none; color: inherit; font: inherit; width: 100%; text-align: left; }
+    .row:hover, .row:focus-visible { background: var(--row-hover); outline: none; }
+    .row:disabled { opacity: 0.6; cursor: progress; }
+    .sd { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--idle); }
+    .sd.waiting { background: #f2b24d; }
+    .sd.busy { background: var(--ok); }
+    .t { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .k { font: 600 11px ui-monospace, Consolas, monospace; color: var(--accent-fg); margin-right: 6px; }
+    .s { flex: none; font-size: 11px; color: var(--text-dim); }
+    .s.w { color: var(--warn-fg); }
+    .more { color: var(--text-dim); }
+    .empty { padding: 10px 6px; color: var(--text-dim); }
+    .err { padding: 4px 6px; color: var(--err-fg); font-size: 11.5px; }
+    .foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 4px; padding: 6px 6px 2px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 11.5px; }
+    .foot button { border: 0; background: none; color: var(--text); font: inherit; padding: 0; cursor: pointer; }
+    .foot button:hover { text-decoration: underline; }
+    kbd { font: 600 10.5px ui-monospace, Consolas, monospace; padding: 1px 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="peek" id="peek">
+    <div class="head"><span id="head"></span><span>click = switch to it</span></div>
+    <div class="rows" id="rows"></div>
+    <div class="err" id="err" hidden></div>
+    <div class="foot"><button type="button" id="open-list">Open the list</button><span id="keys"></span></div>
+  </div>
+  <script>
+    (() => {
+      const TOKEN = '%%CSM_TOKEN%%';
+      const bridge = window.csmDesktop && window.csmDesktop.widget;
+      const $rows = document.getElementById('rows');
+      const $head = document.getElementById('head');
+      const $err = document.getElementById('err');
+      const $keys = document.getElementById('keys');
+      const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+      const ago = (ms) => {
+        if (!ms) return '';
+        const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+        return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+      };
+
+      let live = {};
+      let sessions = new Map(); // id -> session (title, task, projectSlug)
+      let knownIds = '';
+      let showIdle = false;
+
+      async function loadSessions() {
+        try {
+          const r = await fetch('/api/sessions?running=1', { headers: { 'x-csm-token': TOKEN } });
+          const d = await r.json();
+          sessions = new Map((d.sessions || []).map((s) => [s.id, s]));
+        } catch (e) { /* keep what we had */ }
+        paint();
+      }
+
+      function row(id, l) {
+        const s = sessions.get(id);
+        const b = el('button', 'row');
+        b.type = 'button';
+        const kind = l.status === 'waiting' ? 'waiting' : l.status === 'busy' ? 'busy' : 'idle';
+        const t = el('span', 't');
+        t.append(el('span', 'k', s && s.task && s.task.key ? s.task.key : '—'), document.createTextNode(s ? s.title : 'Starting…'));
+        const what = kind === 'waiting' ? 'needs input' : kind === 'busy' ? 'working' : 'idle';
+        b.append(el('span', `sd ${kind}`), t, el('span', `s${kind === 'waiting' ? ' w' : ''}`, `${what}${l.since ? ` · ${ago(l.since)}` : ''}`));
+        b.title = (s ? `${s.title}\n${s.cwd || ''}` : id) + (kind === 'waiting' && l.waitingFor ? `\nWaiting for ${l.waitingFor}` : '');
+        b.disabled = !s;
+        b.addEventListener('click', () => s && openSession(s, b));
+        return b;
+      }
+
+      function paint() {
+        const entries = Object.entries(live);
+        const waiting = entries.filter(([, l]) => l.status === 'waiting');
+        const busy = entries.filter(([, l]) => l.status === 'busy');
+        const idle = entries.filter(([, l]) => l.status !== 'waiting' && l.status !== 'busy');
+        $head.replaceChildren(`${entries.length} open`);
+        if (waiting.length) { $head.append(' · '); $head.append(el('b', null, `${waiting.length} waiting`)); }
+        if (busy.length) $head.append(` · ${busy.length} working`);
+        const newest = (list) => list.slice().sort((a, b) => (b[1].since || 0) - (a[1].since || 0));
+        const nodes = [...newest(waiting), ...newest(busy)].map(([id, l]) => row(id, l));
+        if (idle.length) {
+          const more = el('button', 'row more');
+          more.type = 'button';
+          more.append(el('span', 'sd idle'), el('span', 't', `${idle.length} idle`), el('span', 's', showIdle ? 'hide' : 'show'));
+          more.addEventListener('click', () => { showIdle = !showIdle; paint(); });
+          nodes.push(more);
+          if (showIdle) for (const [id, l] of newest(idle)) nodes.push(row(id, l));
+        }
+        if (!entries.length) nodes.push(el('div', 'empty', 'No conversation is open right now.'));
+        $rows.replaceChildren(...nodes);
+        if (bridge) bridge.peekSize(Math.ceil(document.body.getBoundingClientRect().height));
+      }
+
+      async function openSession(s, btn) {
+        btn.disabled = true;
+        $err.hidden = true;
+        try {
+          const placeRect = bridge ? await bridge.placeRect() : null;
+          const r = await fetch('/api/open', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-csm-token': TOKEN },
+            body: JSON.stringify({ id: s.id, slug: s.projectSlug, place: true, ...(placeRect ? { placeRect } : {}) }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+          if (bridge) bridge.peekDone();
+        } catch (e) {
+          $err.textContent = `Couldn't open it: ${e.message}`;
+          $err.hidden = false;
+          paint();
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      const feed = new EventSource(`/api/live?token=${encodeURIComponent(TOKEN)}`);
+      feed.addEventListener('live', (e) => {
+        try { live = JSON.parse(e.data).sessions || {}; } catch (err) { return; }
+        const ids = Object.keys(live).sort().join('|');
+        if (ids !== knownIds) { knownIds = ids; loadSessions(); } else paint();
+      });
+      setInterval(paint, 30_000); // "x m" ages
+
+      window.addEventListener('storage', (e) => {
+        if (e.key !== 'csm-theme') return;
+        if (e.newValue === 'light') document.documentElement.setAttribute('data-theme', 'light');
+        else document.documentElement.removeAttribute('data-theme');
+      });
+
+      document.getElementById('open-list').addEventListener('click', () => bridge && bridge.toggle());
+      if (!bridge) return;
+      document.body.addEventListener('pointerenter', () => bridge.peekHover(true));
+      document.body.addEventListener('pointerleave', () => bridge.peekHover(false));
+      bridge.onState((s) => {
+        $keys.replaceChildren();
+        if (!s.shortcut) return;
+        s.shortcut.split('+').forEach((k, i) => { if (i) $keys.append('+'); $keys.append(el('kbd', null, k)); });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -5,20 +5,26 @@
   <title>Claude Session Manager button</title>
   <!--
     The desktop app's floating button (packages/desktop/src/widget.js): a
-    transparent 80x80 window, this circle in the middle with room around it
-    for the shadow. Shows how many sessions are running and a dot when one is
-    waiting for input (live from /api/live). Click: open / close the list
-    (it turns into an X while open). Drag: move it. Right-click: menu.
-    Not used by the website.
+    transparent window, this circle in the middle with room around it for
+    the shadow (PAD = 12px). Live from /api/live:
+      - a ring with one segment per session that is working (green) or
+        waiting for you (amber); idle ones are not drawn (fabRing.js);
+      - a badge: how many wait for you (amber), else how many are open;
+      - a green dot when a task has a next step (/api/tasks?summary=1).
+    Options from the app (menu): size S/M/L, fade while nothing needs you,
+    docked to a screen edge (a half tab that slides out on hover).
+    Click: open / close the list (an X while open). Drag: move. Hover: the
+    peek window. Right-click: menu. Not used by the website.
   -->
   <style>
     html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+    :root { --size: 56px; --pad: 12px; }
     .fab {
       position: absolute;
-      left: 12px;
-      top: 12px;
-      width: 56px;
-      height: 56px;
+      left: var(--pad);
+      top: var(--pad);
+      width: var(--size);
+      height: var(--size);
       border-radius: 50%;
       background: radial-gradient(circle at 30% 25%, #e58a6c, #d97757 55%, #c4623f);
       color: #fff;
@@ -27,55 +33,67 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: transform 0.14s ease, box-shadow 0.14s ease;
+      transition: transform 0.18s ease, box-shadow 0.14s ease, opacity 0.2s ease;
     }
-    .fab:hover { transform: scale(1.06); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38), 0 2px 5px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+    .fab:hover { box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38), 0 2px 5px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+    .fab:not(.docked):hover { transform: scale(1.06); }
     .fab.pressed { transform: scale(0.95); }
     .fab.dragging { cursor: grabbing; transform: scale(1.04); }
-    .icon { position: absolute; width: 26px; height: 26px; transition: transform 0.2s ease, opacity 0.16s ease; }
+    /* Fade while nothing needs you (option); hovering brings it back. */
+    .fab.faded:not(:hover):not(.open) { opacity: 0.45; }
+    /* Docked: half the circle slides out of the window, so a half tab shows
+       at the screen edge; hover slides it back in. */
+    .fab.docked.dock-right { transform: translateX(calc(var(--pad) + var(--size) / 2)); }
+    .fab.docked.dock-left { transform: translateX(calc(-1 * (var(--pad) + var(--size) / 2))); }
+    .fab.docked:hover, .fab.docked.open, .fab.docked.pressed { transform: none; }
+    .fab.docked:not(:hover):not(.open) .ring { opacity: 0; }
+    .icon { position: absolute; width: calc(var(--size) * 0.46); height: calc(var(--size) * 0.46); transition: transform 0.2s ease, opacity 0.16s ease; }
     .icon-x { opacity: 0; transform: rotate(-90deg) scale(0.6); }
     .open .icon-chat { opacity: 0; transform: rotate(90deg) scale(0.6); }
     .open .icon-x { opacity: 1; transform: none; }
+    .ring { position: absolute; left: -7px; top: -7px; width: calc(100% + 14px); height: calc(100% + 14px); transform: rotate(-90deg); pointer-events: none; overflow: visible; transition: opacity 0.18s ease; }
     .count {
       position: absolute;
-      top: -3px;
-      right: -3px;
+      top: -6px;
+      right: -6px;
       min-width: 20px;
       height: 20px;
       padding: 0 5px;
       box-sizing: border-box;
       border-radius: 10px;
       background: #fff;
-      color: #c25d3c;
+      color: #b5532f;
       font: 700 11px/20px -apple-system, "Segoe UI", sans-serif;
       text-align: center;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
       transition: opacity 0.16s ease;
     }
+    .count.wait { background: #f2b24d; color: #3a2604; }
+    .dock-right .count { right: auto; left: -6px; }
     .count:empty, .open .count { opacity: 0; }
-    .dot {
+    .gdot {
       position: absolute;
-      bottom: 1px;
-      right: 1px;
+      bottom: 0;
+      left: 0;
       width: 12px;
       height: 12px;
       border-radius: 50%;
-      background: #f2b24d;
+      background: #7fc8a0;
       box-shadow: 0 0 0 2px #d97757;
       opacity: 0;
       transition: opacity 0.16s ease;
     }
-    .waiting .dot { opacity: 1; animation: pulse 1.6s ease-in-out infinite; }
-    .open .dot { opacity: 0; animation: none; }
-    @keyframes pulse { 50% { transform: scale(1.25); } }
+    .dock-left .gdot { left: auto; right: 0; }
+    .actionable .gdot { opacity: 1; }
+    .open .gdot { opacity: 0; }
     @media (prefers-reduced-motion: reduce) {
-      .fab, .icon, .count, .dot { transition: none; }
-      .waiting .dot { animation: none; }
+      .fab, .icon, .count, .gdot, .ring { transition: none; }
     }
   </style>
 </head>
 <body>
   <div class="fab" id="fab" role="button" aria-label="Claude Session Manager — open the Sessions list">
+    <svg class="ring" id="ring" aria-hidden="true"></svg>
     <!-- Lucide "messages-square" (the app logo) and "x" -->
     <svg class="icon icon-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/>
@@ -85,38 +103,93 @@
       <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
     </svg>
     <span class="count" id="count"></span>
-    <span class="dot"></span>
+    <span class="gdot"></span>
   </div>
-  <script>
-    (() => {
-      const TOKEN = '%%CSM_TOKEN%%';
-      const fab = document.getElementById('fab');
-      const count = document.getElementById('count');
-      const bridge = window.csmDesktop && window.csmDesktop.widget;
+  <script type="module">
+    import { ringArcs, badgeOf, RING_STROKE } from './fabRing.js';
 
-      // Live count: the same cheap feed the list uses (Claude Code's registry).
-      let open = false;
-      function paint(sessions) {
-        const all = Object.values(sessions || {});
-        const waiting = all.filter((s) => s && s.status === 'waiting').length;
-        count.textContent = all.length ? String(all.length) : '';
-        fab.classList.toggle('waiting', waiting > 0);
-        fab.title = open
-          ? 'Close the list'
-          : `${all.length} running${waiting ? `, ${waiting} waiting for you` : ''} — click to open, drag to move, right-click for more`;
-      }
-      let last = {};
-      const feed = new EventSource(`/api/live?token=${encodeURIComponent(TOKEN)}`);
-      feed.addEventListener('live', (e) => {
-        try { last = JSON.parse(e.data).sessions || {}; paint(last); } catch (err) { /* keep the last state */ }
-      });
+    const TOKEN = '%%CSM_TOKEN%%';
+    const SVG = 'http://www.w3.org/2000/svg';
+    const COLORS = { busy: '#7fc8a0', waiting: '#f2b24d' };
+    const fab = document.getElementById('fab');
+    const ringEl = document.getElementById('ring');
+    const count = document.getElementById('count');
+    const bridge = window.csmDesktop && window.csmDesktop.widget;
 
-      if (!bridge) return; // opened outside the desktop app: just a picture
+    let open = false;
+    let size = 56;
+    let fade = false;
+    let actionable = 0;
+    let last = {};
 
+    function drawRing(counts) {
+      const { r, arcs } = ringArcs(counts, size);
+      const vb = size + 14;
+      ringEl.setAttribute('viewBox', `0 0 ${vb} ${vb}`);
+      ringEl.replaceChildren(...arcs.map((a) => {
+        const c = document.createElementNS(SVG, 'circle');
+        c.setAttribute('cx', String(vb / 2));
+        c.setAttribute('cy', String(vb / 2));
+        c.setAttribute('r', String(r));
+        c.setAttribute('fill', 'none');
+        c.setAttribute('stroke', COLORS[a.kind]);
+        c.setAttribute('stroke-width', String(RING_STROKE));
+        c.setAttribute('stroke-linecap', arcs.length > 1 ? 'round' : 'butt');
+        c.setAttribute('stroke-dasharray', `${a.len.toFixed(2)} ${(2 * Math.PI * r).toFixed(2)}`);
+        c.setAttribute('stroke-dashoffset', a.offset.toFixed(2));
+        return c;
+      }));
+    }
+
+    function paint() {
+      const all = Object.values(last || {});
+      const waiting = all.filter((s) => s && s.status === 'waiting').length;
+      const busy = all.filter((s) => s && s.status === 'busy').length;
+      drawRing({ waiting, busy });
+      const b = badgeOf({ waiting, open: all.length });
+      count.textContent = b.text;
+      count.classList.toggle('wait', b.wait);
+      fab.classList.toggle('actionable', actionable > 0);
+      fab.classList.toggle('faded', fade && !waiting && !actionable);
+      const parts = [`${all.length} open`];
+      if (waiting) parts.push(`${waiting} waiting for you`);
+      if (busy) parts.push(`${busy} working`);
+      if (actionable) parts.push(`${actionable} task${actionable === 1 ? '' : 's'} with a next step`);
+      fab.title = open ? 'Close the list' : `${parts.join(' · ')} — click to open, drag to move, right-click for more`;
+    }
+
+    // Live: the same cheap feed the list uses (Claude Code's registry).
+    const feed = new EventSource(`/api/live?token=${encodeURIComponent(TOKEN)}`);
+    feed.addEventListener('live', (e) => {
+      try { last = JSON.parse(e.data).sessions || {}; paint(); } catch (err) { /* keep the last state */ }
+    });
+
+    // Tasks with a next step (green dot). Quietly absent without task settings.
+    async function loadTasks() {
+      try {
+        const r = await fetch('/api/tasks?summary=1', { headers: { 'x-csm-token': TOKEN } });
+        if (!r.ok) return;
+        const d = await r.json();
+        actionable = Number(d.actionable) || 0;
+        paint();
+      } catch (err) { /* agent restarting */ }
+    }
+    loadTasks();
+    setInterval(loadTasks, 60_000);
+
+    if (bridge) {
       bridge.onState((s) => {
         open = !!s.open;
+        if (Number.isFinite(s.size) && s.size !== size) {
+          size = s.size;
+          document.documentElement.style.setProperty('--size', `${size}px`);
+        }
+        fade = !!s.fade;
         fab.classList.toggle('open', open);
-        paint(last);
+        fab.classList.toggle('docked', !!s.docked);
+        fab.classList.toggle('dock-left', s.docked === 'left');
+        fab.classList.toggle('dock-right', s.docked === 'right');
+        paint();
       });
 
       // Press: the app follows the cursor once it moves (drag); a release
@@ -139,10 +212,14 @@
       fab.addEventListener('pointercancel', release);
       fab.addEventListener('lostpointercapture', release);
       fab.addEventListener('contextmenu', (e) => { e.preventDefault(); bridge.menu(); });
+      // Hover → the peek window (shown by the app after a short delay).
+      fab.addEventListener('pointerenter', () => bridge.hover(true));
+      fab.addEventListener('pointerleave', () => bridge.hover(false));
       // A click that no pointer made (screen readers, UI Automation "Invoke"):
       // there was no press/release, so toggle here.
       fab.addEventListener('click', (e) => { if (e.detail === 0) bridge.toggle(); });
-    })();
+    }
+    paint();
   </script>
 </body>
 </html>
