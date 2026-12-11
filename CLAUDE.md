@@ -426,11 +426,21 @@ conversation yet, each with a button that starts one. Verified on real data:
 - `wt -d <cwd> --colorScheme <name> -- claude …`: a new-tab option, so
   **before `--`**; through `wtEscape` like every wt arg. Other terminals
   ignore it.
-- **Claude's own theme follows:** a light terminal adds
-  `--settings ~/.claude/csm-claude-theme-light.json` (`{"theme":"light"}`).
-  Verified in a hidden ConPTY (`@lydell/node-pty`): with it claude draws its
-  light palette (dim text 153,153,153 → 102,102,102; warning 255,193,7 →
-  150,108,30) and prints no warning; `"dark"` = no flag.
+- **Claude's own theme matches the tab:** whenever csm picks the colours
+  (dark or light; not `off`) it adds
+  `--settings ~/.claude/csm-claude-theme-auto.json` (`{"theme":"auto"}`,
+  claude's "Auto (match terminal)"). Claude paints some boxes in FIXED
+  colours over the terminal's default text colour — its light theme puts a
+  clicked-open tool group (fullscreen tui) on #FCFCFC, its dark theme on
+  #464646 — so a forced theme in a tab of the other kind is unreadable.
+  That happened: csm forced `"light"`, the tab ended up CSM Dark (the user
+  set it as WT's default; the tab did not keep `--colorScheme`), and the
+  opened group was light text on white. Auto sends OSC 11 (+ DA1 as an
+  end marker) at start and again after a DEC 2031 colour-change report.
+  Verified in a hidden ConPTY (`@lydell/node-pty` with `useConptyDll: true`
+  — Windows' own ConPTY swallowed the OSC 11 query) by answering as the
+  terminal: light background → light theme, dark → dark, and a 2031 report
+  switches it live. Not checked: whether WT 1.25 sends 2031 reports.
 - Mode `follow` uses the page theme: sent as `theme` with every open /
   new / queue start (`placement()`), and `/api/ui-theme` for the widget's
   menu. Tests pass `installSchemes: false` to `createServer` so the real
@@ -591,6 +601,18 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
 - **No `<datalist>` for options with a label** (New session › Task is its
   own list, `.combo`): Chromium/Electron draws value and label on one line
   and a long Jira summary ran over the key.
+- **New session › Task lists the "From Jira" tickets too** (`taskOptions`):
+  active tasks with conversations (newest first, ≤ 30), then the saved
+  filters' tickets not among them, folded ones included, another team's
+  project (`skipProjects`) not. It used to list only tasks that already had
+  a conversation, so the ticket a new session is usually for said "None of
+  your tasks matches". A ticket of a filter starts with that filter's command
+  (`{kind: 'filter'}`, also counted as started from the queue); one whose
+  project is not a task key is started but not filed (no `taskKey`: the
+  agent refuses it).
+  A full key in no list is looked up 300ms after typing stops
+  (`/api/task/preview`: GET, cache first, saved site, task-key projects
+  only) for its status + summary, which also fill Name.
 - **The toast is centred with `left` + `right` + `margin: auto` +
   `width: fit-content`**, not `left: 50%` + `translate(-50%)`: a fixed box at
   `left: 50%` gets at most half the viewport, so in the 440px widget card

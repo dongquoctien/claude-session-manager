@@ -462,12 +462,20 @@ export async function setTabBarFollows(follow, opts = {}) {
 /**
  * The colours of a terminal csm opens now.
  *  - `scheme`: WT colour scheme name, or null (keep the profile's own);
- *  - `claudeTheme`: 'light' when the terminal is light — claude's default dark
- *    theme paints dark boxes behind messages that are unreadable on a light
- *    background — passed as `claude --settings <file with {"theme":"light"}>`.
+ *  - `claudeTheme`: 'auto' whenever csm picks the colours, passed as
+ *    `claude --settings <file with {"theme":"auto"}>`. Claude's own themes
+ *    paint boxes behind messages in fixed colours over the terminal's default
+ *    text colour: its light theme puts an expanded tool block on #FCFCFC, so
+ *    in a dark tab that block is light text on white; its dark theme puts dark
+ *    boxes in a light tab. "Auto (match terminal)" asks the terminal for its
+ *    background (OSC 11) at start and again when the terminal reports a colour
+ *    change (DEC mode 2031), so it matches the tab's REAL colours — also when
+ *    WT ignored `--colorScheme` (scheme not loaded yet) or the tab's colours
+ *    changed later. Forcing "light" did not: a tab that ended up dark got
+ *    light-theme boxes.
  * @param {import('./settings.js').Settings} settings
  * @param {'dark'|'light'|null|undefined} uiTheme  csm's theme right now (the page's)
- * @returns {{ scheme: string|null, claudeTheme: 'light'|null }}
+ * @returns {{ scheme: string|null, claudeTheme: 'auto'|null }}
  */
 export function schemeFor(settings, uiTheme) {
   const mode = settings && settings.terminalColors;
@@ -476,18 +484,18 @@ export function schemeFor(settings, uiTheme) {
     : mode === 'follow' && (uiTheme === 'dark' || uiTheme === 'light') ? uiTheme
       : null;
   if (!theme) return { scheme: null, claudeTheme: null };
-  return { scheme: names[theme] || CSM_SCHEMES[theme], claudeTheme: theme === 'light' ? 'light' : null };
+  return { scheme: names[theme] || CSM_SCHEMES[theme], claudeTheme: 'auto' };
 }
 
 /**
- * A settings file csm owns, passed to claude with `--settings` so a
- * conversation in a light terminal uses claude's light theme. Only `theme` is
- * in it; claude merges it over the user's own settings for that process.
- * @param {'light'|'dark'} theme
+ * A settings file csm owns, passed to claude with `--settings` so claude's
+ * theme matches the terminal. Only `theme` is in it; claude merges it over
+ * the user's own settings for that process.
+ * @param {'auto'|'light'|'dark'} theme
  * @returns {string|null} its path, or null when it can't be written
  */
 export function claudeThemeFile(theme) {
-  if (theme !== 'light' && theme !== 'dark') return null;
+  if (theme !== 'auto' && theme !== 'light' && theme !== 'dark') return null;
   const file = path.join(configDir(), `csm-claude-theme-${theme}.json`);
   const text = `${JSON.stringify({ theme })}\n`;
   try {

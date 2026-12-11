@@ -11,11 +11,13 @@ import { CSM_SCHEMES } from '../src/settings.js';
 
 test('schemeFor: follow uses the page theme; fixed modes; off / unknown → none', () => {
   const s = (terminalColors, terminalSchemes = CSM_SCHEMES) => ({ terminalColors, terminalSchemes });
-  assert.deepEqual(schemeFor(s('follow'), 'light'), { scheme: 'CSM Light', claudeTheme: 'light' });
-  assert.deepEqual(schemeFor(s('follow'), 'dark'), { scheme: 'CSM Dark', claudeTheme: null });
+  // claude's theme is "auto" whenever csm picks the colours: it asks the
+  // terminal, so it matches the tab even when the tab is not the scheme asked for
+  assert.deepEqual(schemeFor(s('follow'), 'light'), { scheme: 'CSM Light', claudeTheme: 'auto' });
+  assert.deepEqual(schemeFor(s('follow'), 'dark'), { scheme: 'CSM Dark', claudeTheme: 'auto' });
   assert.deepEqual(schemeFor(s('follow'), null), { scheme: null, claudeTheme: null }, 'theme not known yet → leave it');
-  assert.deepEqual(schemeFor(s('dark'), 'light'), { scheme: 'CSM Dark', claudeTheme: null });
-  assert.deepEqual(schemeFor(s('light'), 'dark'), { scheme: 'CSM Light', claudeTheme: 'light' });
+  assert.deepEqual(schemeFor(s('dark'), 'light'), { scheme: 'CSM Dark', claudeTheme: 'auto' });
+  assert.deepEqual(schemeFor(s('light'), 'dark'), { scheme: 'CSM Light', claudeTheme: 'auto' });
   assert.deepEqual(schemeFor(s('off'), 'light'), { scheme: null, claudeTheme: null });
   assert.equal(schemeFor(s('follow', { dark: 'One Half Dark', light: 'One Half Light' }), 'dark').scheme, 'One Half Dark');
   assert.deepEqual(schemeFor(null, 'dark'), { scheme: null, claudeTheme: null });

@@ -4185,6 +4185,10 @@ const $newFcOn = document.getElementById('new-fc-on');
 const $newFcText = document.getElementById('new-fc-text');
 let newPreset = {};      // { firstCommand, firstCommandText } from a routine / next-step button
 let newAutoName = '';    // the Name we filled in from the task (replaced while it is unchanged)
+// A key typed in Task that is in no list: looked up in Jira (GET, cache first,
+// /api/task/preview) for its summary + status. key → { issue } | { error }.
+const newLookups = new Map();
+let newLookupTimer = null;
 
 const NEW_RECENT_SHOWN = 8;
 const LAST_FOLDER_KEY = 'csm-new-last-folder';
@@ -4243,17 +4247,36 @@ function newTaskKey() {
  */
 function newFirstCommand() {
   if (!$newFcOn.checked) return null;
+  return plannedFirstCommand();
+}
+
+/** The first command whether or not its box is ticked (the preview shows it). */
+function plannedFirstCommand() {
   if (newPreset.firstCommand) return { ...newPreset.firstCommand, text: newPreset.firstCommandText || '' };
   const key = newTaskKey();
+  // A ticket of a saved Jira filter: that filter's command, like its button
+  // in "From Jira" (a VOC filter's command for a VOC ticket).
+  const j = key && tasks.jiraTicket(key);
+  if (j && j.command) return { kind: 'filter', id: j.filter, key, text: j.command };
   const tpl = tasks.info() && tasks.info().taskCommand;
   if (!key || !tpl) return null;
   return { kind: 'todo', text: tpl.replaceAll('{key}', key) };
 }
 
-function paintNewFc() {
+/**
+ * The task key sent with Start: only a key of the projects in Task settings
+ * can be filed under (the agent refuses others). A ticket of another project
+ * from a Jira filter still starts with its command, just not filed.
+ */
+function newLinkKey() {
   const key = newTaskKey();
-  const tpl = tasks.info() && tasks.info().taskCommand;
-  const text = newPreset.firstCommand ? newPreset.firstCommandText : key && tpl ? tpl.replaceAll('{key}', key) : '';
+  const j = key && tasks.jiraTicket(key);
+  return j && !j.linkable ? null : key;
+}
+
+function paintNewFc() {
+  const fc = plannedFirstCommand();
+  const text = fc ? fc.text : '';
   $newFc.hidden = !text;
   $newFcText.textContent = text || '';
 }
@@ -4289,16 +4312,16 @@ function renderTaskList() {
     li.title = o.summary ? `${o.key} — ${o.summary}` : o.key;
     const top = el('div', 'combo-top');
     top.appendChild(el('span', 'combo-key', o.key));
-    const pill = tasks.pillFor(o.key);
-    if (pill) top.appendChild(pill);
+    top.append(...tasks.optionBadges(o));
     li.appendChild(top);
     if (o.summary) li.appendChild(el('div', 'combo-sub', o.summary));
     li.addEventListener('mousemove', () => { if (taskActive !== i) setTaskActive(i); });
     return li;
   }));
   if (!taskShown.length) {
+    const fromJira = taskOpts.some((o) => o.jira);
     $newTaskList.appendChild(el('li', 'combo-empty', taskOpts.length
-      ? 'None of your tasks matches — the key is used as typed.'
+      ? `None of your tasks${fromJira ? ' or Jira filter tickets' : ''} matches — the key is used as typed.`
       : 'No open tasks yet — type a key such as ABC-123.'));
   }
   taskActive = -1;
@@ -4328,8 +4351,12 @@ function pickTask(o) {
 /** Task picked: show its status + summary, folders of the task first, fill Name. */
 function onNewTask() {
   const key = newTaskKey();
-  const opt = key && tasks.taskOptions().find((o) => o.key === key);
-  const pill = key && tasks.pillFor(key);
+  const opt = key && (taskOpts.find((o) => o.key === key) || tasks.taskOptions().find((o) => o.key === key));
+  const j = key && tasks.jiraTicket(key);
+  const looked = key && !opt ? newLookups.get(key) : null;
+  const issue = looked && looked.issue;
+  const summary = opt ? opt.summary : issue ? issue.summary : '';
+  const pill = key && (tasks.optionPill(key) || (issue && issue.status ? tasks.pill(issue) : null));
   $newTaskInfo.replaceChildren();
   if (!$newTask.value.trim()) {
     $newTaskInfo.textContent = 'Leave empty for a session without a task.';
@@ -4337,9 +4364,17 @@ function onNewTask() {
     $newTaskInfo.textContent = 'Type a task key such as ABC-123.';
   } else {
     if (pill) $newTaskInfo.append(pill, ' ');
-    $newTaskInfo.append(opt ? opt.summary : `${key} — linked to the new session right away.`);
+    if (summary) $newTaskInfo.append(summary);
+    else if (looked && looked.error) $newTaskInfo.append(`${key}: ${looked.error}`);
+    else if (looked && tasks.info() && tasks.info().configured && tasks.info().configured.jira) {
+      $newTaskInfo.append(`${key} — Jira has no such issue (or your token can't see it); it is still linked as typed.`);
+    } else $newTaskInfo.append(`${key} — linked to the new session right away.`);
+    if (j) $newTaskInfo.append(` · From Jira: ${j.filterName}${j.linkable ? '' : ' (not filed: its project is not in Task settings)'}`);
+    // Only once no entry of the list matches: "ELS-51" on the way to
+    // ELS-5165 is a real key too, but the list still offers the right one.
+    if (!opt && !looked && !matchingTasks().length) lookUpNewTask(key);
   }
-  const auto = key ? `${key}${opt && opt.summary && !opt.summary.startsWith(key) ? ` ${opt.summary}` : ''}`.slice(0, 80) : '';
+  const auto = key ? `${key}${summary && !summary.startsWith(key) ? ` ${summary}` : ''}`.slice(0, 80) : '';
   if (!$newName.value.trim() || $newName.value === newAutoName) {
     $newName.value = auto;
     newAutoName = auto;
@@ -4347,6 +4382,23 @@ function onNewTask() {
   renderNewRecent();
   paintNewFc();
   updateNewCmd();
+}
+
+/** Look a typed key up in Jira once it stops changing; repaint if it is still the key. */
+function lookUpNewTask(key) {
+  clearTimeout(newLookupTimer);
+  newLookupTimer = setTimeout(async () => {
+    if (newTaskKey() !== key || newLookups.has(key)) return;
+    let got;
+    try {
+      const r = await api(`/api/task/preview?key=${encodeURIComponent(key)}`);
+      got = { issue: r.issue || null };
+    } catch (err) {
+      got = { error: /not a task key/i.test(err.message) ? 'its project is not one of the task keys in Task settings, so Start would refuse it.' : err.message };
+    }
+    newLookups.set(key, got);
+    if (!$newOverlay.hidden && newTaskKey() === key) onNewTask();
+  }, 300);
 }
 
 function chooseRecent(f) {
@@ -4426,6 +4478,7 @@ async function openNewDialog(preset = {}) {
   $newTask.value = preset.taskKey || '';
   $newFcOn.checked = true;
   taskOpts = tasks.taskOptions();
+  newLookups.clear();
   closeTaskList();
   $newSkip.checked = $skipperms.checked; // same default as Open
   onNewTask();
@@ -4550,7 +4603,7 @@ $newForm.addEventListener('submit', async (e) => {
         cwd,
         name: $newName.value,
         skipPermissions: $newSkip.checked,
-        ...(newTaskKey() ? { taskKey: newTaskKey() } : {}),
+        ...(newLinkKey() ? { taskKey: newLinkKey() } : {}),
         ...(newFirstCommand() ? { firstCommand: (({ text, ...fc }) => fc)(newFirstCommand()) } : {}),
         ...(await placement()),
       }),

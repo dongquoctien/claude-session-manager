@@ -167,7 +167,7 @@ test('the terminal colours follow the page theme (Windows Terminal only)', async
     const a = r.body.args;
     assert.equal(a[a.indexOf('--colorScheme') + 1], 'CSM Light');
     const settingsFile = a[a.indexOf('--settings') + 1];
-    assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), { theme: 'light' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')), { theme: 'auto' });
     assert.ok(settingsFile.startsWith(cfg));
   }
   // the page reports its theme; the floating button's menu uses it
@@ -176,12 +176,14 @@ test('the terminal colours follow the page theme (Windows Terminal only)', async
   const d = await api('/api/queue/start', { method: 'POST', body: { filter: '200', key: 'ABC-2', dryRun: true, terminal: 'wt' } });
   if (d.body.terminal === 'wt') {
     assert.equal(d.body.args[d.body.args.indexOf('--colorScheme') + 1], 'CSM Dark');
-    assert.ok(!d.body.args.includes('--settings'), 'dark: claude keeps its own theme');
+    const sf = d.body.args[d.body.args.indexOf('--settings') + 1];
+    assert.deepEqual(JSON.parse(fs.readFileSync(sf, 'utf8')), { theme: 'auto' }, 'dark too: claude matches the tab it is in');
   }
   // Terminal colours from the button's menu
   assert.equal((await api('/api/settings/terminal', { method: 'POST', body: { terminalColors: 'off' } })).status, 200);
   const off = await api('/api/queue/start', { method: 'POST', body: { filter: '200', key: 'ABC-2', dryRun: true, terminal: 'wt', theme: 'light' } });
   assert.ok(!off.body.args.includes('--colorScheme'));
+  assert.ok(!off.body.args.includes('--settings'), 'off: claude keeps the user\'s own theme');
   assert.equal((await api('/api/settings/terminal', { method: 'POST', body: { terminalColors: 'neon' } })).status, 400);
   const s = await api('/api/settings');
   assert.equal(s.body.settings.terminalColors, 'off');
