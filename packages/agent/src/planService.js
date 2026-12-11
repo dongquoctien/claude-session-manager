@@ -6,15 +6,19 @@ import {
   parsePlan,
   planPreviewLines,
   planStates,
+  planSuggestions,
   localDate,
   cachedBranches,
   cachedCwds,
+  cachedTyped,
   buildFirstCommand,
   parseTaskInput,
 } from '@csm/core';
 
 /** Biggest pasted list kept (characters). */
 export const PLAN_PASTE_MAX = 64 * 1024;
+/** Conversations suggested in the popup, at most. */
+const MAX_SUGGESTIONS = 5;
 
 /** "drafts\2026-03-02-morning.md": a file's folder + name, for the popup. */
 function shortPath(p) {
@@ -41,6 +45,7 @@ export function createPlanService(deps) {
       date: d.date,
       parked: Array.isArray(d.parked) ? d.parked.filter((k) => typeof k === 'string') : [],
       doneIn: d.doneIn && typeof d.doneIn === 'object' ? d.doneIn : {},
+      dismissed: Array.isArray(d.dismissed) ? d.dismissed.filter((k) => typeof k === 'string') : [],
       paste: d.paste && typeof d.paste.text === 'string' ? d.paste : null,
     };
   }
@@ -49,9 +54,10 @@ export function createPlanService(deps) {
   function updateDay(fn) {
     return updateState((st) => {
       const today = localDate(now());
-      if (!st.planDay || st.planDay.date !== today) st.planDay = { date: today, parked: [], doneIn: {}, paste: null };
+      if (!st.planDay || st.planDay.date !== today) st.planDay = { date: today, parked: [], doneIn: {}, dismissed: [], paste: null };
       st.planDay.parked = Array.isArray(st.planDay.parked) ? st.planDay.parked : [];
       st.planDay.doneIn = st.planDay.doneIn && typeof st.planDay.doneIn === 'object' ? st.planDay.doneIn : {};
+      st.planDay.dismissed = Array.isArray(st.planDay.dismissed) ? st.planDay.dismissed : [];
       fn(st.planDay);
     });
   }
@@ -95,6 +101,11 @@ export function createPlanService(deps) {
       day,
       now: now(),
     });
+    // Conversations where the user typed keys of tickets not started today
+    // (the popup suggests counting them there; nothing is counted unasked).
+    const suggestions = planSuggestions({ items: st.items, sessions, typedOf: cachedTyped, day, now: now() })
+      .slice(0, MAX_SUGGESTIONS)
+      .map((s) => ({ ...s, cwd: s.cwd || null }));
     const folder = taskService.startFolder(settings, null, sessions);
     const items = st.items.map((it) => {
       const issue = taskService.issueOf(it.key);
@@ -130,6 +141,7 @@ export function createPlanService(deps) {
       canPaste: !source || source.kind === 'paste',
       items,
       counts: st.counts,
+      suggestions,
       after: parsed.after,
       mentions: parsed.mentions,
       folder,
@@ -177,10 +189,16 @@ export function createPlanService(deps) {
       d.parked = d.parked.filter((k) => k !== key);
       if (on) d.parked.push(key);
     }),
-    /** "Done in another conversation": that conversation counts for `key` today (null = undo). */
-    doneIn: (key, id) => updateDay((d) => {
-      if (id) d.doneIn[key] = { id, at: now() };
-      else delete d.doneIn[key];
+    /** "Done in another conversation": that conversation counts for these tickets today (null = undo). */
+    doneIn: (keys, id) => updateDay((d) => {
+      for (const key of [].concat(keys)) {
+        if (id) d.doneIn[key] = { id, at: now() };
+        else delete d.doneIn[key];
+      }
+    }),
+    /** ✕ on a suggestion: don't suggest that conversation again today. */
+    dismiss: (id) => updateDay((d) => {
+      if (!d.dismissed.includes(id)) d.dismissed.push(id);
     }),
     /** Today's list pasted into the page (kept until midnight; '' = forget it). */
     paste: (text) => updateDay((d) => {

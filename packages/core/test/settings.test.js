@@ -47,6 +47,9 @@ test('lists are validated, de-duplicated and capped', () => {
   assert.deepEqual(s.projectKeys, ['ELS', 'A1B']);
   assert.deepEqual(s.githubRepos, ['owner/repo']);
   assert.deepEqual(s.finishedStatuses, ['Done', 'Closed']);
+  assert.equal(normalizeSettings({}).githubLogin, '', 'default: gh\'s active account');
+  assert.equal(normalizeSettings({ githubLogin: ' work-me ' }).githubLogin, 'work-me');
+  for (const bad of ['-me', 'a b', 'me;rm', 'x'.repeat(40), 42]) assert.equal(normalizeSettings({ githubLogin: bad }).githubLogin, '', String(bad));
   assert.equal(s.refreshMinutes, 60);
 });
 

@@ -2676,6 +2676,35 @@ body.widget .modal.modal-plan, body.pip .modal.modal-plan { width: calc(100% - 1
 .pick-item .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-item .m { font-size: 11.5px; color: var(--dim-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-item.on { box-shadow: inset 0 0 0 1px var(--accent); }
+.pick-item .why { font-size: 11.5px; color: var(--accent-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-hint { margin: 0; }
+/* Task settings › Pull requests of */
+.modal-settings select.gh-login { width: auto; min-width: 240px; max-width: 100%; }
+.gh-warn { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn-fg, #b7791f) 10%, transparent); color: var(--warn-fg, #b7791f); font-size: 12px; line-height: 1.45; }
+.gh-warn[hidden] { display: none; }
+.gh-warn .icon { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+/* lists + checklist scroll together; the actions stay */
+.pick-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -6px; padding: 0 6px; }
+.pick-body .pick-list { max-height: 240px; }
+.pick-body .pick-list.fit { max-height: none; overflow: visible; }
+.pick-body .pick-list.short { max-height: 150px; }
+.pick-sec { margin: 12px 0 0; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dim-2); }
+.pick-keys { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
+.pick-keys label { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 2px; font-size: 12.5px; cursor: pointer; }
+.pick-keys label input { flex: none; margin: 0; }
+.pick-keys label .k { flex: none; white-space: nowrap; font: 600 12px ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--accent-fg); }
+.pick-keys label .s { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.pick-keys label .lnk { flex: none; font-size: 11.5px; }
+.pick-keys .sub { padding-left: 22px; }
+.pick-also { display: flex; align-items: baseline; gap: 8px; padding: 6px 2px 2px; font-size: 12px; color: var(--dim-2); }
+.pick-also .lnk { font-size: 11.5px; }
+/* Today's plan: "N tickets not started today were typed in …" */
+.pl-sugg { position: relative; display: flex; align-items: flex-start; gap: 10px; margin: 8px 12px 4px; padding: 10px 40px 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 7%, transparent); font-size: 12.5px; line-height: 1.5; }
+.pl-sugg > .icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent-fg); }
+.pl-sugg .grow { min-width: 0; overflow-wrap: anywhere; }
+.pl-sugg .ev { display: block; margin-top: 2px; color: var(--dim-2); font-size: 11.5px; }
+.pl-sugg .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pl-sugg .x { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; }
 /* Task settings › Today's plan */
 .pf-list { display: flex; flex-direction: column; gap: 6px; }
 .pf-item { display: flex; align-items: center; gap: 8px; }
@@ -2731,5 +2760,12 @@ body.widget .modal.modal-plan, body.pip .modal.modal-plan { width: calc(100% - 1
 body.widget .topbar #plan-btn { order: 4; }
 body.widget .topbar .toggle { order: 5; }
 body.widget .topbar .task-tools { order: 6; margin-left: auto; }
-body.widget .topbar #refresh { order: 7; margin-left: 0; }
+/* No Rescan in the widget: with Today on the second row the 440px card was
+   full to the pixel and Rescan dropped to a third row on the user's screen.
+   The list refreshes itself every 15s, and the Jira label still syncs. The
+   label gives way (…) before anything else wraps. */
+body.widget .topbar #refresh { display: none; }
+body.widget .topbar .task-tools { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+body.widget .topbar .sync { min-width: 0; flex: 0 1 auto; }
+body.widget .topbar .sync #jira-sync-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .field-note { font-weight: 400; color: var(--dim-2); }

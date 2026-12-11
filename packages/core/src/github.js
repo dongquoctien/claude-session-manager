@@ -14,6 +14,14 @@ import { keyFinder, findKey } from './tasks.js';
  * search per repo, run side by side, and without `reviewDecision` (GitHub
  * computes it per PR: 2.4s a page with it, 1.4s without): 657 PRs took 28s
  * in one sequential search, a few seconds this way.
+ *
+ * Whose PRs: `author:@me` is whoever gh's ACTIVE account is. Someone signed
+ * in to gh with two accounts who switches to the other one (to push to a
+ * personal repo) used to get that account's PRs: every task said "no PR to
+ * master yet" until they switched back. With a login in the settings, each
+ * search runs with that account's token (`gh auth token --user`, passed as
+ * GH_TOKEN in the child's environment) whatever the active account is. The
+ * token stays in memory for the searches; never written, logged or returned.
  */
 
 const PR_FIELDS = 'number title url isDraft state headRefName baseRefName repository { nameWithOwner }';
@@ -34,15 +42,20 @@ const CLOSED_QUERY = `query($q: String!, $after: String) {
 /** GitHub search stops at 1,000 results = 10 pages of 100 (per repo here). */
 const MAX_PAGES = 10;
 
+/** A GitHub login. */
+export const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
 /**
  * Run gh. Never throws.
  * @param {string[]} args
+ * @param {{ execFile?: Function, timeoutMs?: number }} [deps]
+ * @param {NodeJS.ProcessEnv|null} [env]  the child's environment (GH_TOKEN), else ours
  * @returns {Promise<{ ok: boolean, stdout: string, error?: string, missing?: boolean }>}
  */
-function runGh(args, deps = {}) {
+function runGh(args, deps = {}, env = null) {
   const exec = deps.execFile || execFile;
   return new Promise((resolve) => {
-    exec('gh', args, { timeout: deps.timeoutMs || 20000, windowsHide: true, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
+    exec('gh', args, { timeout: deps.timeoutMs || 20000, windowsHide: true, maxBuffer: 8 << 20, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
       if (err) {
         const missing = err.code === 'ENOENT';
         resolve({ ok: false, stdout: String(stdout || ''), missing, error: missing ? 'gh is not installed' : String(stderr || err.message || err).trim().slice(0, 300) });
@@ -54,14 +67,47 @@ function runGh(args, deps = {}) {
 }
 
 /**
- * Is gh installed and signed in? Which account?
- * @returns {Promise<{ installed: boolean, signedIn: boolean, login?: string, error?: string }>}
+ * The accounts gh is signed in with on github.com (`gh auth status --json
+ * hosts`, which has no tokens without --show-token). [] when gh is older
+ * than that option or fails.
+ * @returns {Promise<{ login: string, active: boolean, ok: boolean }[]>}
+ */
+export async function ghAccounts(deps = {}) {
+  const r = await runGh(['auth', 'status', '--hostname', 'github.com', '--json', 'hosts'], deps);
+  if (!r.ok) return [];
+  try {
+    const list = JSON.parse(r.stdout).hosts['github.com'];
+    return (Array.isArray(list) ? list : [])
+      .filter((a) => a && typeof a.login === 'string' && GH_LOGIN_RE.test(a.login))
+      .map((a) => ({ login: a.login, active: !!a.active, ok: a.state === 'success' }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Is gh installed and signed in? Which account is active, which others are
+ * signed in (Task settings › Pull requests of)?
+ * @returns {Promise<{ installed: boolean, signedIn: boolean, login?: string, accounts?: { login: string, active: boolean, ok: boolean }[], error?: string }>}
  */
 export async function ghStatus(deps = {}) {
-  const r = await runGh(['api', 'user', '--jq', '.login'], deps);
-  if (r.ok) return { installed: true, signedIn: true, login: r.stdout.trim() };
+  const [r, accounts] = await Promise.all([runGh(['api', 'user', '--jq', '.login'], deps), ghAccounts(deps)]);
+  if (r.ok) return { installed: true, signedIn: true, login: r.stdout.trim(), accounts };
   if (r.missing) return { installed: false, signedIn: false, error: r.error };
-  return { installed: true, signedIn: false, error: r.error };
+  return { installed: true, signedIn: false, accounts, error: r.error };
+}
+
+/**
+ * The environment for gh calls made as `login`: ours + GH_TOKEN = that
+ * account's token from gh's own store. null when gh has none for it.
+ * @param {string} login
+ * @returns {Promise<NodeJS.ProcessEnv|null>}
+ */
+async function envFor(login, deps) {
+  const r = await runGh(['auth', 'token', '--hostname', 'github.com', '--user', login], deps);
+  const token = r.ok ? r.stdout.trim() : '';
+  if (!token || /\s/.test(token)) return null;
+  return { ...process.env, GH_TOKEN: token };
 }
 
 /**
@@ -99,19 +145,27 @@ export function parsePrs(data, projectKeys) {
  * The user's PRs in these repos: every open one, plus the closed / merged
  * ones updated in the last `days` days. All or nothing: if a page fails the
  * caller keeps what it had (a partial list would invent "no PR yet" steps).
- * @param {{ repos: string[], projectKeys: string[], days?: number }} opts
- * @returns {Promise<{ ok: boolean, prs: ReturnType<typeof parsePrs>, error?: string }>}
+ * With `login`, the PRs of that gh account whatever the active one is
+ * (signedOut when gh has no sign-in for it).
+ * @param {{ repos: string[], projectKeys: string[], days?: number, login?: string|null }} opts
+ * @returns {Promise<{ ok: boolean, prs: ReturnType<typeof parsePrs>, login?: string, signedOut?: boolean, error?: string }>}
  */
 export async function fetchMyPrs(opts, deps = {}) {
   const repos = (opts.repos || []).filter((r) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r));
   if (!repos.length) return { ok: true, prs: [] };
+  const login = opts.login && GH_LOGIN_RE.test(opts.login) ? opts.login : null;
+  let env = null;
+  if (login) {
+    env = await envFor(login, deps);
+    if (!env) return { ok: false, prs: [], login, signedOut: true, error: `gh is not signed in as ${login}: run gh auth login and sign in as ${login}` };
+  }
   const keys = opts.projectKeys || [];
   const scope = repos.map((r) => `repo:${r}`).join(' ');
   const since = new Date(Date.now() - (opts.days || 60) * 86400_000).toISOString().slice(0, 10);
   const ask = async (query, q, after) => {
     const args = ['api', 'graphql', '-f', `query=${query}`, '-f', `q=${q}`];
     if (after) args.push('-f', `after=${after}`);
-    const r = await runGh(args, deps);
+    const r = await runGh(args, deps, env);
     if (!r.ok) throw new Error(r.error || 'gh failed');
     try { return JSON.parse(r.stdout); } catch { throw new Error('gh returned something unexpected'); }
   };
@@ -132,8 +186,8 @@ export async function fetchMyPrs(opts, deps = {}) {
       ask(OPEN_QUERY, `is:pr is:open author:@me ${scope}`).then((d) => parsePrs(d, keys)),
       ...repos.map(closedIn),
     ]);
-    return { ok: true, prs: open.concat(...closed) };
+    return { ok: true, prs: open.concat(...closed), ...(login ? { login } : {}) };
   } catch (err) {
-    return { ok: false, prs: [], error: String(err && err.message ? err.message : err) };
+    return { ok: false, prs: [], ...(login ? { login } : {}), error: String(err && err.message ? err.message : err) };
   }
 }

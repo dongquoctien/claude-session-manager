@@ -63,17 +63,17 @@ export {
   TASK_KEY_RE,
   MULTI_TASK_BRANCHES,
 } from './tasks.js';
-export { cachedBranches, cachedCwds, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
+export { cachedBranches, cachedCwds, cachedTyped, typedText, typedKeys, MAX_KEYS_PER_PROMPT, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
 export { nextStep } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
 export { fetchIssues, testJira, fetchFilter, searchFilter } from './jira.js';
 export { buildQueue, queueSessionKeys, dueLabel } from './queue.js';
-export { parsePlan, planPreviewLines, planStates, planFilePath, readPlanFile, localDate, sessionKeys, PLAN_MAX_BYTES, PLAN_EXTENSIONS } from './plan.js';
+export { parsePlan, planPreviewLines, planStates, planSuggestions, planFilePath, readPlanFile, localDate, sessionKeys, PLAN_MAX_BYTES, PLAN_EXTENSIONS } from './plan.js';
 export {
   schemeFor, terminalFragment, installTerminalSchemes, fragmentPath, claudeThemeFile, listTerminalSchemes, stripJsonc, CSM_PALETTE,
   CSM_TABBAR_THEME, wtSettingsFiles, tabBarTheme, editTabBarTheme, tabBarState, setTabBarFollows,
 } from './terminalTheme.js';
 export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
-export { ghStatus, fetchMyPrs, parsePrs } from './github.js';
+export { ghStatus, ghAccounts, fetchMyPrs, parsePrs, GH_LOGIN_RE } from './github.js';
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';

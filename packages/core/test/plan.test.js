@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePlan, planPreviewLines, planStates, planFilePath, readPlanFile, localDate } from '../src/plan.js';
+import { parsePlan, planPreviewLines, planStates, planSuggestions, planFilePath, readPlanFile, localDate } from '../src/plan.js';
 import { normalizeSettings } from '../src/settings.js';
 
 const KEYS = ['ABC', 'XY'];
@@ -142,4 +142,31 @@ test('settings: plan files are full .md / .txt paths, remindAt is HH:MM', () => 
   assert.equal(s.plan.remindAt, '15:00');
   assert.equal(s.plan.showButton, false);
   assert.deepEqual(normalizeSettings({}).plan, { files: [], remind: false, remindAt: '15:00', showButton: true });
+});
+
+test('planSuggestions: today\'s conversations where keys of tickets not started today were typed, most first', () => {
+  const { items } = parsePlan(POST, KEYS);
+  const sessions = [
+    sess('work', { title: 'Big fix', task: { key: 'ZZ-1' }, file: 'w' }),                     // active today
+    sess('chat', { file: 'c', live: { status: 'idle' }, mtime: NOW - 50 * HOUR }),              // open, old
+    sess('old', { file: 'o', mtime: NOW - 30 * HOUR }),                                          // not today: never
+    sess('done', { task: { key: 'ABC-10' }, file: 'd' }),                                         // ABC-10 worked today
+  ];
+  const typed = {
+    w: { 'XY-6': { n: 2, at: 1 }, 'XY-7': { n: 1, at: 2 }, 'ABC-12': { n: 1, at: 3 }, 'ABC-10': { n: 4, at: 4 }, 'ZZ-9': { n: 1, at: 5 } },
+    c: { 'ABC-12': { n: 1, at: 6 } },
+    o: { 'XY-6': { n: 9, at: 7 }, 'XY-7': { n: 9, at: 7 }, 'ABC-11': { n: 9, at: 7 }, 'ABC-12': { n: 9, at: 7 } },
+  };
+  const day = { date: localDate(NOW), parked: ['XY-7'], doneIn: {}, dismissed: ['chat'] };
+  const st = planStates({ items, sessions, projectKeys: KEYS, day, now: NOW });
+  const r = planSuggestions({ items: st.items, sessions, typedOf: (f) => typed[f] || null, day, now: NOW });
+  assert.deepEqual(r.map((s) => [s.id, s.keys, s.dismissed]), [
+    ['work', ['XY-6', 'ABC-12'], false],   // list order; ABC-10 is worked today, XY-7 parked, ZZ-9 not in the plan
+    ['chat', ['ABC-12'], true],            // closed today: still listed (the picker shows it), marked
+  ]);
+  assert.deepEqual(r[0].typed['XY-6'], { n: 2, at: 1 });
+  assert.equal(r[0].task, 'ZZ-1');
+  // Nothing open → nothing suggested.
+  const all = st.items.map((i) => ({ ...i, state: 'today' }));
+  assert.deepEqual(planSuggestions({ items: all, sessions, typedOf: (f) => typed[f] || null, day, now: NOW }), []);
 });
