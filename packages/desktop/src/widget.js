@@ -331,6 +331,11 @@ export function createWidget(opts) {
       if (!r.ok) tell("Couldn't open the session", r.body.error || `HTTP ${r.status}`);
     } catch (e) { tell("Couldn't open the session", e.message); }
   }
+  /** Open the list with Today's plan on top of it. */
+  function openPlan() {
+    openPanel();
+    setTimeout(() => panel.webContents.send('widget:plan'), 120); // after the list has focused itself
+  }
   /** Open the list with the New session dialog (optionally for a routine). */
   function newSession(preset = {}) {
     openPanel();
@@ -494,10 +499,11 @@ export function createWidget(opts) {
     hidePeek();
     let live = new Map();
     try { live = liveSessionMap(); } catch (err) { /* registry unreadable: empty */ }
-    const [sessions, summary, settings] = await Promise.all([
+    const [sessions, summary, settings, plan] = await Promise.all([
       runningSessions(),
       agent('/api/tasks?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
       agent('/api/settings').then((r) => (r.ok ? r.body : null)).catch(() => null),
+      agent('/api/plan?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
     ]);
     if (button.isDestroyed()) return;
 
@@ -542,6 +548,13 @@ export function createWidget(opts) {
     const wt = !!(settings && settings.terminal && settings.terminal.wt);
     const tabBar = wt && settings.terminal.tabBar && settings.terminal.tabBar.files.length ? settings.terminal.tabBar : null;
 
+    // Today's plan: how many tickets of the day's list are not started yet.
+    const planItem = plan && plan.showButton && (plan.configured || plan.hasList) ? {
+      label: !plan.hasList ? "Today's plan (no list yet)…"
+        : plan.counts.notStarted ? `Today's plan (${plan.counts.notStarted} not started)…` : "Today's plan (all started)…",
+      click: openPlan,
+    } : null;
+
     const notifyOk = Notification.isSupported();
     Menu.buildFromTemplate([
       {
@@ -558,6 +571,7 @@ export function createWidget(opts) {
         enabled: q.count > 0,
         submenu: fromJira.length ? fromJira : [{ label: 'Nothing new', enabled: false }],
       }] : []),
+      ...(planItem ? [planItem] : []),
       { label: 'New session…', click: () => newSession() },
       { type: 'separator' },
       {
@@ -698,6 +712,33 @@ export function createWidget(opts) {
   }
   watchLive();
 
+  // --- reminder: tickets of today's plan with no conversation yet ---------
+  // Task settings › Today's plan › Remind me at HH:MM. Checked once a minute
+  // (the settings only, until it is time), at most one notification a day.
+  let remindedOn = null;
+  const pad2 = (n) => String(n).padStart(2, '0');
+  async function remindTick() {
+    if (!Notification.isSupported()) return;
+    const d = new Date();
+    const today = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    if (remindedOn === today) return;
+    const s = await agent('/api/settings').then((r) => (r.ok ? r.body.settings : null)).catch(() => null);
+    const p = s && s.plan;
+    if (!p || !p.remind || `${pad2(d.getHours())}:${pad2(d.getMinutes())}` < p.remindAt) return;
+    remindedOn = today;
+    const r = await agent('/api/plan?summary=1').then((x) => (x.ok ? x.body : null)).catch(() => null);
+    if (!r || !r.hasList || !r.noSession.length) return;
+    const n = r.counts.noSession;
+    const shown = r.noSession.slice(0, 4);
+    const note = new Notification({
+      title: `${n} ticket${n === 1 ? '' : 's'} of today's plan ${n === 1 ? 'has' : 'have'} no conversation`,
+      body: `${shown.join(', ')}${n > shown.length ? ` and ${n - shown.length} more` : ''} — click to see the plan`,
+    });
+    note.on('click', openPlan);
+    note.show();
+  }
+  const remindTimer = setInterval(() => { remindTick().catch(() => {}); }, 60_000);
+
   // Where terminals opened from the list or the peek go — in physical pixels,
   // which is what the switch helper works in.
   ipcMain.handle('widget:place-rect', (e) => {
@@ -743,6 +784,7 @@ export function createWidget(opts) {
       endDrag();
       clearInterval(watchTimer);
       clearInterval(updateTimer);
+      clearInterval(remindTimer);
       if (download) download.ctl.abort();
       clearTimeout(peekTimer);
       if (registered) globalShortcut.unregister(registered);

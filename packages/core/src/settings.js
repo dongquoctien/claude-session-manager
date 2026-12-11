@@ -63,6 +63,18 @@ const MAX_ROUTINES = 20;
  * @property {'follow'|'dark'|'light'|'off'} terminalColors  colour scheme of the
  *           Windows Terminal csm opens: follow csm's theme, always one, or WT's own
  * @property {{ dark: string, light: string }} terminalSchemes  scheme names used
+ * @property {PlanSettings} plan  "Today's plan": where the day's list is read from
+ */
+
+/**
+ * @typedef {Object} PlanSettings
+ * @property {string[]} files    full paths of .md / .txt files, `{date}` = today
+ *           (YYYY-MM-DD), a leading `~` = the home folder; the first that
+ *           exists is read. Empty = only a list pasted into the page.
+ * @property {boolean} remind    notify (floating button) at `remindAt` while
+ *           a ticket of the list still has no conversation
+ * @property {string} remindAt   HH:MM
+ * @property {boolean} showButton  Today button + count in the header and the button's menu
  */
 
 /**
@@ -108,6 +120,7 @@ export function defaultSettings() {
     queueInMenu: true,
     terminalColors: 'follow',
     terminalSchemes: { ...CSM_SCHEMES },
+    plan: { files: [], remind: false, remindAt: '15:00', showButton: true },
   };
 }
 
@@ -244,6 +257,11 @@ export function normalizeSettings(raw) {
     const v = cleanSchemeName(ts[k]);
     if (v) out.terminalSchemes[k] = v;
   }
+  const pl = r.plan && typeof r.plan === 'object' ? r.plan : {};
+  out.plan.files = cleanList(pl.files, (s) => s.length <= 300 && /\.(md|txt)$/i.test(s), 5);
+  if (typeof pl.remind === 'boolean') out.plan.remind = pl.remind;
+  if (typeof pl.remindAt === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(pl.remindAt.trim())) out.plan.remindAt = pl.remindAt.trim();
+  if (typeof pl.showButton === 'boolean') out.plan.showButton = pl.showButton;
   return out;
 }
 

@@ -5,7 +5,7 @@
  * can't be carried anywhere else.
  */
 
-const FIELDS = 'summary,status,issuetype,parent,issuelinks';
+const FIELDS = 'summary,status,issuetype,parent,issuelinks,priority';
 const BATCH = 50;
 
 /**
@@ -15,6 +15,7 @@ const BATCH = 50;
  * @property {string|null} status
  * @property {string|null} statusCategory   new | indeterminate | done
  * @property {string|null} type
+ * @property {string|null} priority
  * @property {boolean} subtask
  * @property {{ key: string, summary: string, status: string|null, type: string|null }|null} parent
  * @property {{ key: string, type: string }[]} links   related issues (relates / blocks / clones…)
@@ -40,6 +41,7 @@ function shape(key, f) {
     status: (f.status && f.status.name) || null,
     statusCategory: (f.status && f.status.statusCategory && f.status.statusCategory.key) || null,
     type: (f.issuetype && f.issuetype.name) || null,
+    priority: (f.priority && typeof f.priority.name === 'string' && f.priority.name) || null,
     subtask: !!(f.issuetype && f.issuetype.subtask),
     parent,
     links: links.slice(0, 10),

@@ -68,6 +68,7 @@ export { nextStep } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
 export { fetchIssues, testJira, fetchFilter, searchFilter } from './jira.js';
 export { buildQueue, queueSessionKeys, dueLabel } from './queue.js';
+export { parsePlan, planPreviewLines, planStates, planFilePath, readPlanFile, localDate, sessionKeys, PLAN_MAX_BYTES, PLAN_EXTENSIONS } from './plan.js';
 export {
   schemeFor, terminalFragment, installTerminalSchemes, fragmentPath, claudeThemeFile, listTerminalSchemes, stripJsonc, CSM_PALETTE,
   CSM_TABBAR_THEME, wtSettingsFiles, tabBarTheme, editTabBarTheme, tabBarState, setTabBarFollows,

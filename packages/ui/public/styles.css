@@ -2572,3 +2572,164 @@ button.task-chip:focus-visible, .routine-chip button:focus-visible, .mini-btn:fo
   .q-go .btn { padding: 4px 8px; }
   .jf-dd { min-width: 290px; }
 }
+
+/* ===== Today's plan: the day's list checked against the conversations ===== */
+.plan-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; flex: none; }
+.plan-btn[hidden] { display: none !important; }
+.plan-btn:hover { background: var(--bg-row-hover); }
+.plan-btn .icon { width: 14px; height: 14px; color: var(--accent); }
+.plan-btn .n { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--err); color: #fff; font-size: 10.5px; font-weight: 700; line-height: 1; }
+.plan-btn .n.zero { background: color-mix(in srgb, var(--ok) 22%, transparent); color: var(--ok-fg); }
+
+.pl-overlay { align-items: flex-start; padding-top: 62px; }
+body.widget .pl-overlay, body.pip .pl-overlay { align-items: center; padding-top: 0; }
+.modal.modal-plan { container: plan / inline-size; width: min(880px, calc(100% - 40px)); max-width: none; max-height: calc(100% - 78px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+body.widget .modal.modal-plan, body.pip .modal.modal-plan { width: calc(100% - 12px); max-height: calc(100% - 12px); }
+.pl-head { display: flex; align-items: center; gap: 9px; padding: 14px 14px 10px 16px; min-width: 0; }
+.pl-head h2 { margin: 0; font-size: 16px; white-space: nowrap; }
+.pl-head .modal-icon { color: var(--accent); flex: none; }
+.pl-date { color: var(--dim-2); font-size: 12.5px; white-space: nowrap; }
+.pl-head .grow { flex: 1 1 auto; }
+.pl-src { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font: 11.5px ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--dim-2); white-space: nowrap; overflow: hidden; }
+.pl-src .p { overflow: hidden; text-overflow: ellipsis; }
+.pl-src .icon { width: 13px; height: 13px; flex: none; }
+.pl-draft { flex: none; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; line-height: 16px; color: var(--warn-fg); background: color-mix(in srgb, var(--warn) 17%, transparent); }
+.pl-head .icon-btn { flex: none; width: 30px; height: 30px; border-radius: 7px; }
+.pl-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 0 16px 10px; border-bottom: 1px solid var(--border); }
+.pl-bar .chip { display: inline-flex; align-items: center; gap: 6px; }
+.pl-bar .grow { flex: 1 1 auto; }
+.pl-order { font-size: 11.5px; color: var(--dim-2); }
+.pl-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+.pl-dot.none { background: var(--err); }
+.pl-dot.old { background: var(--warn); }
+.pl-dot.today { background: transparent; box-shadow: inset 0 0 0 2px var(--ok); }
+.pl-dot.live { background: var(--ok); }
+.pl-list { overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+.pl-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 14px 8px 11px; border-bottom: 1px solid var(--border); border-left: 3px solid transparent; }
+.pl-row.s-none { border-left-color: var(--err); background: color-mix(in srgb, var(--err) 5%, transparent); }
+.pl-row.s-old { border-left-color: var(--warn); }
+.pl-row.s-today, .pl-row.s-live { border-left-color: var(--ok); }
+.pl-row.sub { padding-top: 5px; padding-bottom: 5px; padding-left: 41px; }
+.pl-row.sub::before { content: ""; position: absolute; left: 25px; top: -1px; height: 50%; width: 10px; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); border-bottom-left-radius: 5px; }
+.pl-row.parked { opacity: .55; }
+.pl-n { flex: none; width: 22px; text-align: right; font: 600 12px ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--dim-2); align-self: flex-start; margin-top: 2px; }
+.pl-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+/* line 1 never draws over the state or the button */
+.pl-l1 { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
+.pl-l1 .task-key { font-size: 12.5px; flex: none; }
+.pl-l1 .st, .pl-l1 .q-prio { flex: none; }
+.pl-pct { flex: none; font: 600 11px ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--dim-2); }
+.pl-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text); }
+.pl-l2 { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--dim-2); }
+.pl-l2 .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-l2 .t b { color: var(--text-dim); font-weight: 600; }
+.pl-l2 .via { flex: none; font-style: italic; }
+.pl-state { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.pl-state .icon { width: 12px; height: 12px; }
+.pl-state.none { color: var(--err-fg); background: color-mix(in srgb, var(--err) 14%, transparent); }
+.pl-state.old { color: var(--warn-fg); background: color-mix(in srgb, var(--warn) 17%, transparent); }
+.pl-state.today { color: var(--ok-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 45%, transparent); }
+.pl-row .live-badge { flex: none; white-space: nowrap; }
+.pl-row > .pl-state, .pl-row > .live-badge { width: 104px; justify-content: center; box-sizing: border-box; line-height: 18px; }
+.pl-l2 .in-l2 { display: none; }
+.pl-act { width: 112px; justify-content: flex-end; }
+.pl-fold { display: flex; align-items: center; gap: 8px; padding: 8px 16px; font-size: 12px; color: var(--dim-2); border-bottom: 1px solid var(--border); }
+.pl-fold .icon { width: 14px; height: 14px; flex: none; }
+.pl-fold .grow { flex: 1 1 auto; min-width: 0; }
+.pl-fold .lnk, .pl-strip .lnk { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-fg); cursor: pointer; white-space: nowrap; }
+.pl-fold.sub-fold { padding-left: 41px; border-left: 3px solid var(--err); background: color-mix(in srgb, var(--err) 5%, transparent); }
+.pl-fold.sub-fold.ok { border-left-color: var(--ok); background: none; }
+.pl-empty { padding: 18px 16px; font-size: 13px; color: var(--text-dim); }
+.pl-empty p { margin: 0 0 10px; }
+.pl-paste { display: flex; flex-direction: column; gap: 8px; }
+.pl-paste textarea { width: 100%; box-sizing: border-box; min-height: 150px; resize: vertical; font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; }
+.pl-paste .row { display: flex; align-items: center; gap: 8px; }
+.pl-paste .row .grow { flex: 1 1 auto; font-size: 12px; color: var(--dim-2); }
+.pl-foot { display: flex; align-items: center; gap: 8px; padding: 9px 16px; font-size: 11.5px; color: var(--dim-2); border-top: 1px solid var(--border); background: var(--bg-elev); }
+.pl-foot .icon { width: 13px; height: 13px; flex: none; }
+.pl-foot .grow { flex: 1 1 auto; min-width: 0; }
+.pl-tag { flex: none; padding: 0 6px; border-radius: 5px; font: 700 10.5px/17px ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--accent-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); white-space: nowrap; }
+.pl-strip { display: flex; align-items: center; gap: 9px; margin: 12px 0 6px; padding: 9px 12px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--err) 40%, transparent); background: color-mix(in srgb, var(--err) 7%, transparent); font-size: 12.5px; }
+.pl-strip.ok { border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 7%, transparent); }
+.pl-strip .grow { flex: 1 1 auto; min-width: 0; }
+.pl-strip .btn { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.fp-n { color: var(--dim-2); font-size: 11.5px; margin-left: 4px; }
+/* A narrow popup (widget 440px, the pinned 480px window, a small browser
+   window): Jira status and % go to the tooltip, the state moves to the start
+   of line 2. Keyed on the popup's own width, not body.widget: the pinned
+   window is narrow too, and line 1 overlapped the state there. */
+@container plan (max-width: 640px) {
+  .pl-row .st, .pl-pct, .pl-date, .pl-src .p, .pl-order { display: none; }
+  .pl-row > .pl-state, .pl-row > .live-badge { display: none; }
+  .pl-l2 .in-l2 { display: inline-flex; }
+  .pl-act { width: auto; }
+  .pl-n { width: 16px; }
+  .pl-row { padding-right: 10px; }
+  .pl-row.sub, .pl-fold.sub-fold { padding-left: 35px; }
+  .pl-head { padding-right: 8px; }
+}
+/* the "Done in another conversation" picker */
+.modal.modal-pick { width: min(520px, calc(100% - 24px)); max-height: calc(100% - 40px); display: flex; flex-direction: column; }
+.pick-list { overflow-y: auto; min-height: 0; margin: 8px -6px 0; display: flex; flex-direction: column; gap: 2px; }
+.pick-item { display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border: 0; border-radius: 8px; background: none; text-align: left; font: inherit; color: var(--text); cursor: pointer; }
+.pick-item:hover, .pick-item:focus-visible { background: var(--bg-row-hover); }
+.pick-item .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-item .m { font-size: 11.5px; color: var(--dim-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-item.on { box-shadow: inset 0 0 0 1px var(--accent); }
+/* Task settings › Today's plan */
+.pf-list { display: flex; flex-direction: column; gap: 6px; }
+.pf-item { display: flex; align-items: center; gap: 8px; }
+.pf-item .field-input { flex: 1 1 auto; min-width: 0; font: 11.5px ui-monospace, "Cascadia Code", Consolas, monospace; }
+.pf-item .ok { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ok-fg); white-space: nowrap; }
+.pf-item .no { flex: none; font-size: 11.5px; color: var(--dim-2); white-space: nowrap; }
+.pf-item .bad { flex: none; font-size: 11.5px; color: var(--err-fg); white-space: nowrap; }
+.pf-item .ok .icon { width: 13px; height: 13px; }
+.pf-item .n { flex: none; width: 16px; color: var(--dim-2); font: 600 11.5px ui-monospace, "Cascadia Code", Consolas, monospace; text-align: right; }
+.pf-item .x { flex: none; }
+.pf-rule { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--text) 4%, transparent); font: 11.5px/1.55 ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--text-dim); }
+.pf-line { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.pf-rule[hidden] { display: none; }
+.pf-rule .y { color: var(--ok-fg); }
+.pf-rule .n { color: var(--dim-2); text-decoration: line-through; }
+.pf-time { width: auto; padding: 3px 6px; }
+
+/* ===== Narrow header: a browser window ≤ 600px gets the two rows of the
+   pinned window and the widget, with Today first on row 2:
+     [ search ……………………… ] [ + New session ]
+     [Today 13] [x] skip perms [ ] fork ……… [gear] [pin] [theme] [rescan] [●]
+   The live dot shows only while it is not connected. */
+@media (max-width: 600px) {
+  body:not(.pip):not(.widget) .topbar { gap: 8px; padding: 10px 12px 8px; }
+  body:not(.pip):not(.widget) .topbar .brand { display: none; }
+  body:not(.pip):not(.widget) .topbar .actions { display: contents; }
+  body:not(.pip):not(.widget) .topbar .search-wrap { order: 1; flex: 1 1 0; min-width: 0; max-width: none; }
+  body:not(.pip):not(.widget) .topbar #new-session { order: 2; align-self: stretch; width: auto; height: auto; padding: 0 14px; border-radius: var(--radius); }
+  body:not(.pip):not(.widget) .topbar #new-session .btn-new-label { display: inline; }
+  body:not(.pip):not(.widget) .topbar::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  body:not(.pip):not(.widget) .topbar #plan-btn { order: 4; padding: 0 8px; gap: 5px; }
+  body:not(.pip):not(.widget) .topbar .toggle { order: 5; }
+  body:not(.pip):not(.widget) .topbar .task-tools { order: 7; margin-left: auto; }
+  body:not(.pip):not(.widget) .topbar #pin-toggle { order: 8; }
+  body:not(.pip):not(.widget) .topbar #theme-toggle { order: 9; }
+  body:not(.pip):not(.widget) .topbar #refresh { order: 10; }
+  body:not(.pip):not(.widget) .topbar #live-pill { order: 11; }
+  body:not(.pip):not(.widget) .topbar #live-pill.connected { display: none; }
+  body:not(.pip):not(.widget) .topbar #refresh,
+  body:not(.pip):not(.widget) .topbar #theme-toggle,
+  body:not(.pip):not(.widget) .topbar .icon-btn { width: 30px; height: 30px; border-radius: 7px; }
+}
+@media (max-width: 400px) {
+  .topbar #plan-btn .lbl { display: none; }
+  /* Today, the two switches and the four tools still fit one row. */
+  body:not(.pip):not(.widget) .topbar { gap: 8px 6px; }
+  body:not(.pip):not(.widget) .topbar .actions { gap: 6px; }
+  body:not(.pip):not(.widget) .topbar .task-tools { gap: 6px; }
+  body:not(.pip):not(.widget) .topbar #new-session { width: 36px; padding: 0; justify-content: center; }
+  body:not(.pip):not(.widget) .topbar #new-session .btn-new-label { display: none; }
+}
+/* The widget: Today first on its second row. */
+body.widget .topbar #plan-btn { order: 4; }
+body.widget .topbar .toggle { order: 5; }
+body.widget .topbar .task-tools { order: 6; margin-left: auto; }
+body.widget .topbar #refresh { order: 7; margin-left: 0; }
+.field-note { font-weight: 400; color: var(--dim-2); }

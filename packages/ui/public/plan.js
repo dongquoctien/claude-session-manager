@@ -1,0 +1,764 @@
+/**
+ * Today's plan — the tickets listed for the day (a file from Task settings,
+ * or text pasted here) checked against the conversations: which have none,
+ * which are open, which were worked on today (GET /api/plan).
+ *
+ *  - the Today button in the header (count = tickets not started today);
+ *  - the popup: one row per ticket in the list's order, a button that
+ *    starts / resumes / switches to it, and a menu (another folder, done in
+ *    another conversation, nothing for me today, Jira);
+ *  - the "Today's plan" list filter (app.js) and the Tasks layout's plan
+ *    grouping (tasks.js render opts.plan);
+ *  - Task settings › Today's plan (files, reminder, button).
+ *
+ * The page never sends a command or a path the agent didn't give it: Start
+ * names a ticket of today's list, the agent builds the rest.
+ */
+
+const LIVE_LABELS = { busy: 'Running', waiting: 'Needs input', idle: 'Idle', unknown: 'Open' };
+const CHIPS = [
+  { id: 'all', label: 'All', dot: '', title: 'Every ticket of the list, in its order' },
+  { id: 'notStarted', label: 'Not started today', dot: 'none', title: 'No conversation today: none at all, or only on earlier days' },
+  { id: 'live', label: 'Open now', dot: 'live', title: 'A terminal of the ticket is open (working, waiting for you, or idle)' },
+  { id: 'today', label: 'Worked today', dot: 'today', title: 'Active today, closed now' },
+];
+
+const folderBase = (p) => String(p || '').split(/[\\/]+/).filter(Boolean).pop() || String(p || '');
+const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+const dayMonth = (ms) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+/**
+ * @param {Object} ctx  helpers from app.js (+ `tasks`)
+ */
+export function createPlan(ctx) {
+  const { api, el, icon, toast, tasks } = ctx;
+  const $ = (id) => document.getElementById(id); // resolved now, while still in the page
+  /** @type {any} last /api/plan answer */
+  let data = null;
+  let loading = null;
+  let chip = 'all';
+  let showParked = false;
+  /** parent key -> true (shown) / false (folded); default depends on the width */
+  const subsShown = new Map();
+  let timer = null;
+  let doc = null;
+  let openMenu = null;
+
+  const $btn = $('plan-btn');
+  const $btnN = $('plan-btn-n');
+  const $overlay = $('plan-overlay');
+  const $modal = $overlay.querySelector('.modal-plan');
+  const $pickOverlay = $('plan-pick-overlay');
+  const $pick = $pickOverlay.querySelector('.modal-pick');
+  const $fpN = $('plan-fp-n');
+
+  // ---------------------------------------------------------------- data
+
+  function load() {
+    if (loading) return loading;
+    const p = api('/api/plan')
+      .then((d) => { data = d; paintButton(); if (!$overlay.hidden) paint(); return d; })
+      .catch(() => data)
+      .finally(() => { if (loading === p) loading = null; });
+    loading = p;
+    return p;
+  }
+
+  /** A list was read today (file or pasted) and has tickets. */
+  const hasList = () => !!(data && data.source && data.items.length);
+  const items = () => (data ? data.items : []);
+  const top = (it) => it.parent || it.key;
+
+  function paintButton() {
+    const show = !!(data && data.showButton && (data.configured || data.source));
+    $btn.hidden = !show;
+    if (data) {
+      const c = data.counts;
+      $btnN.textContent = String(c.notStarted);
+      $btnN.classList.toggle('zero', !c.notStarted);
+      $btn.title = !data.source ? "Today's plan: no list for today yet"
+        : `Today's plan: ${c.notStarted} of ${c.all} ticket${c.all === 1 ? '' : 's'} not started today${c.noSession ? ` (${c.noSession} with no conversation at all)` : ''}`;
+      if ($fpN) $fpN.textContent = data.source ? `${items().length} ticket${items().length === 1 ? '' : 's'}` : 'no list';
+    }
+  }
+
+  // ------------------------------------------------------------ pieces
+
+  function stateBadge(it, cls = '') {
+    if (it.state === 'live') {
+      const b = el('span', `live-badge ${it.live || 'unknown'} ${cls}`);
+      b.append(el('span', 'live-dot'), el('span', 'live-text', LIVE_LABELS[it.live] || 'Open'));
+      b.title = `Open now${it.target ? ` — “${it.target.title}”` : ''}${it.last ? `, last active ${hhmm(it.last)}` : ''}`;
+      return b;
+    }
+    const b = el('span', `pl-state ${it.state} ${cls}`);
+    if (it.state === 'today') {
+      b.append(icon('check'), el('span', null, `Worked ${hhmm(it.last)}`));
+      b.title = it.via ? `Marked as done in “${it.via}” today` : `A conversation of ${it.key} was active today at ${hhmm(it.last)}; it is closed now`;
+    } else if (it.state === 'old') {
+      b.append(icon('clock'), el('span', null, `Last ${dayMonth(it.last)}`));
+      b.title = `${it.count} conversation${it.count === 1 ? '' : 's'}, the last one active on ${new Date(it.last).toLocaleString()} — nothing today`;
+    } else {
+      b.append(icon('x'), el('span', null, 'No session'));
+      b.title = `csm has no conversation for ${it.key}`;
+    }
+    return b;
+  }
+
+  /** What the main button does for a ticket. */
+  function action(it) {
+    if (it.state === 'live' && it.target) return 'switch';
+    if (it.state !== 'none' && it.target) return 'resume';
+    return 'start';
+  }
+
+  function keyLink(key) {
+    const url = tasks.jiraUrl(key);
+    const a = el(url ? 'a' : 'span', 'task-key');
+    a.append(el('span', null, key));
+    if (url) {
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.title = `Open ${key} in Jira`;
+      a.append(icon('external-link', 'ext'));
+    }
+    return a;
+  }
+
+  function row(it) {
+    const sub = !!it.parent;
+    const r = el('div', `pl-row s-${it.state}${sub ? ' sub' : ''}${it.parked ? ' parked' : ''}`);
+    r.dataset.key = it.key;
+    const issue = it.issue || {};
+    r.title = [it.key, issue.status, it.pct != null ? `${it.pct}% in the list` : null].filter(Boolean).join(' · ');
+    if (!sub) r.append(el('span', 'pl-n', `${it.n}.`));
+    const main = el('div', 'pl-main');
+    const l1 = el('div', 'pl-l1');
+    l1.append(keyLink(it.key));
+    if (issue.status) l1.append(tasks.pill(issue));
+    if (issue.priority && /^(highest|high)$/i.test(issue.priority)) {
+      const p = el('span', 'q-prio', issue.priority);
+      p.title = `Priority: ${issue.priority}`;
+      l1.append(p);
+    }
+    if (it.pct != null) {
+      const p = el('span', 'pl-pct', `${it.pct}%`);
+      p.title = 'Progress in the list';
+      l1.append(p);
+    }
+    const sumText = it.summary || issue.summary || '';
+    const sum = el('span', 'pl-sum', sumText);
+    sum.title = sumText;
+    l1.append(sum);
+    const l2 = el('div', 'pl-l2');
+    l2.append(stateBadge(it, 'in-l2'));
+    if (it.via) {
+      const v = el('span', 'via', `in “${it.via}”`);
+      v.title = 'Marked as done in this conversation today';
+      l2.append(v);
+    }
+    if (it.today) {
+      const t = el('span', 't');
+      t.append(el('b', null, 'Today:'), document.createTextNode(` ${it.today}`));
+      t.title = it.today;
+      l2.append(t);
+    }
+    main.append(l1, l2);
+    r.append(main, stateBadge(it));
+
+    const go = el('span', 'q-go pl-act');
+    const kind = action(it);
+    const b = el('button', `btn ${kind === 'start' ? 'btn-primary' : 'btn-ghost'}`);
+    b.type = 'button';
+    if (kind === 'switch') {
+      b.append(icon('app-window'), el('span', null, 'Switch'));
+      b.title = `Switch to “${it.target.title}”, which is open`;
+      b.addEventListener('click', () => openTarget(it, b));
+    } else if (kind === 'resume') {
+      b.append(icon('history'), el('span', null, 'Resume'));
+      b.title = `Resume “${it.target.title}” (${it.target.cwd})`;
+      b.addEventListener('click', () => openTarget(it, b));
+    } else {
+      b.append(icon('play'), el('span', null, 'Start'));
+      b.disabled = !it.command;
+      b.title = !it.command ? 'Set the task command in Task settings first'
+        : data.folder ? `New session in ${data.folder} (where you last started a task), named “${it.key} …”, that runs ${it.command}`
+          : `New session that runs ${it.command}: choose its folder`;
+      b.addEventListener('click', () => start(it, b));
+    }
+    const more = el('button', 'more');
+    more.type = 'button';
+    more.title = 'More: another folder, done in another conversation, nothing for me today, open in Jira';
+    more.setAttribute('aria-label', more.title);
+    more.append(icon('chevron-down'));
+    more.addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(go, more, it); });
+    go.append(b, more);
+    r.append(go);
+    return r;
+  }
+
+  // ------------------------------------------------------------ actions
+
+  /** New session dialog preset for a ticket (another folder, or none known yet). */
+  function preset(it) {
+    return {
+      taskKey: it.linkable ? it.key : undefined,
+      name: `${it.key} ${it.summary || (it.issue && it.issue.summary) || ''}`.trim().slice(0, 80),
+      firstCommand: { kind: 'todo' },
+      firstCommandText: it.command || '',
+    };
+  }
+
+  async function start(it, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/plan/start', {
+        method: 'POST',
+        body: JSON.stringify({ key: it.key, skipPermissions: ctx.skipPerms(), ...(await ctx.placement()) }),
+      });
+      toast(`${it.key} is starting in ${folderBase(r.cwd)} with ${r.firstCommand}${r.placing ? ` — ${ctx.placedWhere()}` : ''}.`, 'ok');
+      ctx.doneOpening();
+      setTimeout(refreshSoon, 4000);
+    } catch (err) {
+      if (/No folder to start it in yet/.test(err.message)) { close(); ctx.openNewDialog(preset(it)); }
+      else toast(`Couldn't start ${it.key}: ${err.message}`, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function openTarget(it, btn) {
+    const t = it.target;
+    if (!t) return;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/open', {
+        method: 'POST',
+        body: JSON.stringify({ id: t.id, slug: t.slug, fork: false, skipPermissions: ctx.skipPerms(), ...(await ctx.placement()) }),
+      });
+      const name = `“${r.title || t.title}”`;
+      if (r.action === 'focused') toast(`Switched to ${name}`, 'ok');
+      else if (r.action === 'flashed') toast(`${name} is open. Windows kept the focus here, so its taskbar button is flashing.`, 'warn');
+      else if (r.action === 'running') toast(`${name} is open, but its window couldn't be brought up.`, 'warn');
+      else toast(`Resuming ${name}${r.placing ? ` — ${ctx.placedWhere()}` : ''}`, 'ok');
+      if (r.action === 'focused' || r.action === 'launched') ctx.doneOpening();
+    } catch (err) {
+      toast(`Couldn't open it: ${err.message}`, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function park(it, on) {
+    try {
+      await api('/api/plan/park', { method: 'POST', body: JSON.stringify({ key: it.key, on }) });
+      toast(on ? `${it.key}: nothing for you today — it doesn't count until tomorrow` : `${it.key} counts again today`, 'ok');
+      await refreshNow();
+    } catch (err) {
+      toast(`Couldn't change it: ${err.message}`, 'err');
+    }
+  }
+
+  async function doneIn(it, s) {
+    try {
+      await api('/api/plan/done-in', { method: 'POST', body: JSON.stringify(s ? { key: it.key, id: s.id, slug: s.projectSlug } : { key: it.key, id: null }) });
+      toast(s ? `${it.key} counts as worked today, in “${s.title}”` : `${it.key}: undone`, 'ok');
+      await refreshNow();
+    } catch (err) {
+      toast(`Couldn't change it: ${err.message}`, 'err');
+    }
+  }
+
+  function closeMenu() {
+    if (!openMenu) return;
+    openMenu.menu.remove();
+    openMenu.doc.removeEventListener('click', openMenu.onDoc, true);
+    openMenu.doc.removeEventListener('keydown', openMenu.onKey, true);
+    openMenu = null;
+  }
+
+  function toggleMenu(wrap, anchor, it) {
+    const same = openMenu && openMenu.anchor === anchor;
+    closeMenu();
+    if (same) return;
+    const menu = el('ul', 'dropdown-menu chip-menu q-menu');
+    menu.setAttribute('role', 'menu');
+    const item = (iconName, label, fn, note) => {
+      const li = el('li', 'dropdown-option');
+      li.setAttribute('role', 'menuitem');
+      li.append(icon(iconName), el('span', null, label));
+      if (note) li.append(el('small', null, note));
+      li.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); fn(); });
+      menu.append(li);
+    };
+    if (it.command) {
+      if (data.folder) item('play', `Start in ${folderBase(data.folder)}`, () => start(it), data.folder);
+      item('folder-open', 'Start in another folder…', () => { close(); ctx.openNewDialog(preset(it)); });
+    }
+    if (it.via) item('unlink', `Not done in “${it.via}”`, () => doneIn(it, null));
+    else item('link', 'Done in another conversation…', () => openPicker(it));
+    if (it.parked) item('history', 'Count it again today', () => park(it, false));
+    else item('hourglass', 'Nothing for me today', () => park(it, true), 'waiting on others');
+    const url = tasks.jiraUrl(it.key);
+    if (url) {
+      menu.append(el('li', 'sep'));
+      item('external-link', `Open ${it.key} in Jira`, () => window.open(url, '_blank', 'noopener'));
+    }
+    wrap.append(menu);
+    const d = wrap.ownerDocument;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
+    d.addEventListener('click', onDoc, true);
+    d.addEventListener('keydown', onKey, true);
+    openMenu = { menu, anchor, doc: d, onDoc, onKey };
+    tasks.fitMenu(menu);
+  }
+
+  // ------------------------------------------- "Done in another conversation"
+
+  let pickFor = null;
+  let pickDoc = null;
+  function onPickKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); } }
+  function closePicker() {
+    $pickOverlay.hidden = true;
+    if (pickDoc) pickDoc.removeEventListener('keydown', onPickKey, true);
+    pickDoc = null;
+    pickFor = null;
+  }
+  async function openPicker(it) {
+    pickFor = it;
+    $pick.replaceChildren();
+    const head = el('div', 'modal-head');
+    head.append(icon('link', 'modal-icon modal-icon-accent'), el('h2', null, `${it.key} was done in…`));
+    $pick.append(head, el('p', 'hint', `Pick the conversation that did today's work on ${it.key}; it then counts as worked today (until midnight). Conversations active today:`));
+    const list = el('div', 'pick-list');
+    list.append(el('div', 'hint', 'Loading…'));
+    $pick.append(list);
+    const actions = el('div', 'modal-actions');
+    const cancel = el('button', 'btn btn-ghost', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', closePicker);
+    actions.append(cancel);
+    $pick.append(actions);
+    $pickOverlay.hidden = false;
+    pickDoc = $pickOverlay.ownerDocument;
+    pickDoc.addEventListener('keydown', onPickKey, true);
+    let sessions = [];
+    try {
+      sessions = (await api('/api/sessions?recent=2')).sessions || [];
+    } catch (err) {
+      list.replaceChildren(el('div', 'hint err', err.message));
+      return;
+    }
+    if (pickFor !== it) return;
+    const today = new Date().toDateString();
+    const mine = new Set(it.sessions || []);
+    const pick = sessions
+      .filter((s) => new Date(s.mtime).toDateString() === today || s.live)
+      .filter((s) => !mine.has(s.id))
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, 40);
+    list.replaceChildren();
+    if (!pick.length) list.append(el('div', 'hint', 'No other conversation was active today.'));
+    for (const s of pick) {
+      const b = el('button', 'pick-item');
+      b.type = 'button';
+      b.append(el('span', 't', s.title));
+      const meta = [hhmm(s.mtime), folderBase(s.cwd || s.projectLabel), s.branch, s.task && s.task.key].filter(Boolean).join(' · ');
+      b.append(el('span', 'm', meta));
+      b.title = `${s.title}\n${s.cwd || ''}`;
+      b.addEventListener('click', () => { closePicker(); doneIn(it, s); });
+      list.append(b);
+    }
+    const first = list.querySelector('button');
+    if (first) first.focus();
+  }
+  $pickOverlay.addEventListener('click', (e) => { if (e.target === $pickOverlay) closePicker(); });
+
+  // ------------------------------------------------------------- popup
+
+  function matchesChip(it) {
+    if (chip === 'notStarted') return it.state === 'none' || it.state === 'old';
+    if (chip === 'live') return it.state === 'live';
+    if (chip === 'today') return it.state === 'today';
+    return true;
+  }
+
+  function pasteBox(note) {
+    const box = el('div', 'pl-paste');
+    const ta = el('textarea', 'field-input');
+    ta.placeholder = '1. ABC-123 What you will do: 40%. Today: …\n- ABC-124 a sub-ticket …';
+    ta.spellcheck = false;
+    if (data.source && data.source.kind === 'paste') ta.value = '';
+    const r = el('div', 'row');
+    r.append(el('span', 'grow', note));
+    if (data.source && data.source.kind === 'paste') {
+      const clear = el('button', 'btn btn-ghost', 'Forget the pasted list');
+      clear.type = 'button';
+      clear.addEventListener('click', () => savePaste(''));
+      r.append(clear);
+    }
+    const save = el('button', 'btn btn-primary');
+    save.type = 'button';
+    save.append(icon('check'), el('span', null, 'Use this list'));
+    save.addEventListener('click', () => savePaste(ta.value));
+    r.append(save);
+    box.append(ta, r);
+    return box;
+  }
+
+  async function savePaste(text) {
+    try {
+      const r = await api('/api/plan/paste', { method: 'POST', body: JSON.stringify({ text }) });
+      toast(text ? `${r.count} ticket${r.count === 1 ? '' : 's'} read from the pasted list` : 'The pasted list is forgotten', r.count || !text ? 'ok' : 'warn');
+      await refreshNow();
+    } catch (err) {
+      toast(`Couldn't use it: ${err.message}`, 'err');
+    }
+  }
+
+  function head() {
+    const h = el('div', 'pl-head');
+    h.append(icon('calendar-check', 'modal-icon'), el('h2', null, "Today's plan"));
+    if (data) {
+      const [y, m, d] = data.date.split('-').map(Number);
+      h.append(el('span', 'pl-date', new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })));
+    }
+    h.append(el('span', 'grow'));
+    const src = data && data.source;
+    if (src) {
+      const s = el('span', 'pl-src');
+      s.append(icon(src.kind === 'paste' ? 'file' : 'folder'), el('span', 'p', `${src.name} · ${hhmm(src.at)}`));
+      s.title = src.kind === 'paste' ? `Pasted at ${hhmm(src.at)} (kept until midnight)` : `${src.path}, saved ${new Date(src.at).toLocaleString()}`;
+      h.append(s);
+      if (src.kind === 'file' && src.index > 0) {
+        const tag = el('span', 'pl-draft', src.folder || `file ${src.index + 1}`);
+        const first = data.files[0] && data.files[0].path;
+        tag.title = `Read from file ${src.index + 1} of the list: ${first ? `${first} isn't there yet` : 'the first one is not there'}`;
+        h.append(tag);
+      } else if (src.kind === 'paste') {
+        const tag = el('span', 'pl-draft', 'pasted');
+        tag.title = 'No file for today: the list was pasted here';
+        h.append(tag);
+      }
+    }
+    const btn = (iconName, title, fn) => {
+      const b = el('button', 'icon-btn');
+      b.type = 'button';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.append(icon(iconName));
+      b.addEventListener('click', fn);
+      return b;
+    };
+    h.append(
+      btn('refresh', 'Read the list again and check now (also every minute while this is open)', () => refreshNow(true)),
+      btn('settings', "Task settings › Today's plan", () => { close(); tasks.openSettings().then(() => { const sec = document.getElementById('set-plan-sec'); if (sec) sec.scrollIntoView({ block: 'start' }); }); }),
+      btn('x', 'Close (Esc)', close),
+    );
+    return h;
+  }
+
+  function paint() {
+    closeMenu();
+    $modal.replaceChildren(head());
+    if (!data) {
+      $modal.append(el('div', 'pl-empty', 'Reading…'));
+      return;
+    }
+    if (!data.source) {
+      const box = el('div', 'pl-empty');
+      const files = data.files.filter((f) => f.path);
+      box.append(el('p', null, files.length
+        ? `No list for today yet: ${files.map((f) => f.path).join(' and ')} ${files.length === 1 ? "isn't" : "aren't"} there.`
+        : "Set the file the day's list is read from in Task settings › Today's plan — or paste today's list here."));
+      box.append(pasteBox('Kept until midnight. A line that starts with a task key is a ticket.'));
+      $modal.append(box);
+      return;
+    }
+    const c = data.counts;
+    const bar = el('div', 'pl-bar');
+    for (const x of CHIPS) {
+      const b = el('button', 'chip');
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(chip === x.id));
+      b.title = x.title;
+      if (x.dot) b.append(el('span', `pl-dot ${x.dot}`));
+      b.append(document.createTextNode(`${x.label} `), el('span', 'chip-count', String(c[x.id === 'all' ? 'all' : x.id])));
+      b.addEventListener('click', () => { chip = x.id; paint(); });
+      bar.append(b);
+    }
+    bar.append(el('span', 'grow'), el('span', 'pl-order', 'in the order of the list'));
+    $modal.append(bar);
+
+    const list = el('div', 'pl-list');
+    const all = items();
+    if (!all.length) {
+      const box = el('div', 'pl-empty');
+      box.append(el('p', null, `No ticket in ${data.source.name}: no line starts with one of your task keys.`));
+      if (data.source.kind === 'paste') box.append(pasteBox('Paste it again.'));
+      list.append(box);
+    }
+    const narrow = $modal.clientWidth > 0 && $modal.clientWidth < 640;
+    const active = all.filter((it) => !it.parked);
+    const subsOf = new Map();
+    for (const it of active) if (it.parent) subsOf.set(it.parent, [...(subsOf.get(it.parent) || []), it]);
+    let shown = 0;
+    for (const it of active) {
+      if (it.parent) continue;
+      const subs = subsOf.get(it.key) || [];
+      const subsHit = subs.filter(matchesChip);
+      if (!matchesChip(it) && !subsHit.length) continue;
+      list.append(row(it));
+      shown++;
+      if (!subs.length) continue;
+      const fold = subsShown.has(it.key) ? !subsShown.get(it.key) : (narrow && subsHit.length > 3);
+      if (fold) {
+        const none = subsHit.filter((s) => s.state === 'none').length;
+        const line = el('div', `pl-fold sub-fold${none ? '' : ' ok'}`);
+        line.append(icon('corner-left-up'), el('span', 'grow',
+          `${subsHit.length} sub-ticket${subsHit.length === 1 ? '' : 's'} of ${it.key} · ${none === subsHit.length ? `none has a session` : none ? `${none} with no session` : 'all have a session'}`));
+        const b = el('button', 'lnk', 'Show');
+        b.type = 'button';
+        b.addEventListener('click', () => { subsShown.set(it.key, true); paint(); });
+        line.append(b);
+        list.append(line);
+      } else {
+        for (const s of subsHit) list.append(row(s));
+        if (subsHit.length > 3) {
+          const line = el('div', 'pl-fold sub-fold ok');
+          const b = el('button', 'lnk', `Fold the ${subsHit.length} sub-tickets of ${it.key}`);
+          b.type = 'button';
+          b.addEventListener('click', () => { subsShown.set(it.key, false); paint(); });
+          line.append(icon('corner-left-up'), el('span', 'grow'), b);
+          list.append(line);
+        }
+      }
+    }
+    if (all.length && !shown) list.append(el('div', 'pl-empty', 'Nothing here.'));
+    const parked = all.filter((it) => it.parked);
+    if (parked.length) {
+      const line = el('div', 'pl-fold');
+      const g = el('span', 'grow');
+      g.append(el('span', null, `Nothing for me today (${parked.length}): `));
+      parked.forEach((p, i) => {
+        if (i) g.append(document.createTextNode(', '));
+        g.append(el('b', null, p.key));
+        if (p.today) g.append(document.createTextNode(` — ${p.today.split(/[;.]/)[0]}`));
+      });
+      const b = el('button', 'lnk', showParked ? 'Hide' : 'Show');
+      b.type = 'button';
+      b.addEventListener('click', () => { showParked = !showParked; paint(); });
+      line.append(icon('hourglass'), g, b);
+      list.append(line);
+      if (showParked) for (const p of parked) list.append(row(p));
+    }
+    $modal.append(list);
+
+    const foot = el('div', 'pl-foot');
+    const g = el('span', 'grow');
+    const parts = [];
+    for (const a of data.after) if (a.keys.length) parts.push(`the ${a.heading} part (${a.keys.join(', ')})`);
+    if (data.mentions.length) parts.push(`keys inside a line (${data.mentions.slice(0, 3).join(', ')}${data.mentions.length > 3 ? '…' : ''})`);
+    g.textContent = parts.length ? `Not counted: ${parts.join(' and ')}` : 'Every ticket of the list is counted';
+    if (data.jira && data.jira.error) g.textContent += ` · Jira: ${data.jira.error}`;
+    foot.append(icon('layers'), g, el('span', null, `checked ${hhmm(data.checkedAt)}`));
+    $modal.append(foot);
+  }
+
+  function onKey(e) {
+    if (e.key === 'Escape' && $pickOverlay.hidden && !openMenu) { e.preventDefault(); e.stopPropagation(); close(); }
+  }
+
+  async function open() {
+    if (!$overlay.hidden) return;
+    $overlay.hidden = false;
+    doc = $overlay.ownerDocument;
+    doc.addEventListener('keydown', onKey, true);
+    paint();
+    await load();
+    paint();
+    clearInterval(timer);
+    timer = setInterval(() => { if (!$overlay.hidden) load(); }, 60_000);
+  }
+
+  function close() {
+    closeMenu();
+    if ($overlay.hidden) return;
+    $overlay.hidden = true;
+    clearInterval(timer);
+    timer = null;
+    if (doc) doc.removeEventListener('keydown', onKey, true);
+    doc = null;
+  }
+
+  async function refreshNow() {
+    loading = null;
+    await load();
+    ctx.planChanged();
+  }
+  function refreshSoon() { refreshNow().catch(() => {}); }
+
+  $btn.addEventListener('click', () => ($overlay.hidden ? open() : close()));
+  $overlay.addEventListener('click', (e) => { if (e.target === $overlay) close(); });
+
+  // ------------------------------------------------- list filter helpers
+
+  /** Does a conversation count for a ticket of today's plan? */
+  const matches = (s) => !!(data && data.bySession && data.bySession[s.id]);
+  /** The plan's top-level ticket a conversation shows under. */
+  const groupOf = (s) => (data && data.bySession && data.bySession[s.id]) || null;
+  const order = (key) => {
+    const it = items().find((x) => x.key === key);
+    return it ? it.n : 999;
+  };
+
+  /** The strip on top of the filtered list: tickets with no conversation at all. */
+  function strip() {
+    if (!data || !data.source) {
+      const s = el('div', 'pl-strip');
+      s.append(el('span', 'pl-dot none'), el('span', 'grow', "No list for today yet."));
+      const b = el('button', 'btn btn-ghost');
+      b.type = 'button';
+      b.append(icon('calendar-check'), el('span', null, 'Open the plan'));
+      b.addEventListener('click', open);
+      s.append(b);
+      return s;
+    }
+    const none = items().filter((i) => !i.parked && i.state === 'none');
+    const s = el('div', `pl-strip${none.length ? '' : ' ok'}`);
+    s.append(el('span', `pl-dot ${none.length ? 'none' : 'live'}`));
+    const g = el('span', 'grow');
+    if (none.length) {
+      // "ABC-1 and its 7 sub-tickets" reads better than eight keys.
+      const parts = [];
+      for (const it of none) {
+        if (it.parent && none.some((p) => p.key === it.parent)) continue;
+        const subs = none.filter((x) => x.parent === it.key).length;
+        parts.push(subs ? `${it.key} and its ${subs} sub-ticket${subs === 1 ? '' : 's'}` : it.key);
+      }
+      g.append(el('b', null, `${none.length} of ${items().length}`), document.createTextNode(` tickets in today's plan have no conversation: ${parts.join(', ')}`));
+    } else {
+      g.textContent = "Every ticket of today's plan has a conversation.";
+    }
+    const b = el('button', 'btn btn-ghost');
+    b.type = 'button';
+    b.append(icon('calendar-check'), el('span', null, 'Open the plan'));
+    b.addEventListener('click', open);
+    s.append(g, b);
+    return s;
+  }
+
+  // ---------------------------------------------- Task settings section
+
+  const $setFiles = $('set-plan-files');
+  const $setPreview = $('set-plan-preview');
+  let checkTimer = null;
+  let checkSeq = 0;
+
+  function fileRow(value = '') {
+    const r = el('div', 'pf-item');
+    r.append(el('span', 'n', String($setFiles.children.length + 1)));
+    const inp = el('input', 'field-input mono');
+    inp.type = 'text';
+    inp.spellcheck = false;
+    inp.value = value;
+    inp.placeholder = '~\\notes\\{date}-plan.md';
+    inp.addEventListener('input', scheduleCheck);
+    const st = el('span', 'no', '');
+    const x = el('button', 'icon-btn x');
+    x.type = 'button';
+    x.title = 'Remove this file';
+    x.setAttribute('aria-label', x.title);
+    x.append(icon('x'));
+    x.addEventListener('click', () => { r.remove(); renumber(); scheduleCheck(); });
+    r.append(inp, st, x);
+    return r;
+  }
+  function renumber() { [...$setFiles.children].forEach((r, i) => { r.querySelector('.n').textContent = String(i + 1); }); }
+  const fileValues = () => [...$setFiles.querySelectorAll('input')].map((i) => i.value.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+
+  function scheduleCheck() {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(check, 300);
+  }
+  async function check() {
+    const seq = ++checkSeq;
+    const rows = [...$setFiles.children];
+    const values = rows.map((r) => r.querySelector('input').value.trim().replace(/^"(.*)"$/, '$1'));
+    let r;
+    try {
+      r = await api('/api/plan/check', { method: 'POST', body: JSON.stringify({ files: values.filter(Boolean) }) });
+    } catch (err) {
+      return;
+    }
+    if (seq !== checkSeq) return;
+    $('set-plan-date').textContent = r.date;
+    let k = 0;
+    for (const row of rows) {
+      const st = row.querySelector('.n + input + span');
+      const v = row.querySelector('input').value.trim();
+      if (!v) { st.className = 'no'; st.textContent = ''; continue; }
+      const f = r.files[k++];
+      if (!f || !f.valid) { st.className = 'bad'; st.textContent = 'not a full .md / .txt path'; }
+      else if (!f.exists) { st.className = 'no'; st.textContent = 'not there yet'; }
+      else if (f.count != null) { st.className = 'ok'; st.replaceChildren(icon('check'), el('span', null, `found · ${f.count} ticket${f.count === 1 ? '' : 's'}`)); }
+      else { st.className = 'ok'; st.textContent = 'found'; }
+    }
+    $setPreview.replaceChildren();
+    $setPreview.hidden = !r.preview || !r.preview.length;
+    if (r.preview) {
+      for (const l of r.preview) {
+        const cls = l.kind === 'item' || l.kind === 'sub' ? 'y' : l.kind === 'after' ? 'n' : '';
+        const line = el('div', `pf-line${cls ? ` ${cls}` : ''}`, l.text || ' ');
+        line.title = l.text;
+        $setPreview.append(line);
+      }
+    }
+  }
+
+  $('set-plan-add').addEventListener('click', () => {
+    const r = fileRow();
+    $setFiles.append(r);
+    r.querySelector('input').focus();
+  });
+
+  const hooks = {
+    settingsOpen(s) {
+      const p = s.plan || { files: [], remind: false, remindAt: '15:00', showButton: true };
+      $setFiles.replaceChildren();
+      for (const f of p.files) $setFiles.append(fileRow(f));
+      if (!p.files.length) $setFiles.append(fileRow(''));
+      $('set-plan-remind').checked = p.remind;
+      $('set-plan-at').value = p.remindAt;
+      $('set-plan-button').checked = p.showButton;
+      check();
+    },
+    settingsCollect(s) {
+      s.plan = {
+        files: fileValues(),
+        remind: $('set-plan-remind').checked,
+        remindAt: $('set-plan-at').value || '15:00',
+        showButton: $('set-plan-button').checked,
+      };
+    },
+    settingsSaved() { refreshSoon(); },
+  };
+
+  return {
+    load,
+    open,
+    close,
+    hasList,
+    data: () => data,
+    matches,
+    groupOf,
+    order,
+    strip,
+    hooks,
+    menuOpen: () => !!openMenu,
+    dialogOpen: () => !$overlay.hidden || !$pickOverlay.hidden,
+    overlays: [$overlay, $pickOverlay],
+  };
+}

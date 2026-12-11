@@ -1,4 +1,5 @@
 import { createTasks } from './tasks.js';
+import { createPlan } from './plan.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -78,6 +79,8 @@ if (isWidget) {
   if (desktop.widget.onPrefs) desktop.widget.onPrefs((p) => { if (p && typeof p.closeOnOpen === 'boolean') widgetCloseOnOpen = p.closeOnOpen; });
   // The theme button is hidden in the widget; the button's menu switches it.
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
+  // The button's menu: Today's plan…
+  if (desktop.widget.onPlan) desktop.widget.onPlan(() => plan.open());
   // The button's menu: New session…, or a routine that has no session yet.
   // Only a routine id crosses over; the agent builds its command.
   // Or a "From Jira" ticket with no folder to start in yet (filter id + key).
@@ -164,7 +167,7 @@ const fetchSession = (id, slug) => {
 
 let allRows = []; // flat list of session objects in DOM order (for keyboard nav)
 let activeIndex = -1;
-let activeFilter = 'all'; // 'all' | 'fav' | 'recent'
+let activeFilter = 'all'; // 'all' | 'running' | 'fav' | 'recent' | 'plan'
 let branchesLoaded = false;
 // List layout: 'folder' groups rows under a header per project; 'recent' is
 // one flat newest-first list with the folder shown on each row; 'tasks'
@@ -655,7 +658,9 @@ function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
 }
 
 // Jira tasks: layout, chips, Link dialog, Task settings (tasks.js).
+const taskHooks = {}; // Task settings › Today's plan (plan.js fills it)
 const tasks = createTasks({
+  hooks: taskHooks,
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
@@ -670,6 +675,18 @@ const tasks = createTasks({
   },
 });
 
+// Today's plan: the Today button, its popup, the "Today's plan" filter (plan.js).
+const plan = createPlan({
+  api, el, icon, toast, tasks, placement, placedWhere, doneOpening,
+  skipPerms: () => $skipperms.checked,
+  openNewDialog: (preset) => openNewDialog(preset),
+  planChanged: () => {
+    paintPlanFilter();
+    if (activeFilter === 'plan' && selected.size === 0) render(lastSessions);
+  },
+});
+Object.assign(taskHooks, plan.hooks);
+
 function render(fetched) {
   tasks.closeMenu();
   lastSessions = fetched;
@@ -679,8 +696,12 @@ function render(fetched) {
   updateRunningChip();
 
   // The Running filter is applied here, not by the server, because the live
-  // set changes between fetches.
-  let sessions = activeFilter === 'running' ? fetched.filter((s) => liveOf(s)) : fetched;
+  // set changes between fetches. So is Today's plan (its states come from
+  // /api/plan).
+  let sessions = activeFilter === 'running' ? fetched.filter((s) => liveOf(s))
+    : activeFilter === 'plan' ? fetched.filter(plan.matches) : fetched;
+  // The tickets of the plan with no conversation can't show as rows: a strip says them.
+  if (activeFilter === 'plan') $list.appendChild(plan.strip());
   // So is the Jira status filter: statuses arrive after the list (/api/tasks).
   paintStatusFilter(sessions);
   const status = $statusFilter.value;
@@ -697,20 +718,22 @@ function render(fetched) {
 
   if (sessions.length === 0) {
     // The Tasks layout still shows its "From Jira" block.
-    if (viewMode === 'tasks' && tasks.queue()) tasks.render($list, []);
+    if (viewMode === 'tasks' && tasks.queue() && activeFilter !== 'plan') tasks.render($list, []);
     $list.appendChild(el('div', 'empty', hiddenByJira
       ? 'No conversation in the Jira filters that are on.'
       : status
         ? (tasks.statusLabel(status) === status ? `No conversation here whose task is “${status}”.` : 'Every conversation here is tied to a task.')
         : activeFilter === 'running'
           ? 'No conversation is open in a terminal right now.'
-          : 'No conversations found.'));
+          : activeFilter === 'plan'
+            ? (plan.hasList() ? 'No conversation of today\'s plan here yet.' : 'Today\'s plan has no list yet: open it to see why.')
+            : 'No conversations found.'));
     addHiddenLine();
     return;
   }
 
   if (viewMode === 'tasks') {
-    tasks.render($list, sessions);
+    tasks.render($list, sessions, activeFilter === 'plan' ? { plan: { groupOf: plan.groupOf, order: plan.order } } : {});
     addHiddenLine();
     updateSelectionBar();
     return;
@@ -1061,6 +1084,11 @@ async function refresh() {
     tasks.load().then((d) => {
       if (d && JSON.stringify(d) !== before && selected.size === 0) render(lastSessions);
     });
+    const planBefore = JSON.stringify(plan.data() && { ...plan.data(), checkedAt: 0 });
+    plan.load().then((d) => {
+      paintPlanFilter();
+      if (d && activeFilter === 'plan' && JSON.stringify({ ...d, checkedAt: 0 }) !== planBefore && selected.size === 0) render(lastSessions);
+    });
   } catch (err) {
     $list.innerHTML = '';
     $list.appendChild(el('div', 'empty err', `Error: ${err.message}`));
@@ -1155,6 +1183,14 @@ for (const w of $jfWraps) {
 }
 
 /** Chips and open panels follow the state; hidden while no filter is set up. */
+/** "Today's plan" shows in the filters only once it is set up (or a list was pasted). */
+function paintPlanFilter() {
+  const d = plan.data();
+  const on = !!(d && (d.configured || d.source));
+  for (const node of $filterbar.querySelectorAll('[data-fkey="plan"]')) node.classList.toggle('fb-na', !on);
+  if (!on && activeFilter === 'plan') setFilter('all');
+}
+
 function paintJiraFilter(sessions) {
   jfSessions = sessions;
   const opts = tasks.jiraFilterOptions(sessions);
@@ -1255,7 +1291,7 @@ function setActive(i) {
 function onListKeydown(e) {
   if (e.currentTarget !== $list.ownerDocument) return;
   // A dialog is up: its keys (Enter, Escape, `/` in a path) are its own.
-  if (!$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen()) return;
+  if (!$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen()) return;
   if (e.key === '/' && $list.ownerDocument.activeElement !== $search) {
     e.preventDefault();
     $search.focus();
@@ -1327,11 +1363,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'branch', 'status', 'jira', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'branch', 'status', 'jira', 'orphans', 'select'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
-const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', branch: 'git-branch', status: 'ticket', jira: 'ticket', orphans: 'folder', select: 'check' };
+const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', branch: 'git-branch', status: 'ticket', jira: 'ticket', orphans: 'folder', select: 'check' };
 
 function loadPinned() {
   try {
@@ -4741,6 +4777,7 @@ async function pinSessions() {
   bar.append(mainRow, toolRow);
   pipMove($search.closest('.search-wrap'), mainRow);
   pipMove($newBtn, mainRow);
+  pipMove(document.getElementById('plan-btn'), opts);
   pipMove($skipperms.closest('label'), opts);
   pipMove($fork.closest('label'), opts);
   pipMove($refresh, btns);
@@ -4759,7 +4796,7 @@ async function pinSessions() {
   pipMove($toast, doc.body);
   pipMove($modalOverlay, doc.body);
   pipMove($newOverlay, doc.body);
-  for (const o of tasks.overlays) pipMove(o, doc.body);
+  for (const o of [...tasks.overlays, ...plan.overlays]) pipMove(o, doc.body);
 
   pipPlaceholder = buildPipPlaceholder();
   pipMoved.find((m) => m.node === $views.sessions).mark.after(pipPlaceholder);
@@ -4829,7 +4866,7 @@ setInterval(() => {
     !$views.sessions.hidden &&
     selected.size === 0 &&
     // a re-render would close a menu the user has open (chip, routine, ticket ▾)
-    !tasks.menuOpen()
+    !tasks.menuOpen() && !plan.menuOpen()
   ) {
     refresh();
   }

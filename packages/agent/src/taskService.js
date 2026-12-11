@@ -86,12 +86,13 @@ export function createTaskService(deps = {}) {
   }
 
   /**
-   * Keys worth asking Jira about: those of conversations touched in the last
-   * 90 days (most recent first, at most 150), plus parents not seen yet.
+   * Keys worth asking Jira about: `extra` (today's plan), then those of
+   * conversations touched in the last 90 days (most recent first, at most
+   * 150), plus parents not seen yet.
    */
-  function wantedKeys(sessions) {
+  function wantedKeys(sessions, extra = []) {
     const cutoff = now() - 90 * 86400_000;
-    const keys = [];
+    const keys = [...new Set(extra)].slice(0, 100);
     for (const s of [...sessions].sort((a, b) => b.mtime - a.mtime)) {
       const k = s.task && s.task.key;
       if (k && s.mtime >= cutoff && !keys.includes(k)) keys.push(k);
@@ -188,7 +189,7 @@ export function createTaskService(deps = {}) {
   async function ensureFresh(settings, sessions, opts = {}) {
     const ttl = settings.refreshMinutes * 60_000;
     const waits = [];
-    const keys = wantedKeys(sessions);
+    const keys = wantedKeys(sessions, opts.extraKeys);
     if (opts.key && settings.refreshOnIdle && now() - (jira.keysAt.get(opts.key) || 0) > 30_000) {
       waits.push(refreshJira(settings, [opts.key]));
     } else if (opts.force || now() - jira.at > ttl || keys.some((k) => !jira.issues.has(k) && !jira.keysAt.has(k))) {
@@ -358,6 +359,12 @@ export function createTaskService(deps = {}) {
     return (r && Array.isArray(r.issues) && r.issues.find((i) => i.key === key)) || null;
   }
 
+  /** The task a key rolls up into (a sub-task's parent, as Jira says). */
+  const rollupOf = (key) => {
+    const i = jira.issues.get(key);
+    return i && i.subtask && i.parent ? i.parent.key : key;
+  };
+
   /**
    * The /api/tasks answer.
    * @param {import('@csm/core').Session[]} sessions  the full scan
@@ -367,10 +374,6 @@ export function createTaskService(deps = {}) {
     recordHistory(sessions);
     const finishedList = settings.finishedStatuses.map((x) => x.toLowerCase());
     const isFinished = (status) => !!status && finishedList.includes(status.toLowerCase());
-    const rollupOf = (key) => {
-      const i = jira.issues.get(key);
-      return i && i.subtask && i.parent ? i.parent.key : key;
-    };
 
     /** @type {Map<string, { keys: Set<string>, sessions: any[] }>} */
     const groups = new Map();
@@ -531,6 +534,11 @@ export function createTaskService(deps = {}) {
   return {
     ensureFresh,
     info,
+    rollupOf,
+    /** A key's Jira issue as last read (null when not read). */
+    issueOf: (key) => jira.issues.get(key) || null,
+    /** Jira read state, for the plan popup. */
+    jiraState: () => ({ at: jira.at || null, error: jira.error, refreshing: !!jira.running }),
     preview,
     statusOf,
     githubStatus,

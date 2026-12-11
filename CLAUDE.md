@@ -22,13 +22,15 @@ packages/
                          folderPicker.js), Jira tasks (settings.js,
                          tasks.js, branchHistory.js, jira.js, secrets.js,
                          github.js, nextStep.js), "From Jira" queue
-                         (queue.js), terminal colours (terminalTheme.js),
+                         (queue.js), Today's plan (plan.js),
+                         terminal colours (terminalTheme.js),
                          update check (update.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
                          tasks.js = Tasks layout, task chips, Link + Task
-                         settings dialogs (ES module imported by app.js)
+                         settings dialogs (ES module imported by app.js);
+                         plan.js = Today's plan popup + filter
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js)
 ```
@@ -414,6 +416,60 @@ conversation yet, each with a button that starts one. Verified on real data:
 - **The page's 15s auto-refresh re-rendered the list and closed any open
   menu** (ticket ▾, task chip, routine ▾) — it now skips while
   `tasks.menuOpen()`.
+
+## Today's plan (`core/plan.js`, `agent/src/planService.js`, `ui/public/plan.js`)
+
+The tickets the user listed for the day (a morning post written as a
+Markdown file), checked against the conversations: which have none, which
+are open, which were worked on today. **Read only** — csm never writes or
+posts the list. Verified on a real 20-ticket list:
+- **Source:** Task settings › Today's plan › files (`plan.files`, ≤ 5,
+  full `.md` / `.txt` paths only, `{date}` = local YYYY-MM-DD, `~` =
+  home, ≤ 256 KB). The **first file that exists** today is read (e.g. the
+  posted copy before the draft). None → the popup offers **Paste today's
+  list** (csm-state `planDay.paste`, kept until midnight).
+- **Parser** (`parsePlan`): a list line (`N.` / `N)` / `-` `*` `+` `•`)
+  that **starts** with a configured task key is a ticket; a bulleted one
+  after a numbered one is its sub-ticket. The list ends at the first
+  non-list line ending in `:` (`Off my list:`); keys after it are
+  `after`, keys further in a line are `mentions` — neither counts (the
+  footer names them). `: NN%` → pct, text after `Today:` → shown under
+  the ticket, a leading `(…)` is dropped from the summary.
+- **State** (`planStates`): `live` (waiting > busy > idle) › `today`
+  (a conversation of the ticket active since local midnight) › `old` ›
+  `none`. A ticket's conversations = filed under it or rolled up into it,
+  **or any key in its branch / cwd history** (same `sessionKeys` as the
+  queue), plus its sub-tickets' (per the list, not Jira), plus the one
+  marked **Done in another conversation**. "Not started" = `none` + `old`.
+- **Marks for today only** (`planDay` in csm-state, reset by date):
+  **Nothing for me today** (parked: not counted) and **Done in another
+  conversation** (a scanned session id, picked from today's / live ones).
+- **Start** = the task command (`taskCommand`, `buildFirstCommand` kind
+  `todo`) in a new session named `KEY summary`, in the folder the command
+  was last started in (`startFolder`); none → 409 `needNew` → the New
+  session dialog, preset. `/api/plan/start` takes only a key that is in
+  today's list; the command is built by the agent.
+- Jira: the list's keys are added to the batch `/api/tasks` already asks
+  for (`extraKeys`, ≤ 100), so the popup has status, type and priority.
+- **UI:** Today button (count = not started; hidden until set up or a list
+  was pasted, or by `plan.showButton`), the popup (container query
+  `@container plan (max-width: 640px)` for the 440–480px windows: state
+  badge on line 2, sub-tickets folded past 3), and the **Today's plan**
+  filter (client-side like Running: a strip names the tickets with no
+  conversation; in the Tasks layout the groups follow the list's order
+  with a `Today #n` tag).
+- **Header ≤ 600px** (browser only, not PiP / widget): `.actions` →
+  `display: contents` + `order`: search + New session, then Today, the
+  switches and the tools (101px, was 123px with the Today button added).
+  ≤ 400px: Today and New session show only their icon.
+- **Widget:** menu item **Today's plan (N not started)…** (`/api/plan?summary=1`)
+  → panel + `widget:plan`. **Remind me at HH:MM** (`plan.remind`): checked
+  every minute, one notification a day when tickets still have no
+  conversation; click → the popup.
+- **Testing the widget menu:** stub `Menu.buildFromTemplate` only for the
+  button's template. Replacing it outright breaks Electron's start-up
+  default menu ("Invalid menu" error dialog on screen). Stub
+  `Notification.prototype.show` so no real toast appears.
 
 ## Terminal colours (`core/terminalTheme.js`)
 

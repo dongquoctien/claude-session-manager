@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('csmDesktop', {
     placeRect: () => ipcRenderer.invoke('widget:place-rect'),
     onPanel: (fn) => { ipcRenderer.on('widget:panel', (_e, s) => fn(s)); },
     onTheme: (fn) => { ipcRenderer.on('widget:theme', () => fn()); },
+    // the button's menu / the reminder: Today's plan
+    onPlan: (fn) => { ipcRenderer.on('widget:plan', () => fn()); },
     // the button's menu: "New session…" / a routine with no session yet
     onNewSession: (fn) => { ipcRenderer.on('widget:new-session', (_e, preset) => fn(preset || {})); },
     // peek (hover preview)
