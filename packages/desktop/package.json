@@ -1,6 +1,6 @@
 {
   "name": "@csm/desktop",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "description": "csm desktop — Electron wrapper around the local agent + web UI.",
   "author": "dongquoctien",
@@ -12,9 +12,9 @@
     "dist": "electron-builder --win --x64"
   },
   "dependencies": {
-    "@csm/agent": "0.6.1",
-    "@csm/core": "0.6.1",
-    "@csm/ui": "0.6.1"
+    "@csm/agent": "0.6.2",
+    "@csm/core": "0.6.2",
+    "@csm/ui": "0.6.2"
   },
   "devDependencies": {
     "electron": "^42.2.0",
