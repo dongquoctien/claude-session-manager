@@ -792,14 +792,20 @@ function jiraHiddenLine(n) {
 // --- actions --------------------------------------------------------------
 
 let toastTimer;
+const TOAST_ICONS = { ok: 'circle-check', warn: 'alert', err: 'alert' };
 /**
  * Show a toast. Optional action = { label, fn } renders a button (e.g. Undo)
  * and keeps the toast up longer.
+ * @param {string} msg
+ * @param {'ok'|'warn'|'err'} [kind]
+ * @param {{ label: string, fn: Function }|null} [action]
+ * @param {string} [iconName]  instead of the kind's icon
  */
-function toast(msg, kind = 'ok', action = null) {
+function toast(msg, kind = 'ok', action = null, iconName = null) {
   clearTimeout(toastTimer);
   $toast.replaceChildren();
-  $toast.appendChild(el('span', null, msg));
+  $toast.appendChild(icon(iconName || TOAST_ICONS[kind] || 'circle-check', 'toast-icon'));
+  $toast.appendChild(el('span', 'toast-msg', msg));
   if (action) {
     const btn = el('button', 'toast-action', action.label);
     btn.addEventListener('click', () => {
@@ -812,6 +818,15 @@ function toast(msg, kind = 'ok', action = null) {
   toastTimer = setTimeout(() => {
     $toast.className = 'toast';
   }, action ? 6000 : 3500);
+}
+
+/** A title short enough for a toast: cut at a word, about `max` characters. */
+function shortTitle(t, max = 70) {
+  const s = String(t || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,.;:–—-]+$/, '')}…`;
 }
 
 /** Toast text when a conversation is already open but can't be brought up. */
@@ -913,18 +928,18 @@ async function doDelete(s, rowEl) {
   try {
     await deleteSessionReq(s.id, s.projectSlug);
     rowEl.remove(); // immediate visual feedback
-    toast(`Moved “${s.title}” to trash`, 'warn', {
+    toast(`Moved to trash: “${shortTitle(s.title)}”`, 'warn', {
       label: 'Undo',
       fn: async () => {
         try {
           await restoreSessionReq(s.id);
-          toast(`Restored “${s.title}”`, 'ok');
+          toast(`Restored “${shortTitle(s.title)}”`, 'ok');
           refresh();
         } catch (err) {
           toast(`Undo failed: ${err.message}`, 'err');
         }
       },
-    });
+    }, 'trash');
   } catch (err) {
     toast(`Failed to delete: ${err.message}`, 'err');
   }
@@ -997,7 +1012,7 @@ async function doDeleteBulk() {
     const msg = r.failed > 0
       ? `Moved ${r.deleted} to trash · ${r.failed} failed`
       : `Moved ${r.deleted} to trash`;
-    toast(msg, r.failed > 0 ? 'warn' : 'warn', {
+    toast(msg, 'warn', {
       label: 'Undo',
       fn: async () => {
         try {
@@ -1008,7 +1023,7 @@ async function doDeleteBulk() {
           toast(`Undo failed: ${err.message}`, 'err');
         }
       },
-    });
+    }, 'trash');
   } catch (err) {
     toast(`Bulk delete failed: ${err.message}`, 'err');
   }
@@ -4162,6 +4177,7 @@ const $newStart = document.getElementById('new-start');
 const $newCancel = document.getElementById('new-cancel');
 const $newTask = document.getElementById('new-task');
 const $newTaskList = document.getElementById('new-task-list');
+const $newTaskToggle = document.getElementById('new-task-toggle');
 const $newTaskInfo = document.getElementById('new-task-info');
 const $newRecentNote = document.getElementById('new-recent-note');
 const $newFc = document.getElementById('new-fc');
@@ -4169,6 +4185,10 @@ const $newFcOn = document.getElementById('new-fc-on');
 const $newFcText = document.getElementById('new-fc-text');
 let newPreset = {};      // { firstCommand, firstCommandText } from a routine / next-step button
 let newAutoName = '';    // the Name we filled in from the task (replaced while it is unchanged)
+// A key typed in Task that is in no list: looked up in Jira (GET, cache first,
+// /api/task/preview) for its summary + status. key → { issue } | { error }.
+const newLookups = new Map();
+let newLookupTimer = null;
 
 const NEW_RECENT_SHOWN = 8;
 const LAST_FOLDER_KEY = 'csm-new-last-folder';
@@ -4178,6 +4198,9 @@ let newActive = -1;      // keyboard highlight in that list
 let newPicking = false;  // the native folder dialog is open
 let newStarting = false; // a /api/new request is in flight
 let newKeyDoc = null;    // document the dialog's key handler is bound on
+let taskOpts = [];       // [{ key, summary, status }] the Task list offers
+let taskShown = [];      // the ones listed now (filtered by what is typed)
+let taskActive = -1;     // keyboard highlight in that list
 
 function lastFolder() {
   try { return localStorage.getItem(LAST_FOLDER_KEY) || ''; } catch (e) { return ''; }
@@ -4224,26 +4247,116 @@ function newTaskKey() {
  */
 function newFirstCommand() {
   if (!$newFcOn.checked) return null;
+  return plannedFirstCommand();
+}
+
+/** The first command whether or not its box is ticked (the preview shows it). */
+function plannedFirstCommand() {
   if (newPreset.firstCommand) return { ...newPreset.firstCommand, text: newPreset.firstCommandText || '' };
   const key = newTaskKey();
+  // A ticket of a saved Jira filter: that filter's command, like its button
+  // in "From Jira" (a VOC filter's command for a VOC ticket).
+  const j = key && tasks.jiraTicket(key);
+  if (j && j.command) return { kind: 'filter', id: j.filter, key, text: j.command };
   const tpl = tasks.info() && tasks.info().taskCommand;
   if (!key || !tpl) return null;
   return { kind: 'todo', text: tpl.replaceAll('{key}', key) };
 }
 
-function paintNewFc() {
+/**
+ * The task key sent with Start: only a key of the projects in Task settings
+ * can be filed under (the agent refuses others). A ticket of another project
+ * from a Jira filter still starts with its command, just not filed.
+ */
+function newLinkKey() {
   const key = newTaskKey();
-  const tpl = tasks.info() && tasks.info().taskCommand;
-  const text = newPreset.firstCommand ? newPreset.firstCommandText : key && tpl ? tpl.replaceAll('{key}', key) : '';
+  const j = key && tasks.jiraTicket(key);
+  return j && !j.linkable ? null : key;
+}
+
+function paintNewFc() {
+  const fc = plannedFirstCommand();
+  const text = fc ? fc.text : '';
   $newFc.hidden = !text;
   $newFcText.textContent = text || '';
+}
+
+// --- Task list: key + status on one line, the summary under it --------------
+
+/** Tasks matching what is typed; all of them when it is empty or a listed key. */
+function matchingTasks() {
+  const q = $newTask.value.trim().toLowerCase();
+  if (!q || taskOpts.some((o) => o.key.toLowerCase() === q)) return taskOpts;
+  return taskOpts.filter((o) => o.key.toLowerCase().includes(q) || String(o.summary || '').toLowerCase().includes(q));
+}
+
+function setTaskActive(i) {
+  taskActive = taskShown.length ? Math.max(-1, Math.min(i, taskShown.length - 1)) : -1;
+  [...$newTaskList.children].forEach((li, idx) => {
+    li.classList.toggle('active', idx === taskActive);
+    if (idx === taskActive) li.scrollIntoView({ block: 'nearest' });
+  });
+  if (taskActive >= 0) $newTask.setAttribute('aria-activedescendant', `new-task-opt-${taskActive}`);
+  else $newTask.removeAttribute('aria-activedescendant');
+}
+
+function renderTaskList() {
+  taskShown = matchingTasks();
+  const cur = newTaskKey();
+  $newTaskList.replaceChildren(...taskShown.map((o, i) => {
+    const li = el('li', 'combo-item');
+    li.id = `new-task-opt-${i}`;
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', String(o.key === cur));
+    if (o.key === cur) li.classList.add('picked');
+    li.title = o.summary ? `${o.key} — ${o.summary}` : o.key;
+    const top = el('div', 'combo-top');
+    top.appendChild(el('span', 'combo-key', o.key));
+    top.append(...tasks.optionBadges(o));
+    li.appendChild(top);
+    if (o.summary) li.appendChild(el('div', 'combo-sub', o.summary));
+    li.addEventListener('mousemove', () => { if (taskActive !== i) setTaskActive(i); });
+    return li;
+  }));
+  if (!taskShown.length) {
+    const fromJira = taskOpts.some((o) => o.jira);
+    $newTaskList.appendChild(el('li', 'combo-empty', taskOpts.length
+      ? `None of your tasks${fromJira ? ' or Jira filter tickets' : ''} matches — the key is used as typed.`
+      : 'No open tasks yet — type a key such as ABC-123.'));
+  }
+  taskActive = -1;
+}
+
+function openTaskList() {
+  if (!taskOpts.length && !$newTask.value.trim()) return closeTaskList();
+  renderTaskList();
+  $newTaskList.hidden = false;
+  $newTask.setAttribute('aria-expanded', 'true');
+}
+
+function closeTaskList() {
+  $newTaskList.hidden = true;
+  $newTask.setAttribute('aria-expanded', 'false');
+  $newTask.removeAttribute('aria-activedescendant');
+  taskActive = -1;
+}
+
+function pickTask(o) {
+  $newTask.value = o.key;
+  closeTaskList();
+  onNewTask();
+  $newFolder.focus();
 }
 
 /** Task picked: show its status + summary, folders of the task first, fill Name. */
 function onNewTask() {
   const key = newTaskKey();
-  const opt = key && tasks.taskOptions().find((o) => o.key === key);
-  const pill = key && tasks.pillFor(key);
+  const opt = key && (taskOpts.find((o) => o.key === key) || tasks.taskOptions().find((o) => o.key === key));
+  const j = key && tasks.jiraTicket(key);
+  const looked = key && !opt ? newLookups.get(key) : null;
+  const issue = looked && looked.issue;
+  const summary = opt ? opt.summary : issue ? issue.summary : '';
+  const pill = key && (tasks.optionPill(key) || (issue && issue.status ? tasks.pill(issue) : null));
   $newTaskInfo.replaceChildren();
   if (!$newTask.value.trim()) {
     $newTaskInfo.textContent = 'Leave empty for a session without a task.';
@@ -4251,9 +4364,17 @@ function onNewTask() {
     $newTaskInfo.textContent = 'Type a task key such as ABC-123.';
   } else {
     if (pill) $newTaskInfo.append(pill, ' ');
-    $newTaskInfo.append(opt ? opt.summary : `${key} — linked to the new session right away.`);
+    if (summary) $newTaskInfo.append(summary);
+    else if (looked && looked.error) $newTaskInfo.append(`${key}: ${looked.error}`);
+    else if (looked && tasks.info() && tasks.info().configured && tasks.info().configured.jira) {
+      $newTaskInfo.append(`${key} — Jira has no such issue (or your token can't see it); it is still linked as typed.`);
+    } else $newTaskInfo.append(`${key} — linked to the new session right away.`);
+    if (j) $newTaskInfo.append(` · From Jira: ${j.filterName}${j.linkable ? '' : ' (not filed: its project is not in Task settings)'}`);
+    // Only once no entry of the list matches: "ELS-51" on the way to
+    // ELS-5165 is a real key too, but the list still offers the right one.
+    if (!opt && !looked && !matchingTasks().length) lookUpNewTask(key);
   }
-  const auto = key ? `${key}${opt && opt.summary && !opt.summary.startsWith(key) ? ` ${opt.summary}` : ''}`.slice(0, 80) : '';
+  const auto = key ? `${key}${summary && !summary.startsWith(key) ? ` ${summary}` : ''}`.slice(0, 80) : '';
   if (!$newName.value.trim() || $newName.value === newAutoName) {
     $newName.value = auto;
     newAutoName = auto;
@@ -4261,6 +4382,23 @@ function onNewTask() {
   renderNewRecent();
   paintNewFc();
   updateNewCmd();
+}
+
+/** Look a typed key up in Jira once it stops changing; repaint if it is still the key. */
+function lookUpNewTask(key) {
+  clearTimeout(newLookupTimer);
+  newLookupTimer = setTimeout(async () => {
+    if (newTaskKey() !== key || newLookups.has(key)) return;
+    let got;
+    try {
+      const r = await api(`/api/task/preview?key=${encodeURIComponent(key)}`);
+      got = { issue: r.issue || null };
+    } catch (err) {
+      got = { error: /not a task key/i.test(err.message) ? 'its project is not one of the task keys in Task settings, so Start would refuse it.' : err.message };
+    }
+    newLookups.set(key, got);
+    if (!$newOverlay.hidden && newTaskKey() === key) onNewTask();
+  }, 300);
 }
 
 function chooseRecent(f) {
@@ -4339,12 +4477,9 @@ async function openNewDialog(preset = {}) {
   newAutoName = '';
   $newTask.value = preset.taskKey || '';
   $newFcOn.checked = true;
-  $newTaskList.replaceChildren(...tasks.taskOptions().map((o) => {
-    const opt = document.createElement('option');
-    opt.value = o.key;
-    opt.label = `${o.status ? `[${o.status}] ` : ''}${o.summary}`;
-    return opt;
-  }));
+  taskOpts = tasks.taskOptions();
+  newLookups.clear();
+  closeTaskList();
   $newSkip.checked = $skipperms.checked; // same default as Open
   onNewTask();
   $newOverlay.hidden = false;
@@ -4363,6 +4498,7 @@ async function openNewDialog(preset = {}) {
 }
 
 function closeNewDialog() {
+  closeTaskList();
   $newOverlay.hidden = true;
   if (newKeyDoc) newKeyDoc.removeEventListener('keydown', onNewKey);
   newKeyDoc = null;
@@ -4382,7 +4518,34 @@ $newFolder.addEventListener('keydown', (e) => {
   }
 });
 $newName.addEventListener('input', updateNewCmd);
-$newTask.addEventListener('input', onNewTask);
+$newTask.addEventListener('input', () => { onNewTask(); openTaskList(); });
+$newTask.addEventListener('click', () => { if ($newTaskList.hidden) openTaskList(); });
+$newTask.addEventListener('keydown', (e) => {
+  const open = !$newTaskList.hidden;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!open) { openTaskList(); if (e.key === 'ArrowUp') setTaskActive(taskShown.length - 1); return; }
+    setTaskActive(e.key === 'ArrowDown' ? taskActive + 1 : (taskActive === -1 ? taskShown.length - 1 : taskActive - 1));
+  } else if (e.key === 'Enter' && open && taskShown[taskActive]) {
+    e.preventDefault(); // pick it; Enter with nothing highlighted submits the form
+    pickTask(taskShown[taskActive]);
+  } else if (e.key === 'Escape' && open) {
+    e.preventDefault();
+    e.stopPropagation(); // close the list, not the dialog
+    closeTaskList();
+  }
+});
+// Leaving the field closes the list (a click on it lands first: see mousedown).
+$newTask.addEventListener('blur', () => closeTaskList());
+$newTaskList.addEventListener('mousedown', (e) => {
+  e.preventDefault(); // keep the focus (and the list) while clicking in it
+  const li = e.target.closest('.combo-item');
+  if (li) pickTask(taskShown[[...$newTaskList.children].indexOf(li)]);
+});
+$newTaskToggle.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  if ($newTaskList.hidden) { $newTask.focus(); openTaskList(); } else closeTaskList();
+});
 $newFcOn.addEventListener('change', updateNewCmd);
 $newSkip.addEventListener('change', updateNewCmd);
 $newCancel.addEventListener('click', closeNewDialog);
@@ -4440,7 +4603,7 @@ $newForm.addEventListener('submit', async (e) => {
         cwd,
         name: $newName.value,
         skipPermissions: $newSkip.checked,
-        ...(newTaskKey() ? { taskKey: newTaskKey() } : {}),
+        ...(newLinkKey() ? { taskKey: newLinkKey() } : {}),
         ...(newFirstCommand() ? { firstCommand: (({ text, ...fc }) => fc)(newFirstCommand()) } : {}),
         ...(await placement()),
       }),

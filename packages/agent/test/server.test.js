@@ -341,3 +341,38 @@ test('delete-bulk requires the token (401)', async () => {
   });
   assert.equal(r.status, 401);
 });
+
+test('terminal tab bar: follow / put back edits only the given settings.json, remembers the old theme', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-wt-tab-'));
+  const file = path.join(dir, 'settings.json');
+  const original = '{\n    // mine\n    "theme": "light",\n    "themes": []\n}\n';
+  fs.writeFileSync(file, original);
+  const { server: s2 } = createServer({ token: TOKEN, cacheMs: 0, installSchemes: false, wtSettingsFiles: [file] });
+  await new Promise((r) => s2.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${s2.address().port}`;
+  const post = (body) => fetch(`${url}/api/terminal/tabbar`, { method: 'POST', headers: { 'x-csm-token': TOKEN, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post({ follow: 'yes' })).status, 400, 'follow must be a boolean');
+    assert.equal((await fetch(`${url}/api/terminal/tabbar`, { method: 'POST', body: '{"follow":true}' })).status, 401);
+
+    const on = await post({ follow: true });
+    assert.equal(on.status, 200);
+    const onBody = await on.json();
+    assert.equal(onBody.tabBar.follows, true);
+    assert.match(fs.readFileSync(file, 'utf8'), /\/\/ mine\n {4}"theme": "CSM Follow"/, 'edited in place, comment kept');
+    assert.equal(fs.readFileSync(`${file}.csm-backup`, 'utf8'), original);
+    const st = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'csm-state.json'), 'utf8'));
+    assert.equal(st.wtThemeBefore[file], 'light');
+
+    await post({ follow: true }); // again: the remembered theme stays "light", not ours
+    const settings = await (await fetch(`${url}/api/settings`, { headers: { 'x-csm-token': TOKEN } })).json();
+    assert.equal(settings.terminal.tabBar.follows, true);
+
+    const off = await (await post({ follow: false })).json();
+    assert.equal(off.tabBar.follows, false);
+    assert.match(fs.readFileSync(file, 'utf8'), /"theme": "light"/, 'the old theme is back');
+  } finally {
+    s2.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

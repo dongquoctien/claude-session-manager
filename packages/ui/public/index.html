@@ -553,9 +553,17 @@
         <h2 id="new-title">New session</h2>
       </div>
       <label class="field-label" for="new-task">Task <span class="field-opt">(optional)</span></label>
-      <input id="new-task" class="field-input mono" type="text" spellcheck="false" list="new-task-list"
-             placeholder="ABC-123 — pick one of your tasks or type a key" />
-      <datalist id="new-task-list"></datalist>
+      <!-- Not a <datalist>: Chromium draws its options as value + label in one
+           line, and a long Jira summary ran over the key. -->
+      <div class="combo">
+        <input id="new-task" class="field-input mono" type="text" spellcheck="false"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="new-task-list"
+               placeholder="ABC-123 — pick one of your tasks or type a key" />
+        <button type="button" id="new-task-toggle" class="combo-toggle" tabindex="-1" aria-label="Your tasks" title="Your tasks">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+        </button>
+        <ul id="new-task-list" class="combo-list" role="listbox" aria-label="Your tasks" hidden></ul>
+      </div>
       <div id="new-task-info" class="hint new-task-info">Leave empty for a session without a task.</div>
       <label class="field-label" for="new-folder">Folder</label>
       <div class="new-folder-row">
@@ -770,7 +778,7 @@
 
       <section class="set-sec" id="set-term-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-palette"/></svg> Terminal colours</h3>
-        <p class="desc">Colours of the Windows Terminal tab csm opens or resumes a conversation in. csm's own schemes are added to Windows Terminal as a fragment: your settings.json is not touched.</p>
+        <p class="desc">Colours of the Windows Terminal tab csm opens or resumes a conversation in. csm's own schemes are added to Windows Terminal as a fragment: your settings.json is changed only by the Tab bar button below.</p>
         <div class="set-grid set-term">
           <div>
             <label class="field-label" for="set-term">Colours</label>
@@ -794,6 +802,11 @@
         </div>
         <datalist id="set-term-schemes"></datalist>
         <div id="set-term-state" class="hint"></div>
+        <div id="set-term-tabbar" class="set-term-tabbar" hidden>
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg>
+          <div class="grow"><b>Tab bar.</b> <span id="set-term-tabbar-text"></span></div>
+          <button type="button" id="set-term-tabbar-btn" class="btn btn-ghost"></button>
+        </div>
       </section>
 
       <section class="set-sec">

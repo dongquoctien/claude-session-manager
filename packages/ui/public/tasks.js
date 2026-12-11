@@ -1445,10 +1445,51 @@ export function createTasks(ctx) {
 
   // --------------------------------------- settings: terminal + trash
 
+  /**
+   * Windows Terminal's tab bar: drawn from its theme (one for all its
+   * windows), not from a tab's colours — csm can switch it to its theme
+   * "CSM Follow", whose tab bar takes the colour of the terminal in front.
+   * @param {{ follows: boolean, files: { path: string, follows: boolean, theme: *, error?: string }[] }|null} tb
+   */
+  function paintTabBar(tb) {
+    const row = $('set-term-tabbar');
+    row.hidden = !tb || !tb.files || !tb.files.length;
+    if (row.hidden) return;
+    const text = $('set-term-tabbar-text');
+    const btn = $('set-term-tabbar-btn');
+    const other = tb.files.find((f) => !f.follows) || tb.files[0];
+    const themeName = (v) => (v == null ? 'dark' : typeof v === 'string' ? v : 'as Windows');
+    const broken = tb.files.find((f) => f.error);
+    row.classList.toggle('on', tb.follows);
+    if (tb.follows) {
+      text.textContent = 'It takes the colour of the terminal in front: light above a light one, dark above a dark one (Windows Terminal theme “CSM Follow”, in all its windows).';
+      btn.textContent = 'Put the old theme back';
+    } else {
+      text.textContent = `Windows Terminal draws it from its theme (“${themeName(other.theme)}” now), the same in all its windows, so it doesn't change with a tab's colours. `
+        + 'csm can set a theme whose tab bar takes the colour of the terminal in front. It edits Windows Terminal\'s settings.json for that and keeps a copy as settings.json.csm-backup.';
+      btn.textContent = 'Make it follow the terminal';
+    }
+    if (broken) text.textContent += ` Couldn't read ${broken.path}: ${broken.error}`;
+    btn.disabled = false;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      setSetError('');
+      try {
+        const r = await api('/api/terminal/tabbar', { method: 'POST', body: JSON.stringify({ follow: !tb.follows }) });
+        paintTabBar(r.tabBar);
+        toast(r.tabBar.follows ? 'The tab bar of Windows Terminal follows the terminal colours now' : 'Windows Terminal has its old theme back', 'ok');
+      } catch (err) {
+        setSetError(`Couldn't change Windows Terminal's theme: ${err.message}`);
+        btn.disabled = false;
+      }
+    };
+  }
+
   function paintTerminal(t) {
     const box = $('set-term-state');
     box.replaceChildren();
     $('set-term-sec').classList.toggle('na', !t || !t.wt);
+    paintTabBar(t && t.wt ? t.tabBar : null);
     if (!t || !t.wt) {
       box.append(el('span', null, 'Windows Terminal is not installed here: terminals keep their own colours.'));
       return;
@@ -1708,7 +1749,43 @@ export function createTasks(ctx) {
 
   // ------------------------------------------------- new-session helpers
 
-  /** Active (not finished) tasks, most recent first: for the New session field. */
+  /**
+   * A ticket of the saved Jira filters ("From Jira", last read), also the
+   * ones folded away — except another team's project (skipProjects).
+   * @returns {{ key: string, summary: string, status: string|null,
+   *   statusCategory?: string, filter: string, filterName: string,
+   *   command: string|null, linkable: boolean, due: string|null,
+   *   dueLabel: { text: string, cls: string }|null }|null}
+   */
+  function jiraTicket(key) {
+    const q = queueOf();
+    if (!q || !key) return null;
+    const it = [...(q.items || []), ...(q.others || [])].find((x) => x.key === key && x.why !== 'skipped');
+    if (!it) return null;
+    const names = shortNames(q.filters.map((f) => f.name));
+    const i = q.filters.findIndex((f) => f.id === it.filter);
+    return {
+      key: it.key,
+      summary: it.summary || '',
+      status: it.status || null,
+      statusCategory: it.statusCategory,
+      filter: it.filter,
+      filterName: i >= 0 ? names[i] : it.filter,
+      command: it.command || null,
+      linkable: !!it.linkable,
+      due: it.due || null,
+      dueLabel: it.dueLabel || null,
+    };
+  }
+
+  /**
+   * The New session dialog's Task list: active (not finished) tasks that have
+   * conversations, most recent first, then the tickets of the saved Jira
+   * filters that are not among them, in the "From Jira" order (due date,
+   * priority, filter). A ticket with no conversation yet is what a new
+   * session is most often for, and it used to be missing: typing its key
+   * said "None of your tasks matches".
+   */
   function taskOptions() {
     const seen = new Map();
     for (const s of ctx.allSessions().slice().sort((a, b) => b.mtime - a.mtime)) {
@@ -1718,7 +1795,50 @@ export function createTasks(ctx) {
       if (t && t.finished) continue;
       seen.set(k, { key: k, summary: (t && t.issue && t.issue.summary) || s.title, status: t && t.issue ? t.issue.status : null });
     }
-    return [...seen.values()].slice(0, 30);
+    const out = [...seen.values()].slice(0, 30);
+    const q = queueOf();
+    if (q) {
+      const listed = new Set(out.map((o) => o.key));
+      for (const it of [...(q.items || []), ...(q.others || [])]) {
+        if (listed.has(it.key) || it.why === 'skipped') continue;
+        listed.add(it.key);
+        const j = jiraTicket(it.key);
+        if (j) out.push({ key: j.key, summary: j.summary, status: j.status, jira: j });
+      }
+    }
+    return out;
+  }
+
+  /** Jira status pill of a key: its task's, else the ticket's in a Jira filter. */
+  function optionPill(key) {
+    const p = issueOf(rollupOf(key));
+    if (p && p.status) return pill(p);
+    const j = jiraTicket(key);
+    return j && j.status ? pill({ status: j.status, statusCategory: j.statusCategory }) : null;
+  }
+
+  /**
+   * A Task list entry's "From Jira" filter tag and due date, then its status
+   * pill (pushed to the right).
+   * @param {{ key: string, jira?: ReturnType<typeof jiraTicket> }} o
+   * @returns {Node[]}
+   */
+  function optionBadges(o) {
+    const out = [];
+    const j = o.jira || null;
+    if (j) {
+      const f = ((queueOf() || {}).filters || []).find((x) => x.id === j.filter);
+      if (f) out.push(filterTag(f, j.filterName));
+      if (j.dueLabel) {
+        const d = el('span', `q-due ${j.dueLabel.cls}`);
+        d.append(icon('calendar-check'), el('span', null, j.dueLabel.text));
+        d.title = `Jira due date: ${j.due}`;
+        out.push(d);
+      }
+    }
+    const p = optionPill(o.key);
+    if (p) out.push(p);
+    return out;
   }
 
   /** Folders of a task's conversations (newest first). */
@@ -1806,6 +1926,9 @@ export function createTasks(ctx) {
     openLink,
     openSettings,
     taskOptions,
+    jiraTicket,
+    optionPill,
+    optionBadges,
     taskFolders,
     issueOf,
     rollupOf,
@@ -1823,6 +1946,8 @@ export function createTasks(ctx) {
     fitMenu,
     menuOpen: () => !!(openMenu && openMenu.menu.isConnected),
     statusOf: (key) => { const i = issueOf(rollupOf(key)); return i ? i.status : null; },
+    /** A status pill for an issue (`{ status, statusCategory }`). */
+    pill,
     /** The status pill of a task (colour from Task settings), or null. */
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },
     overlays: [$linkOverlay, $setOverlay],

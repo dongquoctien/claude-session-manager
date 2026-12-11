@@ -696,32 +696,44 @@ html, body {
 .empty.err { color: var(--err); }
 
 /* --- toast --- */
+/* Centred by left + right + auto margins, NOT left: 50% + translate(-50%):
+   a fixed box at left: 50% may only be half the window wide, so in the
+   widget's 440px card the text was squeezed into a ~150px column. */
 .toast {
   position: fixed;
-  left: 50%;
+  left: 16px;
+  right: 16px;
   bottom: 24px;
-  transform: translate(-50%, 20px);
+  margin: 0 auto;
+  width: fit-content;
+  max-width: 540px;
+  transform: translateY(12px);
   display: flex;
-  align-items: center;
-  gap: 14px;
+  align-items: flex-start;
+  gap: 10px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--ok);
-  border-radius: 8px;
-  padding: 11px 16px;
-  max-width: 540px;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
   white-space: pre-line;
+  overflow-wrap: anywhere;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.18s, transform 0.18s;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  z-index: 120;
 }
-.toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-.toast.ok { border-left-color: var(--ok); }
-.toast.warn { border-left-color: var(--warn); }
-.toast.err { border-left-color: var(--err); }
+.toast.show { opacity: 1; transform: none; pointer-events: auto; }
+.toast-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--ok-fg); }
+.toast.warn .toast-icon { color: var(--warn-fg); }
+.toast.err .toast-icon { color: var(--err-fg); }
+.toast-msg { flex: 1 1 auto; min-width: 0; }
 .toast-action {
   flex: none;
+  align-self: center;
   background: transparent;
   border: 1px solid var(--accent);
   color: var(--accent);
@@ -729,6 +741,7 @@ html, body {
   padding: 3px 12px;
   font: inherit;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 .toast-action:hover { background: var(--accent); color: var(--on-accent); }
@@ -1956,7 +1969,7 @@ html, body {
   .row-open .icon { width: 16px; height: 16px; }
   .row-del { margin-left: 0; padding-left: 6px; }
 
-  .toast { bottom: 12px; max-width: calc(100vw - 24px); }
+  .toast { left: 12px; right: 12px; bottom: 12px; }
 
   /* New session: icon-only button; the dialog uses the full width. */
   .btn-new { width: 34px; padding: 0; justify-content: center; }
@@ -2088,7 +2101,8 @@ body.widget .topbar #new-session .btn-new-label { display: inline; }
 body.widget .topbar::after { content: ''; order: 3; flex-basis: 100%; height: 0; }
 body.widget .topbar .toggle { order: 4; }
 body.widget .topbar #refresh { order: 5; margin-left: auto; width: 30px; height: 30px; border-radius: 7px; }
-body.widget .toast { bottom: 24px; max-width: calc(100vw - 48px); }
+/* inside the card: it sits 12px (PAD) in from the window edge */
+body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 @media (prefers-reduced-motion: reduce) {
   body.widget { transition: none; }
 }
@@ -2340,6 +2354,39 @@ button.task-chip:focus-visible, .routine-chip button:focus-visible, .mini-btn:fo
 .hint.err, .hint .err { color: var(--err-fg); }
 .hint .icon { vertical-align: -2px; color: var(--ok); }
 .hint code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+/* Task field of New session: input + its own list (not a <datalist>). */
+.combo { position: relative; }
+.combo .field-input { padding-right: 34px; }
+.combo-toggle {
+  position: absolute; top: 1px; right: 1px; bottom: 1px; width: 32px;
+  display: flex; align-items: center; justify-content: center;
+  background: transparent; border: 0; border-radius: 0 7px 7px 0;
+  color: var(--text-dim); cursor: pointer;
+}
+.combo-toggle:hover { color: var(--text); }
+.combo-toggle .icon { width: 15px; height: 15px; transition: transform 0.12s; }
+.combo:has(.combo-list:not([hidden])) .combo-toggle .icon { transform: rotate(180deg); }
+.combo-list {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0;
+  list-style: none; margin: 0; padding: 4px;
+  max-height: min(300px, 50vh); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.combo-list[hidden] { display: none; }
+.combo-item { padding: 6px 8px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.combo-item + .combo-item { margin-top: 1px; }
+.combo-item.active { background: var(--bg-row-hover); }
+.combo-item.picked { box-shadow: inset 2px 0 0 var(--accent); }
+.combo-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.combo-key { font: 600 12.5px/18px ui-monospace, Consolas, monospace; color: var(--text); white-space: nowrap; }
+.combo-top .st { margin-left: auto; }
+.combo-sub {
+  margin-top: 1px; font-size: 12.5px; line-height: 1.35; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.combo-item.active .combo-sub { color: var(--dim-2); }
+.combo-empty { padding: 8px 10px; font-size: 12.5px; color: var(--text-dim); }
 .new-task-info { margin-top: 4px; min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-task-info .st { margin-right: 4px; }
 .new-fc { margin-top: 2px; }
@@ -2492,6 +2539,23 @@ button.task-chip:focus-visible, .routine-chip button:focus-visible, .mini-btn:fo
 #set-term-sec.na .set-term { opacity: 0.5; pointer-events: none; }
 #set-term-state .icon { color: var(--ok-fg); vertical-align: -2px; }
 #set-term-state .btn { padding: 3px 10px; font-size: 12px; margin-left: 4px; }
+.set-term-tabbar {
+  display: flex; align-items: flex-start; gap: 10px;
+  margin-top: 10px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  font-size: 12.5px; line-height: 1.45; color: var(--text-dim);
+}
+.set-term-tabbar[hidden] { display: none; }
+.set-term-tabbar > .icon { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--text-dim); }
+.set-term-tabbar.on > .icon { color: var(--ok-fg); }
+.set-term-tabbar .grow { flex: 1 1 auto; min-width: 0; }
+.set-term-tabbar b { color: var(--text); font-weight: 600; }
+.set-term-tabbar .btn { flex: none; padding: 5px 12px; white-space: nowrap; }
+@media (max-width: 520px) {
+  .set-term-tabbar { flex-wrap: wrap; }
+  .set-term-tabbar .grow { flex-basis: calc(100% - 26px); }
+  .set-term-tabbar .btn { margin-left: 26px; }
+}
 .set-trash { margin-top: 6px; }
 .set-trash .grow { flex: 1 1 auto; font-size: 12.5px; color: var(--text); }
 .set-trash .btn { padding: 5px 12px; }
