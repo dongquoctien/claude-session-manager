@@ -1,0 +1,190 @@
+import path from 'node:path';
+import {
+  readState,
+  updateState,
+  readPlanFile,
+  parsePlan,
+  planPreviewLines,
+  planStates,
+  localDate,
+  cachedBranches,
+  cachedCwds,
+  buildFirstCommand,
+  parseTaskInput,
+} from '@csm/core';
+
+/** Biggest pasted list kept (characters). */
+export const PLAN_PASTE_MAX = 64 * 1024;
+
+/** "drafts\2026-03-02-morning.md": a file's folder + name, for the popup. */
+function shortPath(p) {
+  if (!p) return '';
+  return [path.basename(path.dirname(p)), path.basename(p)].filter(Boolean).join(path.sep);
+}
+
+/**
+ * "Today's plan" for the agent: the day's list (file from the settings, or
+ * the text pasted today), each ticket's state against the conversations, and
+ * what the user marked in the popup today (csm-state `planDay`). Read-only
+ * towards the plan file and Jira.
+ * @param {{ taskService: ReturnType<typeof import('./taskService.js').createTaskService>, now?: () => number }} deps
+ */
+export function createPlanService(deps) {
+  const { taskService } = deps;
+  const now = deps.now || Date.now;
+
+  /** Today's marks from the state (null when they are another day's). */
+  function dayState(st = readState()) {
+    const d = st.planDay;
+    if (!d || typeof d !== 'object' || d.date !== localDate(now())) return null;
+    return {
+      date: d.date,
+      parked: Array.isArray(d.parked) ? d.parked.filter((k) => typeof k === 'string') : [],
+      doneIn: d.doneIn && typeof d.doneIn === 'object' ? d.doneIn : {},
+      paste: d.paste && typeof d.paste.text === 'string' ? d.paste : null,
+    };
+  }
+
+  /** Change today's marks (yesterday's are dropped first). */
+  function updateDay(fn) {
+    return updateState((st) => {
+      const today = localDate(now());
+      if (!st.planDay || st.planDay.date !== today) st.planDay = { date: today, parked: [], doneIn: {}, paste: null };
+      st.planDay.parked = Array.isArray(st.planDay.parked) ? st.planDay.parked : [];
+      st.planDay.doneIn = st.planDay.doneIn && typeof st.planDay.doneIn === 'object' ? st.planDay.doneIn : {};
+      fn(st.planDay);
+    });
+  }
+
+  /**
+   * The source and its parsed list.
+   * @param {import('@csm/core').Settings} settings
+   */
+  function read(settings) {
+    const date = localDate(now());
+    const day = dayState();
+    const r = readPlanFile(settings.plan.files, date);
+    let source = r.source;
+    if (!source && day && day.paste && day.paste.text) {
+      source = { kind: 'paste', index: -1, path: null, at: Number(day.paste.at) || 0, text: day.paste.text };
+    }
+    const parsed = source ? parsePlan(source.text, settings.projectKeys) : { items: [], after: [], mentions: [], lines: [] };
+    return { date, day, files: r.files, source, parsed };
+  }
+
+  /** Keys of today's plan (for the Jira refresh), without the states. */
+  function keys(settings) {
+    if (!settings.plan.showButton && !settings.plan.files.length) return [];
+    return read(settings).parsed.items.map((i) => i.key);
+  }
+
+  /**
+   * The /api/plan answer.
+   * @param {import('@csm/core').Settings} settings
+   * @param {import('@csm/core').Session[]} sessions
+   */
+  function info(settings, sessions) {
+    const { date, day, files, source, parsed } = read(settings);
+    const st = planStates({
+      items: parsed.items,
+      sessions,
+      projectKeys: settings.projectKeys,
+      rollup: taskService.rollupOf,
+      branchesOf: cachedBranches,
+      cwdsOf: cachedCwds,
+      day,
+      now: now(),
+    });
+    const folder = taskService.startFolder(settings, null, sessions);
+    const items = st.items.map((it) => {
+      const issue = taskService.issueOf(it.key);
+      return {
+        ...it,
+        issue: issue ? { summary: issue.summary, status: issue.status, statusCategory: issue.statusCategory, type: issue.type, priority: issue.priority || null } : null,
+        // Start runs the task command (Task settings) in a new session.
+        command: buildFirstCommand(settings, { kind: 'todo' }, it.key),
+        linkable: parseTaskInput(it.key, settings.projectKeys) === it.key,
+      };
+    });
+    // Which top-level ticket of the plan a conversation shows under in the
+    // "Today's plan" list filter (the first one it counts for).
+    const bySession = {};
+    for (const it of items) {
+      const top = it.parent || it.key;
+      for (const id of it.sessions) if (!(id in bySession)) bySession[id] = top;
+    }
+    return {
+      date,
+      configured: settings.plan.files.length > 0,
+      showButton: settings.plan.showButton,
+      remind: settings.plan.remind ? settings.plan.remindAt : null,
+      source: source ? {
+        kind: source.kind,
+        index: source.index,
+        name: source.kind === 'paste' ? 'pasted' : shortPath(source.path),
+        path: source.path,
+        at: source.at,
+        folder: source.kind === 'file' ? path.basename(path.dirname(source.path)) : null,
+      } : null,
+      files: files.map((f) => ({ path: f.path, exists: f.exists })),
+      canPaste: !source || source.kind === 'paste',
+      items,
+      counts: st.counts,
+      after: parsed.after,
+      mentions: parsed.mentions,
+      folder,
+      hasCommand: !!settings.taskCommand,
+      bySession,
+      jira: taskService.jiraState(),
+      checkedAt: now(),
+    };
+  }
+
+  /**
+   * Task settings: what each file in a list being edited would give today
+   * (only .md / .txt full paths are looked at), and how the first one that
+   * exists is read.
+   * @param {string[]} list
+   * @param {import('@csm/core').Settings} settings
+   */
+  function check(list, settings) {
+    const date = localDate(now());
+    const tpl = (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string').slice(0, 5).map((s) => s.slice(0, 300));
+    const r = readPlanFile(tpl, date);
+    const out = r.files.map((f, i) => ({ template: tpl[i], path: f.path, valid: !!f.path, exists: f.exists, count: null }));
+    let preview = null;
+    if (r.source) {
+      const parsed = parsePlan(r.source.text, settings.projectKeys);
+      out[r.source.index].count = parsed.items.length;
+      preview = planPreviewLines(r.source.text, settings.projectKeys);
+    }
+    return { date, files: out, preview, used: r.source ? r.source.index : -1 };
+  }
+
+  /** Is `key` a ticket of today's plan? */
+  function has(settings, key) {
+    return read(settings).parsed.items.some((i) => i.key === key);
+  }
+
+  return {
+    info,
+    keys,
+    check,
+    has,
+    read,
+    /** "Nothing for me today" on / off. */
+    park: (key, on) => updateDay((d) => {
+      d.parked = d.parked.filter((k) => k !== key);
+      if (on) d.parked.push(key);
+    }),
+    /** "Done in another conversation": that conversation counts for `key` today (null = undo). */
+    doneIn: (key, id) => updateDay((d) => {
+      if (id) d.doneIn[key] = { id, at: now() };
+      else delete d.doneIn[key];
+    }),
+    /** Today's list pasted into the page (kept until midnight; '' = forget it). */
+    paste: (text) => updateDay((d) => {
+      d.paste = text ? { text: text.slice(0, PLAN_PASTE_MAX), at: now() } : null;
+    }),
+  };
+}

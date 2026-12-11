@@ -54,6 +54,7 @@ import {
   TERMINAL_COLORS,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
+import { createPlanService } from './planService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 
@@ -113,6 +114,7 @@ export function createServer(opts = {}) {
   const cacheMs = opts.cacheMs ?? 3000;
   const liveHub = createLiveHub(opts.live);
   const taskService = opts.taskService || createTaskService(opts.taskDeps);
+  const planService = createPlanService({ taskService, now: opts.planNow });
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
@@ -292,6 +294,7 @@ export function createServer(opts = {}) {
           force: url.searchParams.get('force') === '1',
           key: key && TASK_KEY_RE.test(key) ? key : undefined,
           queue: url.searchParams.get('queue') === '1',
+          extraKeys: planService.keys(settings),
         });
         const data = taskService.info(all, settings);
         if (url.searchParams.get('summary') === '1') {
@@ -367,6 +370,100 @@ export function createServer(opts = {}) {
           else st.queueHidden[key] = until;
         });
         return send(res, 200, { ok: true, key, until: body.hide === false ? null : until });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/plan') {
+        // Today's plan: the day's list (file in the settings, or pasted today)
+        // and each ticket's state against the conversations.
+        const all = await getSessions();
+        const settings = readSettings();
+        await taskService.ensureFresh(settings, all, { extraKeys: planService.keys(settings) });
+        const data = planService.info(settings, all);
+        if (url.searchParams.get('summary') === '1') {
+          // The floating button: its menu item and the reminder.
+          const open = data.items.filter((i) => !i.parked);
+          return send(res, 200, {
+            date: data.date,
+            showButton: data.showButton,
+            remind: data.remind,
+            configured: data.configured,
+            hasList: !!data.source,
+            counts: data.counts,
+            noSession: open.filter((i) => i.state === 'none').map((i) => i.key).slice(0, 8),
+          });
+        }
+        return send(res, 200, data);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/check') {
+        // Task settings: what the files being typed would give today. Only
+        // full .md / .txt paths are looked at; nothing but whether each one
+        // exists, how many tickets the first one has and a few of its lines.
+        const body = (await readJson(req)) || {};
+        return send(res, 200, planService.check(body.files, readSettings()));
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/start') {
+        // Start a ticket of today's plan: a new session running the task
+        // command (Task settings), in the folder tasks were last started in.
+        // Only a ticket of today's list; the command is built here.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const key = typeof body.key === 'string' && TASK_KEY_RE.test(body.key) ? body.key : null;
+        if (!key || !planService.has(settings, key)) return send(res, 404, { error: `${key || 'That ticket'} is not in today's plan.` });
+        const command = buildFirstCommand(settings, { kind: 'todo' }, key);
+        if (!command) return send(res, 400, { error: 'Set the task command in Task settings first.' });
+        const all = await getSessions();
+        const item = planService.read(settings).parsed.items.find((i) => i.key === key);
+        const issue = taskService.issueOf(key);
+        const name = `${key} ${(issue && issue.summary) || (item && item.summary) || ''}`.trim().slice(0, 80);
+        const linkable = parseTaskInput(key, settings.projectKeys) === key;
+        const cwd = taskService.startFolder(settings, null, all);
+        if (!cwd) return send(res, 409, { error: 'No folder to start it in yet', needNew: true, command, name, taskKey: linkable ? key : null });
+        const r = await handleNew(res, { ...body, cwd, name, taskKey: linkable ? key : undefined, firstCommand: { kind: 'todo' } }, pipFree, colors(body));
+        if (r && !r.dryRun) {
+          if (r.linkTo) await updateState((st) => { st.links[r.id] = r.linkTo; });
+          cache = null;
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/park') {
+        // "Nothing for me today" (or count it again): a ticket of today's plan.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const key = typeof body.key === 'string' && TASK_KEY_RE.test(body.key) ? body.key : null;
+        if (!key || !planService.has(settings, key)) return send(res, 404, { error: 'Not a ticket of today\'s plan' });
+        await planService.park(key, body.on !== false);
+        return send(res, 200, { ok: true, key, parked: body.on !== false });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/done-in') {
+        // "Done in another conversation": a scanned conversation counts for a
+        // ticket of today's plan, today (id null = undo).
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const key = typeof body.key === 'string' && TASK_KEY_RE.test(body.key) ? body.key : null;
+        if (!key || !planService.has(settings, key)) return send(res, 404, { error: 'Not a ticket of today\'s plan' });
+        if (body.id === null) {
+          await planService.doneIn(key, null);
+          return send(res, 200, { ok: true, key, id: null });
+        }
+        const id = typeof body.id === 'string' ? body.id : null;
+        const { match } = id ? await findForAction(id, typeof body.slug === 'string' ? body.slug : undefined) : { match: null };
+        if (!match) return send(res, 404, { error: 'unknown conversation' });
+        await planService.doneIn(key, match.id);
+        return send(res, 200, { ok: true, key, id: match.id, title: match.title });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/paste') {
+        // Today's list pasted into the popup when there is no file for today
+        // (kept until midnight); an empty text forgets it.
+        const body = (await readJson(req)) || {};
+        const text = typeof body.text === 'string' ? body.text.replace(/\u0000/g, '').trim() : '';
+        await planService.paste(text);
+        const settings = readSettings();
+        return send(res, 200, { ok: true, count: planService.read(settings).parsed.items.length });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/jira/filter') {

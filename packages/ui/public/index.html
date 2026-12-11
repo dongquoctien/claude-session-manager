@@ -204,6 +204,11 @@
       <label class="toggle" title="Resume as a new forked session (keeps original intact)">
         <input id="fork" type="checkbox" /> fork
       </label>
+      <!-- Today's plan (Task settings): the day's list checked against the
+           conversations; the number = tickets not started today. -->
+      <button type="button" id="plan-btn" class="plan-btn" hidden title="Today's plan">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg><span class="lbl">Today</span><span class="n" id="plan-btn-n">0</span>
+      </button>
       <!-- Tasks: when Jira statuses were last read (P2), and Task settings. -->
       <span class="task-tools">
         <button type="button" id="jira-sync" class="sync" hidden title="Jira statuses — click for Task settings">
@@ -259,6 +264,10 @@
         <svg class="icon" viewBox="0 0 24 24"><use href="#i-star"/></svg> <span class="lbl-t">Favorites</span>
       </button>
       <button class="chip" data-filter="recent" data-fkey="recent">Last 7 days</button>
+      <!-- Only the conversations of today's plan (Task settings › Today's plan). -->
+      <button class="chip" data-filter="plan" data-fkey="plan" title="Only the conversations of today's plan">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg> <span class="lbl-t">Today's plan</span>
+      </button>
       <div id="branch-dd" class="dropdown" data-fkey="branch">
         <button type="button" class="chip dropdown-trigger" id="branch-dd-trigger"
                 aria-haspopup="listbox" aria-expanded="false">
@@ -320,6 +329,9 @@
           </div>
           <div class="fp-row" data-fkey="recent">
             <button type="button" class="fp-main" data-filter="recent"><span class="radio"></span><svg class="icon" viewBox="0 0 24 24"><use href="#i-clock"/></svg>Last 7 days</button><button type="button" class="pin-btn" data-pin="recent" aria-pressed="false" title="Show Last 7 days in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="plan">
+            <button type="button" class="fp-main" data-filter="plan"><span class="radio"></span><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg>Today's plan<span class="fp-n" id="plan-fp-n"></span></button><button type="button" class="pin-btn" data-pin="plan" aria-pressed="false" title="Show Today's plan in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-h">Narrow down</div>
           <div class="fp-row" data-fkey="branch">
@@ -602,6 +614,15 @@
   </div>
 
   <!-- Link a conversation to a Jira task (saved only in csm-state.json). -->
+  <!-- Today's plan (plan.js): the popup, and its "Done in another
+       conversation" picker. Filled by plan.js. -->
+  <div id="plan-overlay" class="modal-overlay pl-overlay" hidden>
+    <div class="modal modal-plan" role="dialog" aria-modal="true" aria-label="Today's plan"></div>
+  </div>
+  <div id="plan-pick-overlay" class="modal-overlay" hidden>
+    <div class="modal modal-pick" role="dialog" aria-modal="true" aria-label="Done in another conversation"></div>
+  </div>
+
   <div id="link-overlay" class="modal-overlay" hidden>
     <form id="link-form" class="modal modal-link" role="dialog" aria-modal="true"
           aria-labelledby="link-title" autocomplete="off" novalidate>
@@ -713,6 +734,25 @@
           </div>
         </div>
         <p class="hint">Roll-up: a sub-task counts as its parent task. Epics are never merged, and linked issues (relates / blocks / clones) only show as “related”.</p>
+      </section>
+
+      <section class="set-sec" id="set-plan-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg> Today's plan</h3>
+        <p class="desc">The tickets you planned for the day, checked against your conversations: which have none, which are open, which you worked on today. csm only <b>reads</b> the file; it never writes or posts anything.</p>
+        <div class="field-label">Read the list from <span class="field-note">— the first file that exists; <code>{date}</code> = today, <span id="set-plan-date"></span></span></div>
+        <div class="pf-list" id="set-plan-files"></div>
+        <div><button type="button" id="set-plan-add" class="btn btn-ghost btn-add"><svg class="icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg> Add a file</button></div>
+        <p class="hint">A full path to a <code>.md</code> or <code>.txt</code> file; <code>~</code> = your home folder. No file for today → the popup offers <b>Paste today's list</b> instead (kept until midnight).</p>
+        <div class="field-label">What counts as a planned ticket</div>
+        <div class="pf-rule" id="set-plan-preview" hidden></div>
+        <p class="hint">A line that <b>starts</b> with a task key (<code>1.</code> / <code>-</code> / <code>*</code>, then the key) is a ticket; a <code>- KEY</code> under a numbered one is its sub-ticket. Keys further in a line are not. The list ends at the first heading line ending in <code>:</code> (e.g. <i>Off my list:</i>). The text after <code>Today:</code> is shown under the ticket. Only the task keys above count.</p>
+        <div class="field-label">Started today</div>
+        <p class="hint">= a conversation of the ticket was active today: its own, its sub-ticket's, or one whose branch / worktree folder names it. <b>Nothing for me today</b> and <b>Done in another conversation</b> (the popup's ▾) count too, for today only. <b>Start</b> runs the task command above in a new session.</p>
+        <div class="checks">
+          <label class="toggle"><input type="checkbox" id="set-plan-remind" /> Remind me at <input id="set-plan-at" class="field-input pf-time" type="time" value="15:00" /> if a ticket still has no conversation (notification from the floating button)</label>
+          <label class="toggle"><input type="checkbox" id="set-plan-button" /> Show <b>Today</b> with the count of tickets not started in the header and the button's menu</label>
+        </div>
+        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>The file paths are kept in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. The agent reads only those files (<code>.md</code> / <code>.txt</code>), and the page gets the tickets of the list and their state.</span></div>
       </section>
 
       <section class="set-sec">

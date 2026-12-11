@@ -493,6 +493,11 @@ export function createTasks(ctx) {
       key.append(icon('external-link', 'ext'));
     }
     line.append(key);
+    if (g.planN) {
+      const tag = el('span', 'pl-tag', `Today #${g.planN}`);
+      tag.title = `Number ${g.planN} in today's plan`;
+      line.append(tag);
+    }
     if (issue && issue.status) line.append(pill(issue));
     // Without a Jira summary: a PR title, else a conversation title — minus
     // the key itself (a session renamed to just the key says nothing more).
@@ -702,8 +707,28 @@ export function createTasks(ctx) {
     return sec;
   }
 
-  /** The Tasks layout into `list`. */
-  function render(list, sessions) {
+  /**
+   * The Tasks layout into `list`. `opts.plan` (the "Today's plan" filter):
+   * one group per ticket of the plan, in the plan's order, tagged with its
+   * number — a conversation that worked on several tickets (VOC) shows under
+   * the plan's ticket it counts for, not under the task it is filed under.
+   * @param {{ plan?: { groupOf: (s: any) => string|null, order: (key: string) => number } }} [opts]
+   */
+  function render(list, sessions, opts = {}) {
+    if (opts.plan) {
+      const groups = new Map();
+      for (const s of sessions) {
+        const k = opts.plan.groupOf(s);
+        if (!k) continue;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(s);
+      }
+      const all = [...groups.entries()].map(([rk, items]) => ({
+        rk, items, t: taskInfo(rk), last: Math.max(...items.map((s) => s.mtime)), planN: opts.plan.order(rk),
+      })).sort((a, b) => a.planN - b.planN || b.last - a.last);
+      for (const g of all) list.append(taskGroup(g));
+      return;
+    }
     if (info && info.configured && !info.configured.keys) {
       const hint = el('div', 'task-folded task-setup');
       hint.append(icon('ticket'), el('span', 'grow', 'Add your Jira project keys (e.g. ABC) in Task settings to file conversations under their tasks.'));
@@ -1616,6 +1641,7 @@ export function createTasks(ctx) {
     paintTerminal(r.terminal);
     paintTrash();
     paintToken();
+    if (ctx.hooks && ctx.hooks.settingsOpen) ctx.hooks.settingsOpen(s);
     $setGh.replaceChildren(el('span', null, 'Checking gh…'));
     api('/api/settings?gh=1').then((g) => {
       const gh = g.gh || {};
@@ -1660,6 +1686,7 @@ export function createTasks(ctx) {
     s.queueInMenu = $('set-q-menu').checked;
     s.terminalColors = $('set-term').value;
     s.terminalSchemes = { dark: $('set-term-dark').value.trim(), light: $('set-term-light').value.trim() };
+    if (ctx.hooks && ctx.hooks.settingsCollect) ctx.hooks.settingsCollect(s);
     return s;
   }
 
@@ -1682,6 +1709,7 @@ export function createTasks(ctx) {
     const sp = lost(sent.skipProjects.map((x) => x.toUpperCase()), saved.skipProjects);
     if (sp.length) out.push(`projects ${sp.join(', ')}`);
     for (const k of ['dark', 'light']) if (sent.terminalSchemes[k] && sent.terminalSchemes[k] !== saved.terminalSchemes[k]) out.push(`scheme name “${sent.terminalSchemes[k]}”`);
+    if (sent.plan) for (const p of lost(sent.plan.files, saved.plan.files)) out.push(`plan file “${p}” (a full path to a .md or .txt file)`);
     return out;
   }
 
@@ -1735,6 +1763,7 @@ export function createTasks(ctx) {
         closeSettings();
         toast('Task settings saved', 'ok');
       }
+      if (ctx.hooks && ctx.hooks.settingsSaved) ctx.hooks.settingsSaved(r.settings);
       await ctx.refresh();
       load({ force: true }).then(() => ctx.rerender());
     } catch (err) {
@@ -1948,6 +1977,7 @@ export function createTasks(ctx) {
     statusOf: (key) => { const i = issueOf(rollupOf(key)); return i ? i.status : null; },
     /** A status pill for an issue (`{ status, statusCategory }`). */
     pill,
+    jiraUrl,
     /** The status pill of a task (colour from Task settings), or null. */
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },
     overlays: [$linkOverlay, $setOverlay],

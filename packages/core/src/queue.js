@@ -1,4 +1,5 @@
-import { keyFinder, keysIn } from './tasks.js';
+import { keyFinder } from './tasks.js';
+import { sessionKeys } from './plan.js';
 
 /**
  * "From Jira": the tickets of the user's saved Jira filters (Task settings)
@@ -25,18 +26,7 @@ export function queueSessionKeys(sessions, o) {
   const finder = keyFinder(o.projectKeys);
   const out = new Map();
   for (const s of sessions) {
-    const keys = new Set();
-    const k = s.task && s.task.key;
-    if (k) {
-      keys.add(k);
-      if (o.rollup) keys.add(o.rollup(k));
-    }
-    if (finder) {
-      const texts = [s.branch, s.cwd, ...((o.branchesOf && o.branchesOf(s.file)) || []), ...((o.cwdsOf && o.cwdsOf(s.file)) || [])]
-        .filter((t) => typeof t === 'string' && t);
-      for (const x of keysIn(texts, finder)) keys.add(x);
-    }
-    for (const x of keys) out.set(x, (out.get(x) || 0) + 1);
+    for (const x of sessionKeys(s, finder, o)) out.set(x, (out.get(x) || 0) + 1);
   }
   return out;
 }
