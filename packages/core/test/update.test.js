@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { compareVersions, pickInstaller, checkForUpdate, downloadInstaller, RELEASE_REPO } from '../src/update.js';
+import { compareVersions, pickInstaller, checkForUpdate, downloadInstaller, progressText, cleanDownloads, RELEASE_REPO } from '../src/update.js';
 
 const DL = `https://github.com/${RELEASE_REPO}/releases/download/v9.9.9/`;
 const BYTES = Buffer.from('not really an installer');
@@ -77,4 +77,70 @@ test('downloadInstaller checks the SHA-256 and deletes a file that does not matc
   const elsewhere = await downloadInstaller({ ...inst, url: 'https://evil.example/x.exe' }, { fetch: async () => streamOf(BYTES), dir });
   assert.equal(elsewhere.ok, false);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Sends the first 5 bytes, then nothing until the request is aborted (like fetch's body). */
+function hangingFetch(calls) {
+  return async (url, opts) => {
+    calls.push(url);
+    const aborted = new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+    return {
+      ok: true, status: 200, headers: new Map([['content-length', String(BYTES.length)]]),
+      body: (async function* gen() { yield BYTES.subarray(0, 5); await aborted; })(),
+    };
+  };
+}
+
+test('downloadInstaller reports progress and can be cancelled; the partial file is deleted', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-upd-'));
+  const inst = pickInstaller(release());
+  const ctl = new AbortController();
+  const seen = [];
+  const r = await downloadInstaller(inst, {
+    fetch: hangingFetch([]), dir, signal: ctl.signal,
+    onProgress: (done, total) => { seen.push([done, total]); if (done === 5) setTimeout(() => ctl.abort(), 10); },
+  });
+  assert.deepEqual(r, { ok: false, cancelled: true, error: 'Cancelled.' });
+  assert.deepEqual(seen, [[0, BYTES.length], [5, BYTES.length]]);
+  assert.deepEqual(fs.readdirSync(dir), [], 'nothing left behind');
+  // cancelled before it started: no request at all
+  const calls = [];
+  const pre = new AbortController();
+  pre.abort();
+  assert.equal((await downloadInstaller(inst, { fetch: hangingFetch(calls), dir, signal: pre.signal })).cancelled, true);
+  assert.equal(calls.length, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('downloadInstaller gives up when no data comes for a while (also while connecting)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-upd-'));
+  const inst = pickInstaller(release());
+  const r = await downloadInstaller(inst, { fetch: hangingFetch([]), dir, stallMs: 60 });
+  assert.equal(r.ok, false);
+  assert.equal(r.cancelled, undefined);
+  assert.match(r.error, /no data for/);
+  const neverAnswers = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+  const c = await downloadInstaller(inst, { fetch: neverAnswers, dir, stallMs: 60 });
+  assert.match(c.error, /no data for/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('progressText: percent and MB, or just MB while the size is unknown', () => {
+  assert.equal(progressText(73_400_000, 101_344_652), '72% · 73 of 101 MB');
+  assert.equal(progressText(0, 101_344_652), '0% · 0 of 101 MB');
+  assert.equal(progressText(101_344_652, 101_344_652), '100% · 101 of 101 MB');
+  assert.equal(progressText(3_550_000, 0), '3.6 MB');
+  assert.equal(progressText(5, 4), '100% · 0 of 0 MB', 'never over 100%');
+});
+
+test('cleanDownloads removes the csm-update-* folders left behind, except the one to keep', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-clean-'));
+  for (const d of ['csm-update-a', 'csm-update-b', 'something-else']) fs.mkdirSync(path.join(base, d));
+  fs.writeFileSync(path.join(base, 'csm-update-a', 'Setup.exe'), 'x');
+  fs.writeFileSync(path.join(base, 'csm-update-file'), 'not a folder');
+  assert.equal(await cleanDownloads({ dir: base, keep: path.join(base, 'csm-update-b') }), 1);
+  assert.deepEqual(fs.readdirSync(base).sort(), ['csm-update-b', 'csm-update-file', 'something-else']);
+  assert.equal(await cleanDownloads({ dir: path.join(base, 'missing') }), 0);
+  fs.rmSync(base, { recursive: true, force: true });
 });

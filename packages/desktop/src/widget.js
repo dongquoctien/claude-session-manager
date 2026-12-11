@@ -2,7 +2,7 @@ import { BrowserWindow, Menu, Notification, app, clipboard, dialog, globalShortc
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { liveSessionMap, checkForUpdate, downloadInstaller } from '@csm/core';
+import { liveSessionMap, checkForUpdate, downloadInstaller, progressText, cleanDownloads } from '@csm/core';
 import {
   buttonWindow,
   clampButton,
@@ -40,8 +40,10 @@ import {
  * IPC, converted to physical pixels here.
  *
  * @param {{ base: string, token: string, preload: string, stateFile: string,
- *           openOnStart?: boolean, onQuit: () => void }} opts
- *   openOnStart — open the list once its page has loaded
+ *           openOnStart?: boolean, onQuit: () => void,
+ *           updater?: { check?: typeof checkForUpdate, download?: typeof downloadInstaller, canInstall?: () => boolean } }} opts
+ *   openOnStart — open the list once its page has loaded;
+ *   updater — tests only: stand-ins for the update check / download
  */
 export function createWidget(opts) {
   const common = {
@@ -127,6 +129,14 @@ export function createWidget(opts) {
   const tellPanel = (isOpen) => panel.webContents.send('widget:panel', { open: isOpen, origin, closeOnOpen: prefs.closeOnOpen });
   /** The list's own wording (where a terminal will appear) follows the option. */
   const tellPanelPrefs = () => panel.webContents.send('widget:prefs', { closeOnOpen: prefs.closeOnOpen });
+  /** An update being downloaded: { version, done, total, ctl } (see installUpdate). */
+  let download = null;
+  /** What the button (progress ring) and the peek show about it. */
+  const downloadState = () => (download ? {
+    version: download.version,
+    pct: download.total ? Math.min(1, download.done / download.total) : null,
+    text: progressText(download.done, download.total),
+  } : null);
   function tellButton() {
     const state = {
       open,
@@ -134,6 +144,7 @@ export function createWidget(opts) {
       docked,
       fade: prefs.fade,
       shortcut: shortcutOk ? accelLabel(prefs.shortcut) : null,
+      download: downloadState(),
     };
     if (!button.isDestroyed()) button.webContents.send('widget:state', state);
     if (!peek.isDestroyed()) peek.webContents.send('widget:state', state);
@@ -360,11 +371,22 @@ export function createWidget(opts) {
   }
 
   // --- updates -------------------------------------------------------------
+  const updater = {
+    check: checkForUpdate,
+    download: downloadInstaller,
+    // Only the packaged Windows app installs itself.
+    canInstall: () => process.platform === 'win32' && app.isPackaged,
+    ...(opts.updater || {}),
+  };
   /** Latest release, when it is newer than this app (from the quiet check). */
   let update = null;
   let updating = false;
   async function checkUpdates() {
-    const r = await checkForUpdate(app.getVersion());
+    if (download) {
+      tell(`Downloading version ${download.version}`, `${progressText(download.done, download.total)} — the ring around the button shows how far it is.`);
+      return;
+    }
+    const r = await updater.check(app.getVersion());
     if (!r.ok) {
       dialog.showMessageBox({ type: 'warning', title: 'Claude Session Manager', message: "Couldn't check for updates", detail: r.error, noLink: true });
       return;
@@ -376,7 +398,7 @@ export function createWidget(opts) {
     }
     // Only the packaged Windows app installs itself, and only an installer
     // GitHub published a SHA-256 for.
-    const canInstall = process.platform === 'win32' && app.isPackaged && !!(r.installer && r.installer.sha256);
+    const canInstall = updater.canInstall() && !!(r.installer && r.installer.sha256);
     const notes = r.notes ? `${r.notes.replace(/\r/g, '').trim().slice(0, 900)}${r.notes.length > 900 ? '…' : ''}\n\n` : '';
     const { response } = await dialog.showMessageBox({
       type: 'info',
@@ -393,21 +415,48 @@ export function createWidget(opts) {
     if (canInstall && response === 0) await installUpdate(r);
     else if ((canInstall && response === 1) || (!canInstall && response === 0)) shell.openExternal(r.page);
   }
+  /**
+   * Download the installer and run it. Progress: the ring around the button
+   * fills up, the peek and the button's tooltip say "72% · 73 of 101 MB",
+   * the menu has it and a Cancel. 0.6.0 showed one notification and then
+   * nothing for minutes on a slow line, so it looked like it did nothing
+   * (and quitting then lost the download).
+   */
   async function installUpdate(r) {
     if (updating) return;
     updating = true;
+    const ctl = new AbortController();
+    download = { version: r.version, done: 0, total: r.installer.size || 0, ctl };
+    // At most 5 updates a second, and the last one always goes out: on a
+    // slow line the next chunk can be a long time coming.
+    let sentAt = 0;
+    let sendTimer = null;
+    const progress = (done, total) => {
+      if (!download) return;
+      download.done = done;
+      download.total = total || download.total;
+      if (sendTimer) return;
+      sendTimer = setTimeout(() => { sendTimer = null; sentAt = Date.now(); if (download) tellButton(); }, Math.max(0, 200 - (Date.now() - sentAt)));
+    };
     try {
-      tell(`Downloading version ${r.version}…`, `${r.installer.name}${r.installer.size ? ` · ${Math.round(r.installer.size / 1e6)} MB` : ''}`);
-      const d = await downloadInstaller(r.installer);
+      tell(`Downloading version ${r.version}…`, `${r.installer.size ? `${Math.round(r.installer.size / 1e6)} MB. ` : ''}The ring around the button shows how far it is; right-click it to cancel.`);
+      tellButton();
+      const d = await updater.download(r.installer, { signal: ctl.signal, onProgress: progress });
+      download = null;
+      tellButton();
       if (!d.ok) {
-        dialog.showMessageBox({ type: 'error', title: 'Claude Session Manager', message: "Couldn't download the update", detail: d.error, noLink: true });
+        if (d.cancelled) tell('Update cancelled', `Version ${r.version} was not installed.`);
+        else dialog.showMessageBox({ type: 'error', title: 'Claude Session Manager', message: "Couldn't download the update", detail: d.error, noLink: true });
         return;
       }
+      tell(`Installing version ${r.version}…`, 'Claude Session Manager closes now and opens again when it is installed.');
       // The installer replaces this app: start it on its own, then quit.
       const child = spawn(d.file, [], { detached: true, stdio: 'ignore' });
       child.unref();
       opts.onQuit();
     } finally {
+      clearTimeout(sendTimer);
+      download = null;
       updating = false;
     }
   }
@@ -416,7 +465,9 @@ export function createWidget(opts) {
   let toldVersion = null;
   if (app.isPackaged) {
     const quiet = async () => {
-      const r = await checkForUpdate(app.getVersion()).catch(() => null);
+      // What an earlier update left in the temp folder (cut off, or the installer that ran).
+      if (!download) cleanDownloads().catch(() => {});
+      const r = await updater.check(app.getVersion()).catch(() => null);
       if (!r || !r.ok) return;
       update = r.available ? r : null;
       if (update && toldVersion !== update.version) {
@@ -568,9 +619,14 @@ export function createWidget(opts) {
         tellButton();
       } },
       { type: 'separator' },
-      update
-        ? { label: `Update to version ${update.version}…`, click: () => checkUpdates() }
-        : { label: `Check for updates… (version ${app.getVersion()})`, click: () => checkUpdates() },
+      ...(download
+        ? [
+          { label: `Downloading version ${download.version}… ${progressText(download.done, download.total)}`, enabled: false },
+          { label: 'Cancel the update', click: () => { if (download) download.ctl.abort(); } },
+        ]
+        : [update
+          ? { label: `Update to version ${update.version}…`, click: () => checkUpdates() }
+          : { label: `Check for updates… (version ${app.getVersion()})`, click: () => checkUpdates() }]),
       { label: 'Quit Claude Session Manager', click: opts.onQuit },
     ]).popup({ window: button, callback: () => { menuOpen = false; } });
   });
@@ -687,6 +743,7 @@ export function createWidget(opts) {
       endDrag();
       clearInterval(watchTimer);
       clearInterval(updateTimer);
+      if (download) download.ctl.abort();
       clearTimeout(peekTimer);
       if (registered) globalShortcut.unregister(registered);
       for (const ch of CHANNELS) ipcMain.removeAllListeners(ch);

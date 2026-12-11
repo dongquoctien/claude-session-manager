@@ -55,3 +55,17 @@ export function badgeOf(n) {
   if (n.waiting > 0) return { text: String(n.waiting), wait: true };
   return { text: n.open > 0 ? String(n.open) : '', wait: false };
 }
+
+/**
+ * The ring while an update downloads: one arc from 12 o'clock that fills up
+ * clockwise (same circle as the status ring, which it replaces meanwhile).
+ * @param {number|null} pct  0..1, null = size unknown (no arc, just the track)
+ * @param {number} size  the circle's diameter (px)
+ * @returns {{ r: number, c: number, len: number }}
+ */
+export function progressRing(pct, size) {
+  const r = size / 2 + RING_OFFSET;
+  const c = 2 * Math.PI * r;
+  const p = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(1, pct)) : 0;
+  return { r, c, len: c * p };
+}

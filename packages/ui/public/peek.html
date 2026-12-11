@@ -16,11 +16,11 @@
   <style>
     :root {
       --bg-elev: #242019; --row-hover: #342e26; --border: #3a342b; --text: #ece6db; --text-dim: #9a9286;
-      --accent-fg: #d97757; --warn-fg: #e0a458; --ok: #7fc8a0; --idle: #6f675c; --err-fg: #e0806e;
+      --accent-fg: #d97757; --warn-fg: #e0a458; --ok: #7fc8a0; --idle: #6f675c; --err-fg: #e0806e; --info: #74a9dd;
     }
     :root[data-theme="light"] {
       --bg-elev: #fffdf8; --row-hover: #e9e1d3; --border: #ddd3c4; --text: #2b2620; --text-dim: #6a6155;
-      --accent-fg: #93462d; --warn-fg: #7a4e0f; --ok: #2b7550; --idle: #a39a8c; --err-fg: #a83f31;
+      --accent-fg: #93462d; --warn-fg: #7a4e0f; --ok: #2b7550; --idle: #a39a8c; --err-fg: #a83f31; --info: #2f6db3;
     }
     html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; }
     body { padding: 12px; font: 12.5px/1.35 -apple-system, "Segoe UI", sans-serif; color: var(--text); }
@@ -44,11 +44,17 @@
     .foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 4px; padding: 6px 6px 2px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 11.5px; }
     .foot button { border: 0; background: none; color: var(--text); font: inherit; padding: 0; cursor: pointer; }
     .foot button:hover { text-decoration: underline; }
+    .dl { padding: 2px 6px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); font-size: 11.5px; }
+    .dl-top { display: flex; justify-content: space-between; gap: 8px; }
+    .dl-top span:last-child { color: var(--text-dim); white-space: nowrap; }
+    .dl-bar { height: 4px; margin-top: 5px; border-radius: 2px; background: var(--border); overflow: hidden; }
+    .dl-bar i { display: block; height: 100%; width: 0; background: var(--info); transition: width 0.2s linear; }
     kbd { font: 600 10.5px ui-monospace, Consolas, monospace; padding: 1px 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; color: var(--text); }
   </style>
 </head>
 <body>
   <div class="peek" id="peek">
+    <div class="dl" id="dl" hidden><div class="dl-top"><span id="dl-what"></span><span id="dl-text"></span></div><div class="dl-bar"><i id="dl-bar"></i></div></div>
     <div class="head"><span id="head"></span><span>click = switch to it</span></div>
     <div class="rows" id="rows"></div>
     <div class="err" id="err" hidden></div>
@@ -161,7 +167,18 @@
       if (!bridge) return;
       document.body.addEventListener('pointerenter', () => bridge.peekHover(true));
       document.body.addEventListener('pointerleave', () => bridge.peekHover(false));
+      // An update downloading: the same progress as the button's ring, in words.
+      const $dl = document.getElementById('dl');
       bridge.onState((s) => {
+        const d = s.download;
+        const was = !$dl.hidden;
+        $dl.hidden = !d;
+        if (d) {
+          document.getElementById('dl-what').textContent = `Downloading version ${d.version}`;
+          document.getElementById('dl-text').textContent = d.text;
+          document.getElementById('dl-bar').style.width = `${Math.round((d.pct || 0) * 100)}%`;
+        }
+        if (was !== !!d) paint(); // the peek's height changed
         $keys.replaceChildren();
         if (!s.shortcut) return;
         s.shortcut.split('+').forEach((k, i) => { if (i) $keys.append('+'); $keys.append(el('kbd', null, k)); });

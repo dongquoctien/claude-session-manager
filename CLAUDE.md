@@ -473,6 +473,22 @@ item says "Update to version X…". Download → temp folder, hashed while
 streaming, **deleted when the SHA-256 differs** (no digest → release page
 only); then the NSIS installer is started detached and the app quits.
 Verified on the real 0.5.1 asset (101 MB, digest matched).
+- **Show the download.** 0.6.0 showed one notification, then nothing: on a
+  slow line (~40 KB/s to GitHub's CDN, measured) the 0.6.1 update took
+  ~10 minutes and looked like it did nothing, and quitting meanwhile lost it
+  (a 3.5 MB partial file stayed in %TEMP%). Now, while it downloads:
+  - the button's ring is the progress (`progressRing`, fabRing.js), and its
+    tooltip and the peek say "72% · 73 of 101 MB" (`progressText`);
+  - the menu has it, disabled, plus **Cancel the update**;
+  - state goes out at most every 200ms, and the last update always goes out.
+- **Give up when stalled:** no data for 60 s (`STALL_MS`), connecting
+  included → error dialog. The partial file is closed and deleted (cancel
+  too).
+- **Clean up:** `cleanDownloads` removes `%TEMP%\csm-update-*` folders
+  left by a cut-off download or by the installer that ran, with the quiet
+  check a minute after start.
+- **Tests:** `createWidget`'s `opts.updater` (check / download /
+  canInstall) lets a hidden Electron run drive the whole flow.
 
 ## Desktop app = floating widget (`packages/desktop/src/widget.js`)
 

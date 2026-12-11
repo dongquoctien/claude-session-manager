@@ -72,7 +72,7 @@ export {
   schemeFor, terminalFragment, installTerminalSchemes, fragmentPath, claudeThemeFile, listTerminalSchemes, stripJsonc, CSM_PALETTE,
   CSM_TABBAR_THEME, wtSettingsFiles, tabBarTheme, editTabBarTheme, tabBarState, setTabBarFollows,
 } from './terminalTheme.js';
-export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, RELEASE_REPO } from './update.js';
+export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
 export { ghStatus, fetchMyPrs, parsePrs } from './github.js';
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';
