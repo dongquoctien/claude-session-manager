@@ -47,7 +47,7 @@
     .fab.docked.dock-right { transform: translateX(calc(var(--pad) + var(--size) / 2)); }
     .fab.docked.dock-left { transform: translateX(calc(-1 * (var(--pad) + var(--size) / 2))); }
     .fab.docked:hover, .fab.docked.open, .fab.docked.pressed { transform: none; }
-    .fab.docked:not(:hover):not(.open) .ring { opacity: 0; }
+    .fab.docked:not(:hover):not(.open):not(.downloading) .ring { opacity: 0; }
     .icon { position: absolute; width: calc(var(--size) * 0.46); height: calc(var(--size) * 0.46); transition: transform 0.2s ease, opacity 0.16s ease; }
     .icon-x { opacity: 0; transform: rotate(-90deg) scale(0.6); }
     .open .icon-chat { opacity: 0; transform: rotate(90deg) scale(0.6); }
@@ -107,11 +107,11 @@
     <span class="gdot"></span>
   </div>
   <script type="module">
-    import { ringArcs, badgeOf, RING_STROKE } from './fabRing.js';
+    import { ringArcs, progressRing, badgeOf, RING_STROKE } from './fabRing.js';
 
     const TOKEN = '%%CSM_TOKEN%%';
     const SVG = 'http://www.w3.org/2000/svg';
-    const COLORS = { busy: '#7fc8a0', waiting: '#f2b24d' };
+    const COLORS = { busy: '#7fc8a0', waiting: '#f2b24d', download: '#74a9dd', track: 'rgba(128, 128, 128, 0.35)' };
     const fab = document.getElementById('fab');
     const ringEl = document.getElementById('ring');
     const count = document.getElementById('count');
@@ -122,6 +122,7 @@
     let fade = false;
     let actionable = 0;
     let last = {};
+    let dl = null; // an update downloading: { version, pct, text } from the app
 
     function drawRing(counts) {
       const { r, arcs } = ringArcs(counts, size);
@@ -142,21 +143,45 @@
       }));
     }
 
+    /** While an update downloads the ring is its progress: a track, filled clockwise. */
+    function drawProgress(pct) {
+      const { r, c, len } = progressRing(pct, size);
+      const vb = size + 14;
+      ringEl.setAttribute('viewBox', `0 0 ${vb} ${vb}`);
+      const circle = (stroke, dash) => {
+        const el = document.createElementNS(SVG, 'circle');
+        el.setAttribute('cx', String(vb / 2));
+        el.setAttribute('cy', String(vb / 2));
+        el.setAttribute('r', String(r));
+        el.setAttribute('fill', 'none');
+        el.setAttribute('stroke', stroke);
+        el.setAttribute('stroke-width', String(RING_STROKE));
+        if (dash) el.setAttribute('stroke-dasharray', dash);
+        return el;
+      };
+      const nodes = [circle(COLORS.track)];
+      if (len > 0) nodes.push(circle(COLORS.download, `${len.toFixed(2)} ${c.toFixed(2)}`));
+      ringEl.replaceChildren(...nodes);
+    }
+
     function paint() {
       const all = Object.values(last || {});
       const waiting = all.filter((s) => s && s.status === 'waiting').length;
       const busy = all.filter((s) => s && s.status === 'busy').length;
-      drawRing({ waiting, busy });
+      if (dl) drawProgress(dl.pct);
+      else drawRing({ waiting, busy });
+      fab.classList.toggle('downloading', !!dl);
       const b = badgeOf({ waiting, open: all.length });
       count.textContent = b.text;
       count.classList.toggle('wait', b.wait);
       fab.classList.toggle('actionable', actionable > 0);
-      fab.classList.toggle('faded', fade && !waiting && !actionable);
+      fab.classList.toggle('faded', fade && !waiting && !actionable && !dl);
       const parts = [`${all.length} open`];
       if (waiting) parts.push(`${waiting} waiting for you`);
       if (busy) parts.push(`${busy} working`);
       if (actionable) parts.push(`${actionable} task${actionable === 1 ? '' : 's'} with a next step`);
-      fab.title = open ? 'Close the list' : `${parts.join(' · ')} — click to open, drag to move, right-click for more`;
+      const tip = open ? 'Close the list' : `${parts.join(' · ')} — click to open, drag to move, right-click for more`;
+      fab.title = dl ? `Downloading version ${dl.version}: ${dl.text}\n${tip}` : tip;
     }
 
     // Live: the same cheap feed the list uses (Claude Code's registry).
@@ -186,6 +211,7 @@
           document.documentElement.style.setProperty('--size', `${size}px`);
         }
         fade = !!s.fade;
+        dl = s.download || null;
         fab.classList.toggle('open', open);
         fab.classList.toggle('docked', !!s.docked);
         fab.classList.toggle('dock-left', s.docked === 'left');

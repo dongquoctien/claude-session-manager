@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 // The page-side ring geometry (served to fab.html from packages/ui/public).
-import { ringArcs, badgeOf, RING_GAP, RING_MAX_SEGMENTS } from '../../ui/public/fabRing.js';
+import { ringArcs, badgeOf, RING_GAP, RING_MAX_SEGMENTS, RING_OFFSET, progressRing } from '../../ui/public/fabRing.js';
 
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 
@@ -39,4 +39,14 @@ test('badge: amber count of waiting, else open count, else empty', () => {
   assert.deepEqual(badgeOf({ waiting: 1, open: 10 }), { text: '1', wait: true });
   assert.deepEqual(badgeOf({ waiting: 0, open: 10 }), { text: '10', wait: false });
   assert.deepEqual(badgeOf({ waiting: 0, open: 0 }), { text: '', wait: false });
+});
+
+test('progressRing: fills clockwise from 12 o\'clock, clamped; unknown size = empty', () => {
+  const half = progressRing(0.5, 56);
+  assert.equal(half.r, 56 / 2 + RING_OFFSET);
+  assert.ok(Math.abs(half.len - half.c / 2) < 1e-9);
+  assert.equal(progressRing(1.7, 56).len, progressRing(1, 56).c);
+  assert.equal(progressRing(-1, 56).len, 0);
+  assert.equal(progressRing(null, 56).len, 0);
+  assert.equal(progressRing(NaN, 56).len, 0);
 });

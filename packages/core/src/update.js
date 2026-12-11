@@ -86,34 +86,64 @@ export async function checkForUpdate(current, deps = {}) {
   }
 }
 
+/** A download that gets no data for this long is given up (ms). */
+export const STALL_MS = 60_000;
+const DOWNLOAD_DIR_PREFIX = 'csm-update-';
+
 /**
  * Download the installer to a new temp folder and check its SHA-256 against
- * the digest GitHub published. A file that doesn't match is deleted.
+ * the digest GitHub published. A file that doesn't match is deleted, and so
+ * is a download that was cancelled, stalled or failed.
+ *
+ * - `onProgress(done, total)` after every chunk (total 0 when unknown);
+ * - `signal` cancels it (→ `{ ok: false, cancelled: true }`);
+ * - no data for `stallMs` (default 60 s) gives up, connecting included:
+ *   a stuck connection used to wait forever with nothing on screen.
  * @param {NonNullable<ReturnType<typeof pickInstaller>>} installer
- * @param {{ fetch?: typeof fetch, dir?: string, onProgress?: (done: number, total: number) => void }} [deps]
- * @returns {Promise<{ ok: true, file: string } | { ok: false, error: string }>}
+ * @param {{ fetch?: typeof fetch, dir?: string, onProgress?: (done: number, total: number) => void,
+ *           signal?: AbortSignal, stallMs?: number }} [deps]
+ * @returns {Promise<{ ok: true, file: string } | { ok: false, error: string, cancelled?: boolean }>}
  */
 export async function downloadInstaller(installer, deps = {}) {
   if (!installer || !installer.url.startsWith(DOWNLOAD_PREFIX)) return { ok: false, error: 'Not an installer of this app.' };
   if (!installer.sha256) return { ok: false, error: 'The release has no SHA-256 digest for the installer, so it can\'t be checked. Download it from the release page instead.' };
   const name = path.basename(installer.name).replace(/[^\w .-]/g, '_');
+  const stallMs = deps.stallMs || STALL_MS;
+  const ctl = new AbortController();
+  let why = null; // 'cancelled' | 'stalled'
+  const stop = (reason) => { if (!why) why = reason; ctl.abort(); };
+  const onCancel = () => stop('cancelled');
+  if (deps.signal) {
+    if (deps.signal.aborted) return { ok: false, cancelled: true, error: 'Cancelled.' };
+    deps.signal.addEventListener('abort', onCancel, { once: true });
+  }
+  let timer = null;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop('stalled'), stallMs); };
   let dir;
+  let out;
   try {
-    dir = await fsp.mkdtemp(path.join(deps.dir || os.tmpdir(), 'csm-update-'));
-    const res = await (deps.fetch || fetch)(installer.url, { headers: { 'User-Agent': USER_AGENT }, redirect: 'follow' });
-    if (!res.ok || !res.body) return { ok: false, error: `Download failed: HTTP ${res.status}` };
+    dir = await fsp.mkdtemp(path.join(deps.dir || os.tmpdir(), DOWNLOAD_DIR_PREFIX));
+    alive();
+    const res = await (deps.fetch || fetch)(installer.url, { headers: { 'User-Agent': USER_AGENT }, redirect: 'follow', signal: ctl.signal });
+    if (!res.ok || !res.body) throw new Error(`Download failed: HTTP ${res.status}`);
     const file = path.join(dir, name);
     const hash = crypto.createHash('sha256');
-    const out = fs.createWriteStream(file);
+    out = fs.createWriteStream(file);
     const total = Number(res.headers.get('content-length')) || installer.size || 0;
     let done = 0;
+    if (deps.onProgress) deps.onProgress(0, total);
     for await (const chunk of res.body) {
+      if (why) break;
+      alive();
       hash.update(chunk);
       done += chunk.length;
       if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
       if (deps.onProgress) deps.onProgress(done, total);
     }
+    if (why) throw new Error(why);
+    clearTimeout(timer);
     await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+    out = null;
     const got = hash.digest('hex');
     if (got !== installer.sha256) {
       await fsp.rm(dir, { recursive: true, force: true });
@@ -121,7 +151,50 @@ export async function downloadInstaller(installer, deps = {}) {
     }
     return { ok: true, file };
   } catch (err) {
+    clearTimeout(timer);
+    // Close the file before deleting its folder (Windows refuses to delete an open file).
+    if (out) { const w = out; w.destroy(); if (!w.closed) await new Promise((r) => w.once('close', r)); }
     if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+    if (why === 'cancelled') return { ok: false, cancelled: true, error: 'Cancelled.' };
+    if (why === 'stalled') return { ok: false, error: `The download stopped: no data for ${Math.round(stallMs / 1000)} s. Check the connection and try again.` };
     return { ok: false, error: String(err && err.message ? err.message : err) };
+  } finally {
+    clearTimeout(timer);
+    if (deps.signal) deps.signal.removeEventListener('abort', onCancel);
   }
+}
+
+/**
+ * How far a download is, in words: "72% · 73 of 101 MB" (just "73 MB"
+ * while the size is not known).
+ * @param {number} done  bytes
+ * @param {number} total bytes, 0 = unknown
+ */
+export function progressText(done, total) {
+  const mb = (n) => (n >= 10e6 ? Math.round(n / 1e6) : Math.round(n / 1e5) / 10);
+  if (!total) return `${mb(done)} MB`;
+  const pct = Math.min(100, Math.floor((done / total) * 100));
+  return `${pct}% · ${mb(done)} of ${mb(total)} MB`;
+}
+
+/**
+ * Delete what earlier downloads left in the temp folder (`csm-update-*`):
+ * a download cut off when the app quit, or the installer that ran (it can't
+ * delete its own folder). One still in use (the running installer) is
+ * skipped quietly; `keep` is never touched.
+ * @param {{ dir?: string, keep?: string|null }} [o]
+ * @returns {Promise<number>} folders removed
+ */
+export async function cleanDownloads(o = {}) {
+  const base = o.dir || os.tmpdir();
+  let names;
+  try { names = await fsp.readdir(base, { withFileTypes: true }); } catch { return 0; }
+  let n = 0;
+  for (const d of names) {
+    if (!d.isDirectory() || !d.name.startsWith(DOWNLOAD_DIR_PREFIX)) continue;
+    const full = path.join(base, d.name);
+    if (o.keep && path.resolve(full) === path.resolve(o.keep)) continue;
+    try { await fsp.rm(full, { recursive: true }); n++; } catch { /* in use: next time */ }
+  }
+  return n;
 }
