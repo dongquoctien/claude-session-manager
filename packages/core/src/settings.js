@@ -53,6 +53,7 @@ const MAX_ROUTINES = 20;
  * @property {number} refreshMinutes   Jira / PR refresh interval
  * @property {boolean} refreshOnIdle   also refresh a task when one of its sessions goes idle
  * @property {string[]} githubRepos    owner/name, where to look for the user's PRs
+ * @property {string} githubLogin      whose PRs: a gh account ('' = gh's active account)
  * @property {Rules} rules
  * @property {JiraFilter[]} jiraFilters  "From Jira": saved Jira filters whose
  *           tickets with no session yet are listed, with a button to start them
@@ -105,6 +106,7 @@ export function defaultSettings() {
     refreshMinutes: 5,
     refreshOnIdle: true,
     githubRepos: [],
+    githubLogin: '',
     rules: {
       developBranch: 'develop',
       masterBranch: 'main',
@@ -149,6 +151,8 @@ function cleanList(v, test = () => true, max = MAX_LIST) {
 
 const PROJECT_KEY_RE = /^[A-Z][A-Z0-9]{1,9}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+/** A GitHub login (same as github.js GH_LOGIN_RE). */
+const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,100}$/;
 
 /**
@@ -222,6 +226,7 @@ export function normalizeSettings(raw) {
   if (Number.isFinite(mins)) out.refreshMinutes = Math.min(60, Math.max(1, Math.round(mins)));
   if (typeof r.refreshOnIdle === 'boolean') out.refreshOnIdle = r.refreshOnIdle;
   out.githubRepos = cleanList(r.githubRepos, (s) => REPO_RE.test(s), 20);
+  out.githubLogin = typeof r.githubLogin === 'string' && GH_LOGIN_RE.test(r.githubLogin.trim()) ? r.githubLogin.trim() : '';
   const rr = r.rules && typeof r.rules === 'object' ? r.rules : {};
   for (const b of ['developBranch', 'masterBranch']) {
     const v = cleanStr(rr[b], 100);

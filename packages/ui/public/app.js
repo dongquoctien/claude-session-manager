@@ -677,6 +677,7 @@ const tasks = createTasks({
 
 // Today's plan: the Today button, its popup, the "Today's plan" filter (plan.js).
 const plan = createPlan({
+  shortTitle,
   api, el, icon, toast, tasks, placement, placedWhere, doneOpening,
   skipPerms: () => $skipperms.checked,
   openNewDialog: (preset) => openNewDialog(preset),

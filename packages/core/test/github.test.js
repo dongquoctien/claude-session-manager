@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePrs, fetchMyPrs, ghStatus } from '../src/github.js';
+import { parsePrs, fetchMyPrs, ghStatus, ghAccounts } from '../src/github.js';
 
 const sample = { data: { search: { nodes: [
   { number: 1890, title: 'ELS-5120 fix', url: 'u1', isDraft: true, state: 'OPEN', headRefName: 'ELS-5120-cancel-fee', baseRefName: 'master', reviewDecision: null, repository: { nameWithOwner: 'o/oh-api' }, reviewThreads: { nodes: [{ isResolved: true }] } },
@@ -65,4 +65,66 @@ test('no repos -> no call; gh missing -> reported, not thrown', async () => {
   assert.equal(r.ok, false);
   assert.match(r.error, /not installed/);
   assert.deepEqual(await ghStatus({ execFile }), { installed: false, signedIn: false, error: 'gh is not installed' });
+});
+
+test('fetchMyPrs with a login: that account\'s token from gh goes to every search as GH_TOKEN, and nowhere else', async () => {
+  const TOKEN = 'gho_FAKE_token_for_the_test';
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => {
+    calls.push({ args, env: opts.env || null });
+    if (args[0] === 'auth' && args[1] === 'token') return cb(null, `${TOKEN}\n`, '');
+    if (args.some((x) => /is:open/.test(x))) return cb(null, JSON.stringify(sample), '');
+    return cb(null, JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false }, nodes: [] } } }), '');
+  };
+  const r = await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ELS', 'DBZ'], login: 'work-me' }, { execFile });
+  assert.equal(r.ok, true);
+  assert.equal(r.login, 'work-me');
+  assert.deepEqual(calls[0].args, ['auth', 'token', '--hostname', 'github.com', '--user', 'work-me']);
+  const searches = calls.slice(1);
+  assert.equal(searches.length, 2);
+  assert.ok(searches.every((c) => c.env && c.env.GH_TOKEN === TOKEN), 'every search runs as that account');
+  assert.ok(searches.every((c) => !c.args.some((a) => a.includes(TOKEN))), 'never on the command line');
+  assert.ok(!JSON.stringify(r).includes(TOKEN), 'never in the result');
+});
+
+test('fetchMyPrs with a login gh has no sign-in for: signedOut, no search; a malformed login is ignored', async () => {
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => {
+    calls.push(args);
+    if (args[0] === 'auth') { const e = new Error('exit 1'); return cb(e, '', 'no oauth token found for github.com account gone'); }
+    return cb(null, JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false }, nodes: [] } } }), '');
+  };
+  const r = await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ELS'], login: 'gone' }, { execFile });
+  assert.equal(r.ok, false);
+  assert.equal(r.signedOut, true);
+  assert.match(r.error, /not signed in as gone: run gh auth login and sign in as gone/);
+  assert.equal(calls.length, 1, 'no search without the token');
+  calls.length = 0;
+  const ok = await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ELS'], login: 'bad login; x' }, { execFile });
+  assert.equal(ok.ok, true);
+  assert.ok(calls.every((a) => a[0] === 'api'), 'the active account, as without a login');
+});
+
+test('ghAccounts / ghStatus: the accounts gh is signed in with (no tokens asked for)', async () => {
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => {
+    calls.push(args);
+    if (args[0] === 'auth') return cb(null, JSON.stringify({ hosts: { 'github.com': [
+      { active: true, login: 'work-me', state: 'success', tokenSource: 'keyring' },
+      { active: false, login: 'home-me', state: 'success', tokenSource: 'keyring' },
+      { active: false, login: 'old-me', state: 'error' },
+      { login: 'bad login' },
+    ] } }), '');
+    return cb(null, 'work-me\n', '');
+  };
+  assert.deepEqual(await ghAccounts({ execFile }), [
+    { login: 'work-me', active: true, ok: true }, { login: 'home-me', active: false, ok: true }, { login: 'old-me', active: false, ok: false },
+  ]);
+  assert.ok(!calls.flat().includes('--show-token'));
+  const st = await ghStatus({ execFile });
+  assert.equal(st.login, 'work-me');
+  assert.equal(st.accounts.length, 3);
+  // gh too old for --json: no accounts, still signed in
+  const old = (cmd, args, opts, cb) => (args[0] === 'auth' ? cb(new Error('unknown flag: --json'), '', 'unknown flag: --json') : cb(null, 'me\n', ''));
+  assert.deepEqual(await ghStatus({ execFile: old }), { installed: true, signedIn: true, login: 'me', accounts: [] });
 });

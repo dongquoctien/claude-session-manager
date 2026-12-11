@@ -782,6 +782,10 @@
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-pull-request"/></svg> Pull requests &amp; next step</h3>
         <p class="desc">Uses the GitHub CLI you are already signed in to (gh). Read-only.</p>
         <div id="set-gh" class="hint"></div>
+        <label class="field-label" for="set-gh-login">Pull requests of</label>
+        <select id="set-gh-login" class="field-input gh-login"></select>
+        <div id="set-gh-warn" class="gh-warn" hidden></div>
+        <div class="hint">Read with that account's own gh sign-in, even while gh's active account is another one (switched to push somewhere else). The agent asks gh for its token (<code>gh auth token --user</code>) only for its read-only searches: kept in memory, never saved or logged, never sent to this page.</div>
         <div class="field-label">Repositories to look for PRs in</div>
         <div class="pill-edit" data-list="githubRepos" data-placeholder="add owner/repo"></div>
         <div class="set-grid set-branches">

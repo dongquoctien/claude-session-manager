@@ -48,7 +48,8 @@ export function createTaskService(deps = {}) {
   /** @type {{ issues: Map<string, any>, at: number, error: string|null, running: Promise<void>|null, keysAt: Map<string, number> }} */
   const jira = { issues: new Map(), at: 0, error: null, running: null, keysAt: new Map() };
   /** @type {{ list: any[], at: number, error: string|null, running: Promise<void>|null }} */
-  const prs = { list: [], at: 0, error: null, running: null };
+  /** okAt: the last fetch that worked (the list is from then); login: whose PRs it holds. */
+  const prs = { list: [], at: 0, okAt: 0, login: null, error: null, running: null };
   /** @type {{ value: any, at: number, running: Promise<any>|null }} */
   const gh = { value: null, at: 0, running: null };
   /** undefined = not read yet; null = none */
@@ -134,8 +135,11 @@ export function createTaskService(deps = {}) {
     prs.running = (async () => {
       try {
         if (!settings.githubRepos.length) { prs.list = []; prs.error = null; return; }
-        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys });
-        if (r.ok) { prs.list = r.prs; prs.error = null; } else prs.error = r.error || 'gh failed';
+        // A failed fetch keeps the last list (none would invent "no PR yet"
+        // steps); the page says how old it is.
+        const login = settings.githubLogin || null;
+        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login });
+        if (r.ok) { prs.list = r.prs; prs.error = null; prs.okAt = now(); prs.login = login; } else prs.error = r.error || 'gh failed';
         prs.at = now();
       } finally {
         prs.running = null;
@@ -484,7 +488,7 @@ export function createTaskService(deps = {}) {
       },
       jiraSite: settings.jiraSite || null,
       jira: { at: jira.at || null, error: jira.error, refreshing: !!jira.running },
-      github: { at: prs.at || null, error: prs.error },
+      github: { at: prs.at || null, okAt: prs.okAt || null, error: prs.error, login: settings.githubLogin || null },
       tasks,
       rollup,
       routines,

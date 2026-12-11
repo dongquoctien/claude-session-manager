@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createServer } from '../src/server.js';
+import { updateBranchHistory } from '@csm/core';
 
 // Today's plan against a fake ~/.claude: the day's list is a file in a temp
 // folder, Jira is a fake injected through taskDeps, nothing is launched
@@ -19,6 +20,7 @@ const ID = {
   started: 'e0000000-0000-4000-8000-000000000001', // started with /todo, on ABC-2's branch, today
   old: 'e0000000-0000-4000-8000-000000000002',     // ABC-1, three days ago
   other: 'e0000000-0000-4000-8000-000000000003',   // no task, today
+  typed: 'e0000000-0000-4000-8000-000000000004',   // no task, today, ABC-3 + ABC-5 typed in a later prompt
 };
 
 function writeConv(slug, id, lines, ageMin = 1) {
@@ -208,4 +210,39 @@ test('paste: with no file for today, a pasted list is used until midnight', asyn
   } finally {
     fs.writeFileSync(settingsFile, saved);
   }
+});
+
+test('suggestion: a conversation of today where keys of tickets not started today were typed; counted only when asked, several at once', async () => {
+  const file = path.join(cfg, 'projects', 'D--repo', `${ID.typed}.jsonl`);
+  writeConv('D--repo', ID.typed, [
+    { type: 'user', timestamp: new Date().toISOString(), message: { content: 'check the QA bugs' }, cwd: repoDir, gitBranch: 'develop' },
+    { type: 'user', timestamp: new Date().toISOString(), message: { content: 'now ABC-3 and ABC-5, then ABC-4' }, cwd: repoDir, gitBranch: 'develop' },
+  ], 1);
+  await updateBranchHistory([{ file, size: fs.statSync(file).size }]); // the background pass (off in these tests)
+  let { body } = await api('/api/plan');
+  assert.deepEqual(body.suggestions.map((s) => [s.id, s.keys, s.dismissed]), [[ID.typed, ['ABC-5', 'ABC-3'], false]], 'in the order of the list; ABC-4 is off the list');
+  assert.equal(body.suggestions[0].typed['ABC-3'].n, 1);
+  assert.equal(body.items.find((i) => i.key === 'ABC-3').state, 'none', 'a typed key alone counts nothing');
+
+  // refused: a key not in the plan, a malformed one, too many
+  assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-3', 'ABC-4'], id: ID.typed } })).status, 404);
+  assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-3', 'x;y'], id: ID.typed } })).status, 400);
+  assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { keys: Array.from({ length: 101 }, (_, i) => `ABC-${i}`), id: ID.typed } })).status, 400);
+
+  const r = await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-5', 'ABC-3'], id: ID.typed } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.keys, ['ABC-5', 'ABC-3']);
+  ({ body } = await api('/api/plan'));
+  assert.equal(body.items.find((i) => i.key === 'ABC-3').state, 'today');
+  assert.equal(body.items.find((i) => i.key === 'ABC-5').via, 'check the QA bugs');
+  assert.deepEqual(body.suggestions, [], 'nothing left to suggest');
+
+  // undo both at once; then ✕ keeps it listed but marked for today
+  await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-5', 'ABC-3'], id: null } });
+  assert.equal((await api('/api/plan/dismiss', { method: 'POST', body: { id: ID.typed } })).status, 200);
+  assert.equal((await api('/api/plan/dismiss', { method: 'POST', body: { id: '../x' } })).status, 404);
+  ({ body } = await api('/api/plan'));
+  assert.deepEqual(body.suggestions.map((s) => [s.id, s.dismissed]), [[ID.typed, true]]);
+  const st = JSON.parse(fs.readFileSync(path.join(cfg, 'csm-state.json'), 'utf8'));
+  assert.deepEqual(st.planDay.dismissed, [ID.typed]);
 });

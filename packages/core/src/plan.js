@@ -218,6 +218,7 @@ const LIVE_RANK = { waiting: 3, busy: 2, idle: 1 };
  * @property {string} date
  * @property {string[]} parked                      "Nothing for me today"
  * @property {Record<string, { id: string, at: number }>} doneIn  "Done in another conversation"
+ * @property {string[]} [dismissed]                 conversations whose suggestion was closed (✕)
  */
 
 /**
@@ -296,3 +297,66 @@ export function planStates(o) {
   };
   return { items, counts };
 }
+
+/**
+ * Conversations active today (or open now) in whose prompts the user typed
+ * keys of planned tickets that are not started today: the popup's "count
+ * them" suggestion and the order of the Done-in picker. Never counted on its
+ * own: a key in a prompt is not proof of work (a status check names keys
+ * too), so the user confirms. Parked tickets are left out; a conversation
+ * whose suggestion was closed today is kept (the picker still lists it) but
+ * marked `dismissed`.
+ * @param {Object} o
+ * @param {ReturnType<typeof planStates>['items']} o.items
+ * @param {import('./scanner.js').Session[]} o.sessions
+ * @param {(file: string) => Record<string, { n: number, at: number }>|null} o.typedOf
+ * @param {PlanDay|null} [o.day]
+ * @param {number} [o.now]
+ * @returns {PlanSuggestion[]}  most keys first, then newest
+ */
+export function planSuggestions(o) {
+  const now = o.now ?? Date.now();
+  const today = localDate(now);
+  const day = o.day && o.day.date === today ? o.day : null;
+  const dismissed = new Set((day && Array.isArray(day.dismissed) && day.dismissed) || []);
+  const open = o.items.filter((i) => !i.parked && (i.state === 'none' || i.state === 'old')).map((i) => i.key);
+  if (!open.length) return [];
+  /** @type {PlanSuggestion[]} */
+  const out = [];
+  for (const s of o.sessions) {
+    if (!(s.live || localDate(s.mtime) === today)) continue;
+    const typed = o.typedOf(s.file);
+    if (!typed) continue;
+    const keys = open.filter((k) => typed[k]); // in the order of the list
+    if (!keys.length) continue;
+    out.push({
+      id: s.id,
+      slug: s.projectSlug,
+      title: s.title,
+      cwd: s.cwd,
+      branch: s.branch || null,
+      task: (s.task && s.task.key) || null,
+      mtime: s.mtime,
+      live: !!s.live,
+      keys,
+      typed: Object.fromEntries(keys.map((k) => [k, typed[k]])),
+      dismissed: dismissed.has(s.id),
+    });
+  }
+  return out.sort((a, b) => b.keys.length - a.keys.length || b.mtime - a.mtime);
+}
+
+/**
+ * @typedef {Object} PlanSuggestion
+ * @property {string} id
+ * @property {string} slug
+ * @property {string} title
+ * @property {string} cwd
+ * @property {string|null} branch
+ * @property {string|null} task     the key it is filed under
+ * @property {number} mtime
+ * @property {boolean} live
+ * @property {string[]} keys        planned tickets not started today that the user typed there
+ * @property {Record<string, { n: number, at: number }>} typed  prompts naming each, the last one's time
+ * @property {boolean} dismissed    its suggestion was closed today
+ */

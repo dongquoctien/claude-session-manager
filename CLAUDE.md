@@ -300,6 +300,10 @@ as the resumed conversation's next message, never free text.
 agent builds the command text from the saved settings (`buildFirstCommand`,
 `cleanCommand`: `/name args`, no quotes/`;`/`$`) — the client never sends
 command text. Task links/confirm/dismiss take a scanned sessionId only.
+The GitHub token of the account in Task settings › Pull requests of
+(`gh auth token --user`) lives only in the agent's memory, as GH_TOKEN in
+the env of its own `gh api graphql` searches — never on a command line,
+in a file, a log, an error or a response.
 The Jira token is never sent to the page (`/api/settings` says only
 `hasJiraToken`), and `/api/jira/test` sends the **stored** token only to the
 **saved** site — testing a site being typed needs the token pasted again.
@@ -355,6 +359,17 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   marked `via` and shown as "via <branch>". A long task can have dozens:
   the group shows open PRs + the newest closed one per repo/base, the rest
   as "+N older".
+- **Whose PRs (`settings.githubLogin`):** `author:@me` = gh's ACTIVE
+  account, so switching gh to another account (to push to a personal repo)
+  gave 0 PRs and every task said "no PR to master yet" until switched back
+  (verified: 670 PRs as the work account, 0 as the other). With a login,
+  every search runs with `GH_TOKEN` = `gh auth token --hostname github.com
+  --user <login>`; the active account is never changed. '' = the active
+  account (as before). gh has no sign-in for it → `signedOut`, no search,
+  the last list is kept and the header label says `PRs from HH:MM`
+  (`github.okAt`). The select lists `gh auth status --json hosts` (no
+  tokens without --show-token; old gh without --json → just the active
+  account). `gh auth login` has no `-u`: say "sign in as X".
 - **Branch on a row** of a conversation filed under a task: `taskBranch`
   (`tasks.js taskBranchOf`) when the branch it ended on doesn't name the
   task — 23 of 27 real ones ended on develop / master / HEAD. From the branch
@@ -443,7 +458,29 @@ posts the list. Verified on a real 20-ticket list:
   marked **Done in another conversation**. "Not started" = `none` + `old`.
 - **Marks for today only** (`planDay` in csm-state, reset by date):
   **Nothing for me today** (parked: not counted) and **Done in another
-  conversation** (a scanned session id, picked from today's / live ones).
+  conversation** (a scanned session id, picked from today's / live ones;
+  `/api/plan/done-in` takes `keys`, all of them in today's list, ≤ 100).
+- **Suggestion: keys the user TYPED** (`planSuggestions`). A day's real
+  list had 11 tickets done in one conversation on master (no branch names
+  them), marked by hand one by one. `branchHistory.js` (cache v3) also
+  keeps, per transcript, the keys typed in prompts: `{KEY: {n, at}}`. Only
+  what the user wrote counts — not tool results, Claude's text, `isMeta`
+  skill bodies, or **compaction summaries** (`isCompactSummary`: user
+  records that repeat every key seen; they inflated the counts 4–11× before
+  being skipped); a slash command counts by its `<command-args>`. A
+  pasted list DOES count ("check these QA bugs" + 18 keys was the work;
+  in 30 days of real prompts 492 named 1–3 keys and the 6 with 13–28 keys
+  were all instructions with a list), so only > 40 keys (a board dump) is
+  dropped. The background read covers conversations active today / live
+  too; typed keys alone never trigger a rescan. Today's / live
+  conversations with typed keys of tickets not started today → the popup
+  shows the top one (2+ keys) with **Count all N** / **Choose…** / ✕
+  (`planDay.dismissed`, `/api/plan/dismiss`, scanned id). Never counted
+  unasked: a status check names keys too. The **Done in…** picker lists
+  conversations that typed the key first, then a checklist: the ticket +
+  its open sub-tickets of the list (ticked, one line, Show) + other open
+  keys typed there (unticked, Tick all) → **Count N tickets**. On the real
+  day the top suggestion held exactly the 11 hand-marked tickets.
 - **Start** = the task command (`taskCommand`, `buildFirstCommand` kind
   `todo`) in a new session named `KEY summary`, in the folder the command
   was last started in (`startFolder`); none → 409 `needNew` → the New
@@ -600,6 +637,9 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
     viewport — the page scrolled instead of the card, rows ran past its
     rounded bottom and the sticky header scrolled away. Its header is
     re-flowed by CSS into two rows (`.actions` → `display: contents`).
+    **No Rescan button there** (the list refreshes itself every 15s): with
+    the Today button on row 2 the 440px card was full to the pixel and
+    Rescan dropped to a third row; the Jira / PRs label shrinks (…) first.
     **`html.widget` also needs a background IMAGE** (a transparent
     gradient): with no background on html, CSS paints the body's (the
     card's) background on the whole canvas, so the "transparent" margin was

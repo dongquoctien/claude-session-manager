@@ -30,6 +30,7 @@ import {
   updateState,
   readState,
   updateBranchHistory,
+  localDate,
   saveJiraToken,
   deleteJiraToken,
   hasJiraToken,
@@ -157,10 +158,14 @@ export function createServer(opts = {}) {
   // offset; when it learns something new the next request rescans.
   let branchRunning = false;
   let branchAt = 0;
+  // Also every conversation active today or open: the keys typed in its
+  // prompts are Today's plan's suggestions (planSuggestions).
   function kickBranchHistory(data) {
     if (branchRunning || Date.now() - branchAt < 30_000 || opts.branchHistory === false) return;
+    const today = localDate(Date.now());
     const files = data
-      .filter((s) => s.task && (s.task.source === 'multi' || (s.task.key && s.task.source !== 'linked')))
+      .filter((s) => (s.task && (s.task.source === 'multi' || (s.task.key && s.task.source !== 'linked')))
+        || s.live || localDate(s.mtime) === today)
       .map((s) => ({ file: s.file, size: s.size }));
     if (!files.length) return;
     branchRunning = true;
@@ -439,21 +444,38 @@ export function createServer(opts = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/plan/done-in') {
-        // "Done in another conversation": a scanned conversation counts for a
-        // ticket of today's plan, today (id null = undo).
+        // "Done in another conversation": a scanned conversation counts for
+        // tickets of today's plan, today (id null = undo). `key` or `keys`
+        // (the picker's checklist, the suggestion's "Count all"); every one
+        // must be in today's list.
         const body = (await readJson(req)) || {};
         const settings = readSettings();
-        const key = typeof body.key === 'string' && TASK_KEY_RE.test(body.key) ? body.key : null;
-        if (!key || !planService.has(settings, key)) return send(res, 404, { error: 'Not a ticket of today\'s plan' });
+        const asked = Array.isArray(body.keys) ? body.keys : [body.key];
+        const keys = [...new Set(asked.filter((k) => typeof k === 'string' && TASK_KEY_RE.test(k)))];
+        if (!keys.length || keys.length !== asked.length || keys.length > 100) return send(res, 400, { error: 'Give the tickets as keys' });
+        const inPlan = new Set(planService.read(settings).parsed.items.map((i) => i.key));
+        const missing = keys.filter((k) => !inPlan.has(k));
+        if (missing.length) return send(res, 404, { error: `Not in today's plan: ${missing.join(', ')}` });
         if (body.id === null) {
-          await planService.doneIn(key, null);
-          return send(res, 200, { ok: true, key, id: null });
+          await planService.doneIn(keys, null);
+          return send(res, 200, { ok: true, keys, id: null });
         }
         const id = typeof body.id === 'string' ? body.id : null;
         const { match } = id ? await findForAction(id, typeof body.slug === 'string' ? body.slug : undefined) : { match: null };
         if (!match) return send(res, 404, { error: 'unknown conversation' });
-        await planService.doneIn(key, match.id);
-        return send(res, 200, { ok: true, key, id: match.id, title: match.title });
+        await planService.doneIn(keys, match.id);
+        return send(res, 200, { ok: true, keys, id: match.id, title: match.title });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/dismiss') {
+        // ✕ on a suggestion: that (scanned) conversation is not suggested
+        // again today.
+        const body = (await readJson(req)) || {};
+        const id = typeof body.id === 'string' ? body.id : null;
+        const { match } = id ? await findForAction(id, typeof body.slug === 'string' ? body.slug : undefined) : { match: null };
+        if (!match) return send(res, 404, { error: 'unknown conversation' });
+        await planService.dismiss(match.id);
+        return send(res, 200, { ok: true, id: match.id });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/plan/paste') {

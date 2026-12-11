@@ -7,6 +7,9 @@
  *  - the popup: one row per ticket in the list's order, a button that
  *    starts / resumes / switches to it, and a menu (another folder, done in
  *    another conversation, nothing for me today, Jira);
+ *  - on top of it, a suggestion: a conversation of today where the user
+ *    typed keys of tickets not started today — counted only when asked
+ *    (Count all / Choose…), ✕ = not that one again today;
  *  - the "Today's plan" list filter (app.js) and the Tasks layout's plan
  *    grouping (tasks.js render opts.plan);
  *  - Task settings › Today's plan (files, reminder, button).
@@ -260,14 +263,89 @@ export function createPlan(ctx) {
     }
   }
 
-  async function doneIn(it, s) {
+  /**
+   * "Done in another conversation" for these tickets (s null = undo).
+   * @param {string[]} keys
+   * @param {{ id: string, slug?: string, projectSlug?: string, title: string }|null} s
+   */
+  async function doneIn(keys, s) {
     try {
-      await api('/api/plan/done-in', { method: 'POST', body: JSON.stringify(s ? { key: it.key, id: s.id, slug: s.projectSlug } : { key: it.key, id: null }) });
-      toast(s ? `${it.key} counts as worked today, in “${s.title}”` : `${it.key}: undone`, 'ok');
+      await api('/api/plan/done-in', { method: 'POST', body: JSON.stringify(s ? { keys, id: s.id, slug: s.slug || s.projectSlug } : { keys, id: null }) });
+      const what = keys.length === 1 ? `${keys[0]} counts` : `${keys.length} tickets count`;
+      toast(s ? `${what} as worked today, in “${ctx.shortTitle ? ctx.shortTitle(s.title) : s.title}”` : `${keys.join(', ')}: undone`, 'ok');
+      await refreshNow();
+      return true;
+    } catch (err) {
+      toast(`Couldn't change it: ${err.message}`, 'err');
+      return false;
+    }
+  }
+
+  /** ✕ on the suggestion: not that conversation again today. */
+  async function dismiss(s) {
+    try {
+      await api('/api/plan/dismiss', { method: 'POST', body: JSON.stringify({ id: s.id, slug: s.slug }) });
       await refreshNow();
     } catch (err) {
       toast(`Couldn't change it: ${err.message}`, 'err');
     }
+  }
+
+  /** "you typed ABC-1 3× in its prompts, last on 10 Dec" */
+  function typedWhen(at) {
+    if (!at) return '';
+    return new Date(at).toDateString() === new Date().toDateString() ? `today at ${hhmm(at)}` : `on ${dayMonth(at)}`;
+  }
+
+  /** "ABC-1, ABC-2 + 7 sub-tickets, XY-3": a parent with its listed sub-tickets as one. */
+  function keysText(keys) {
+    const set = new Set(keys);
+    const byKey = new Map(items().map((i) => [i.key, i]));
+    const out = [];
+    for (const k of keys) {
+      const it = byKey.get(k);
+      if (it && it.parent && set.has(it.parent)) continue;
+      const subs = keys.filter((x) => (byKey.get(x) || {}).parent === k);
+      out.push(subs.length ? `${k} + ${subs.length} sub-ticket${subs.length === 1 ? '' : 's'}` : k);
+    }
+    return out.join(', ');
+  }
+
+  /** The suggestion on top of the popup (the first one not closed today, 2+ tickets). */
+  function suggestBox() {
+    const s = (data.suggestions || []).find((x) => !x.dismissed && x.keys.length >= 2);
+    if (!s) return null;
+    const n = s.keys.length;
+    const box = el('div', 'pl-sugg');
+    box.append(icon('link'));
+    const g = el('div', 'grow');
+    g.append(el('b', null, `${n} tickets`), document.createTextNode(' not started today were typed in '),
+      el('b', null, `“${s.title}”`), document.createTextNode(s.live ? ' (open now)' : ` (active today ${hhmm(s.mtime)})`));
+    const top = s.keys.map((k) => [k, s.typed[k]]).filter(([, v]) => v && v.n > 1).sort((a, b) => b[1].n - a[1].n);
+    const last = Math.max(...s.keys.map((k) => (s.typed[k] && s.typed[k].at) || 0));
+    const counts = top.length ? ` (${top.slice(0, 2).map(([k, v]) => `${k} ${v.n}×`).join(', ')}${top.length > 2 ? '…' : ''})` : '';
+    g.append(el('span', 'ev', `${keysText(s.keys)} · typed in your prompts${counts}, last ${typedWhen(last)}`));
+    const acts = el('div', 'acts');
+    const all = el('button', 'btn btn-primary');
+    all.type = 'button';
+    all.title = `Count all ${n} as worked today in this conversation (until midnight; undo from each ticket's ▾)`;
+    all.append(icon('check'), document.createTextNode(`Count all ${n}`));
+    all.addEventListener('click', async () => { all.disabled = true; if (!(await doneIn(s.keys, s))) all.disabled = false; });
+    const choose = el('button', 'btn btn-ghost', 'Choose…');
+    choose.type = 'button';
+    choose.title = 'Choose which ones';
+    choose.addEventListener('click', () => openPicker(null, s));
+    acts.append(all, choose);
+    g.append(acts);
+    const x = el('button', 'icon-btn x');
+    x.type = 'button';
+    x.title = 'Not this conversation (until midnight)';
+    x.setAttribute('aria-label', x.title);
+    x.append(icon('x'));
+    x.addEventListener('click', () => dismiss(s));
+    box.append(g, x);
+    box.title = s.cwd || '';
+    return box;
   }
 
   function closeMenu() {
@@ -296,7 +374,7 @@ export function createPlan(ctx) {
       if (data.folder) item('play', `Start in ${folderBase(data.folder)}`, () => start(it), data.folder);
       item('folder-open', 'Start in another folder…', () => { close(); ctx.openNewDialog(preset(it)); });
     }
-    if (it.via) item('unlink', `Not done in “${it.via}”`, () => doneIn(it, null));
+    if (it.via) item('unlink', `Not done in “${it.via}”`, () => doneIn([it.key], null));
     else item('link', 'Done in another conversation…', () => openPicker(it));
     if (it.parked) item('history', 'Count it again today', () => park(it, false));
     else item('hourglass', 'Nothing for me today', () => park(it, true), 'waiting on others');
@@ -317,62 +395,206 @@ export function createPlan(ctx) {
 
   // ------------------------------------------- "Done in another conversation"
 
-  let pickFor = null;
+  // Pick the conversation (the ones where the ticket's key was typed first),
+  // then tick the tickets done there: the ticket, its sub-tickets of the list
+  // (ticked, as one line), other tickets not started today typed there
+  // (unticked). Opened from the suggestion's Choose…: that conversation, its
+  // tickets all ticked.
+  /** @type {null|{ it: any, sugg: any, sel: any, checked: Set<string>, subsOpen: boolean, others: any[]|null, error: string|null }} */
+  let pick = null;
   let pickDoc = null;
   function onPickKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); } }
   function closePicker() {
     $pickOverlay.hidden = true;
     if (pickDoc) pickDoc.removeEventListener('keydown', onPickKey, true);
     pickDoc = null;
-    pickFor = null;
+    pick = null;
   }
-  async function openPicker(it) {
-    pickFor = it;
+  /** Tickets of the list not started today (and not parked). */
+  const openKeys = () => new Set(items().filter((i) => !i.parked && (i.state === 'none' || i.state === 'old')).map((i) => i.key));
+  /** Sub-tickets of `it` in the list that are not started today. */
+  function openSubs(it) {
+    const open = openKeys();
+    return items().filter((i) => i.parent === it.key && open.has(i.key)).map((i) => i.key);
+  }
+  /** Conversations where the user typed `key`, most often first. */
+  function typedFor(key) {
+    return (data.suggestions || []).filter((s) => s.typed[key]).sort((x, y) => y.typed[key].n - x.typed[key].n || y.mtime - x.mtime);
+  }
+  /** The suggestion of a conversation (its typed keys), if any. */
+  const suggOf = (id) => (data.suggestions || []).find((s) => s.id === id) || null;
+
+  function select(s) {
+    pick.sel = s;
+    pick.checked = new Set();
+    if (pick.it) {
+      pick.checked.add(pick.it.key);
+      for (const k of openSubs(pick.it)) pick.checked.add(k);
+    } else if (pick.sugg) {
+      for (const k of pick.sugg.keys) pick.checked.add(k);
+    }
+    paintPicker();
+  }
+
+  async function openPicker(it, sugg = null) {
+    pick = { it, sugg, sel: null, checked: new Set(), subsOpen: false, others: it ? null : [], error: null };
+    $pickOverlay.hidden = false;
+    pickDoc = $pickOverlay.ownerDocument;
+    pickDoc.addEventListener('keydown', onPickKey, true);
+    const typed = it ? typedFor(it.key) : [];
+    if (sugg) select(sugg);
+    else if (typed.length) select(typed[0]);
+    else paintPicker();
+    const first = $pick.querySelector('.pick-item.on, .pick-item');
+    if (first) first.focus();
+    if (!it) return;
+    const mine = pick;
+    try {
+      const sessions = (await api('/api/sessions?recent=2')).sessions || [];
+      if (pick !== mine) return;
+      const today = new Date().toDateString();
+      const skip = new Set([...(it.sessions || []), ...typed.map((s) => s.id)]);
+      pick.others = sessions
+        .filter((s) => new Date(s.mtime).toDateString() === today || s.live)
+        .filter((s) => !skip.has(s.id))
+        .sort((x, y) => y.mtime - x.mtime)
+        .slice(0, 40)
+        .map((s) => ({ id: s.id, slug: s.projectSlug, title: s.title, cwd: s.cwd || s.projectLabel, branch: s.branch, task: s.task && s.task.key, mtime: s.mtime, live: !!s.live }));
+    } catch (err) {
+      if (pick !== mine) return;
+      pick.error = err.message;
+    }
+    paintPicker();
+  }
+
+  function pickItem(s, why) {
+    const b = el('button', `pick-item${pick.sel && pick.sel.id === s.id ? ' on' : ''}`);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(!!(pick.sel && pick.sel.id === s.id)));
+    b.append(el('span', 't', s.title));
+    b.append(el('span', 'm', [s.live ? 'open now' : hhmm(s.mtime), folderBase(s.cwd), s.branch, s.task].filter(Boolean).join(' · ')));
+    if (why) b.append(el('span', 'why', why));
+    b.title = `${s.title}\n${s.cwd || ''}`;
+    b.addEventListener('click', () => select(s));
+    return b;
+  }
+
+  function keyBox(key, on, onChange, cls = '') {
+    const it = items().find((i) => i.key === key);
+    const l = el('label', cls || null);
+    const c = el('input');
+    c.type = 'checkbox';
+    c.checked = on;
+    c.addEventListener('change', () => onChange(c.checked));
+    l.append(c, el('span', 'k', key), el('span', 's', (it && ((it.issue && it.issue.summary) || it.summary)) || ''));
+    return l;
+  }
+
+  function paintPicker() {
+    if (!pick) return;
+    const { it, sugg, sel } = pick;
     $pick.replaceChildren();
     const head = el('div', 'modal-head');
-    head.append(icon('link', 'modal-icon modal-icon-accent'), el('h2', null, `${it.key} was done in…`));
-    $pick.append(head, el('p', 'hint', `Pick the conversation that did today's work on ${it.key}; it then counts as worked today (until midnight). Conversations active today:`));
-    const list = el('div', 'pick-list');
-    list.append(el('div', 'hint', 'Loading…'));
-    $pick.append(list);
+    head.append(icon('link', 'modal-icon modal-icon-accent'), el('h2', null, it ? `${it.key} was done in…` : `Done in “${sugg.title}”`));
+    $pick.append(head, el('p', 'hint pick-hint', it
+      ? "Pick the conversation that did today's work; the tickets you tick count as worked today (until midnight)."
+      : 'The tickets you tick count as worked today in this conversation (until midnight).'));
+
+    const body = el('div', 'pick-body');
+    if (it) {
+      const typed = typedFor(it.key);
+      if (typed.length) {
+        body.append(el('div', 'pick-sec', `Typed ${it.key}`));
+        const list = el('div', 'pick-list fit');
+        for (const s of typed) {
+          const v = s.typed[it.key];
+          list.append(pickItem(s, `you typed ${it.key}${v.n > 1 ? ` ${v.n}×` : ''} in its prompts, last ${typedWhen(v.at)}`));
+        }
+        body.append(list);
+      }
+      body.append(el('div', 'pick-sec', typed.length ? 'Other conversations active today' : 'Conversations active today'));
+      const list = el('div', `pick-list${typed.length ? ' short' : ''}`);
+      if (pick.error) list.append(el('div', 'hint err', pick.error));
+      else if (!pick.others) list.append(el('div', 'hint', 'Loading…'));
+      else if (!pick.others.length) list.append(el('div', 'hint', typed.length ? 'No other conversation was active today.' : 'No other conversation was active today.'));
+      else for (const s of pick.others) list.append(pickItem(s, ''));
+      body.append(list);
+    } else {
+      const list = el('div', 'pick-list fit');
+      list.append(pickItem(sugg, ''));
+      body.append(list);
+    }
+
+    if (sel) {
+      const open = openKeys();
+      const set = (k, on) => { if (on) pick.checked.add(k); else pick.checked.delete(k); paintPicker(); };
+      body.append(el('div', 'pick-sec', 'Tickets done there'));
+      const box = el('div', 'pick-keys');
+      const typedThere = (suggOf(sel.id) || { keys: [] }).keys.filter((k) => open.has(k));
+      let rest;
+      if (it) {
+        box.append(keyBox(it.key, pick.checked.has(it.key), (on) => set(it.key, on)));
+        const subs = openSubs(it);
+        if (subs.length && !pick.subsOpen) {
+          const l = el('label', 'sub');
+          const c = el('input');
+          c.type = 'checkbox';
+          c.checked = subs.every((k) => pick.checked.has(k));
+          c.indeterminate = !c.checked && subs.some((k) => pick.checked.has(k));
+          c.addEventListener('change', () => { for (const k of subs) set(k, c.checked); });
+          const s = el('span', 's');
+          s.append(document.createTextNode('its '), el('b', null, `${subs.length} sub-ticket${subs.length === 1 ? '' : 's'}`), document.createTextNode(` in the plan: ${subs.join(', ')}`));
+          const show = el('button', 'lnk', 'Show');
+          show.type = 'button';
+          show.addEventListener('click', (e) => { e.preventDefault(); pick.subsOpen = true; paintPicker(); });
+          l.append(c, s, show);
+          box.append(l);
+        } else {
+          for (const k of subs) box.append(keyBox(k, pick.checked.has(k), (on) => set(k, on), 'sub'));
+        }
+        rest = typedThere.filter((k) => k !== it.key && !subs.includes(k));
+        if (rest.length) {
+          const l = el('div', 'pick-also');
+          const allOn = rest.every((k) => pick.checked.has(k));
+          const tick = el('button', 'lnk', allOn ? 'Untick all' : 'Tick all');
+          tick.type = 'button';
+          tick.addEventListener('click', () => { for (const k of rest) set(k, !allOn); });
+          l.append(el('span', 'grow', 'also typed in this conversation, not started today:'), tick);
+          box.append(l);
+        }
+      } else {
+        rest = sugg.keys.filter((k) => open.has(k));
+        const allOn = rest.every((k) => pick.checked.has(k));
+        const l = el('div', 'pick-also');
+        const tick = el('button', 'lnk', allOn ? 'Untick all' : 'Tick all');
+        tick.type = 'button';
+        tick.addEventListener('click', () => { for (const k of rest) set(k, !allOn); });
+        l.append(el('span', 'grow', 'typed in its prompts, not started today:'), tick);
+        box.append(l);
+      }
+      for (const k of rest) box.append(keyBox(k, pick.checked.has(k), (on) => set(k, on)));
+      body.append(box);
+    }
+    $pick.append(body);
+
     const actions = el('div', 'modal-actions');
     const cancel = el('button', 'btn btn-ghost', 'Cancel');
     cancel.type = 'button';
     cancel.addEventListener('click', closePicker);
-    actions.append(cancel);
+    const n = pick.checked.size;
+    const ok = el('button', 'btn btn-primary');
+    ok.type = 'button';
+    ok.disabled = !sel || !n;
+    ok.append(icon('check'), document.createTextNode(`Count ${n || ''} ticket${n === 1 ? '' : 's'}`.replace('  ', ' ')));
+    ok.addEventListener('click', async () => {
+      const order = items().map((i) => i.key).filter((k) => pick.checked.has(k));
+      const s = pick.sel;
+      ok.disabled = true;
+      if (await doneIn(order, s)) closePicker();
+      else ok.disabled = false;
+    });
+    actions.append(cancel, ok);
     $pick.append(actions);
-    $pickOverlay.hidden = false;
-    pickDoc = $pickOverlay.ownerDocument;
-    pickDoc.addEventListener('keydown', onPickKey, true);
-    let sessions = [];
-    try {
-      sessions = (await api('/api/sessions?recent=2')).sessions || [];
-    } catch (err) {
-      list.replaceChildren(el('div', 'hint err', err.message));
-      return;
-    }
-    if (pickFor !== it) return;
-    const today = new Date().toDateString();
-    const mine = new Set(it.sessions || []);
-    const pick = sessions
-      .filter((s) => new Date(s.mtime).toDateString() === today || s.live)
-      .filter((s) => !mine.has(s.id))
-      .sort((a, b) => b.mtime - a.mtime)
-      .slice(0, 40);
-    list.replaceChildren();
-    if (!pick.length) list.append(el('div', 'hint', 'No other conversation was active today.'));
-    for (const s of pick) {
-      const b = el('button', 'pick-item');
-      b.type = 'button';
-      b.append(el('span', 't', s.title));
-      const meta = [hhmm(s.mtime), folderBase(s.cwd || s.projectLabel), s.branch, s.task && s.task.key].filter(Boolean).join(' · ');
-      b.append(el('span', 'm', meta));
-      b.title = `${s.title}\n${s.cwd || ''}`;
-      b.addEventListener('click', () => { closePicker(); doneIn(it, s); });
-      list.append(b);
-    }
-    const first = list.querySelector('button');
-    if (first) first.focus();
   }
   $pickOverlay.addEventListener('click', (e) => { if (e.target === $pickOverlay) closePicker(); });
 
@@ -499,6 +721,10 @@ export function createPlan(ctx) {
       box.append(el('p', null, `No ticket in ${data.source.name}: no line starts with one of your task keys.`));
       if (data.source.kind === 'paste') box.append(pasteBox('Paste it again.'));
       list.append(box);
+    }
+    if (chip === 'all' || chip === 'notStarted') {
+      const sugg = suggestBox();
+      if (sugg) list.append(sugg);
     }
     const narrow = $modal.clientWidth > 0 && $modal.clientWidth < 640;
     const active = all.filter((it) => !it.parked);

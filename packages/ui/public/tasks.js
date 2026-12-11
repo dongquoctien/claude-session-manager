@@ -70,14 +70,25 @@ export function createTasks(ctx) {
     $count.textContent = String(n);
     $count.hidden = !n;
     const jira = info && info.configured && info.configured.jira;
-    $sync.hidden = !jira;
-    if (jira) {
-      const j = info.jira || {};
-      $syncText.textContent = j.error ? 'Jira · error' : j.at ? `Jira · ${timeAgo(j.at)}` : 'Jira · no token';
-      $sync.classList.toggle('err', !!j.error);
-      $sync.title = j.error
-        ? `Jira: ${j.error} — click for Task settings`
-        : j.at ? `Jira statuses read ${new Date(j.at).toLocaleTimeString()} — click for Task settings` : 'Add a Jira API token in Task settings to see statuses';
+    // PRs that couldn't be read (gh signed out of the account in Task
+    // settings…): the last list is kept, the label says from when.
+    const g = (info && info.github) || {};
+    const ghErr = !!(info && info.configured && info.configured.github && g.error);
+    $sync.hidden = !jira && !ghErr;
+    const j = (info && info.jira) || {};
+    if (jira && j.error) {
+      $syncText.textContent = 'Jira · error';
+      $sync.classList.add('err');
+      $sync.title = `Jira: ${j.error} — click for Task settings`;
+    } else if (ghErr) {
+      const at = g.okAt ? new Date(g.okAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : null;
+      $syncText.textContent = at ? `PRs from ${at}` : 'PRs · error';
+      $sync.classList.add('err');
+      $sync.title = `Pull requests: ${g.error}${at ? ` — the ones read at ${at} are shown` : ''} — click for Task settings`;
+    } else if (jira) {
+      $syncText.textContent = j.at ? `Jira · ${timeAgo(j.at)}` : 'Jira · no token';
+      $sync.classList.remove('err');
+      $sync.title = j.at ? `Jira statuses read ${new Date(j.at).toLocaleTimeString()} — click for Task settings` : 'Add a Jira API token in Task settings to see statuses';
     }
   }
 
@@ -1289,6 +1300,34 @@ export function createTasks(ctx) {
   const $setTokenState = $('set-token-state');
   const $setToken = $('set-token');
   const $setGh = $('set-gh');
+  const $setGhLogin = $('set-gh-login');
+  const $setGhWarn = $('set-gh-warn');
+  /** gh's accounts from the last /api/settings?gh=1 (null = not known yet). */
+  let ghAccounts = null;
+  let ghActive = null;
+
+  /** Task settings › Pull requests of: gh's accounts + "the active one". */
+  function paintGhLogin(value) {
+    const opt = (v, label) => { const o = el('option', null, label); o.value = v; return o; };
+    $setGhLogin.replaceChildren();
+    const list = ghAccounts || [];
+    for (const a of list) $setGhLogin.append(opt(a.login, `${a.login}${a.active ? ' (active now)' : ''}${a.ok ? '' : ' (sign-in has a problem)'}`));
+    if (value && !list.some((a) => a.login === value)) $setGhLogin.append(opt(value, ghAccounts ? `${value} (not signed in to gh)` : value));
+    $setGhLogin.append(opt('', `The active gh account${ghActive ? ` (now ${ghActive})` : ''}`));
+    $setGhLogin.value = value || '';
+    paintGhWarn();
+  }
+  function paintGhWarn() {
+    const v = $setGhLogin.value;
+    const a = ghAccounts && ghAccounts.find((x) => x.login === v);
+    const bad = !!(v && ghAccounts && (!a || !a.ok));
+    $setGhWarn.hidden = !bad;
+    if (bad) {
+      $setGhWarn.replaceChildren(icon('hourglass'), el('span', null,
+        `${v} is not signed in to gh: run gh auth login and sign in as ${v}. Until then the PRs read last are kept, and the header says from when.`));
+    }
+  }
+  $setGhLogin.addEventListener('change', paintGhWarn);
   let setDoc = null;
   let current = null;
   let hasToken = false;
@@ -1643,11 +1682,21 @@ export function createTasks(ctx) {
     paintToken();
     if (ctx.hooks && ctx.hooks.settingsOpen) ctx.hooks.settingsOpen(s);
     $setGh.replaceChildren(el('span', null, 'Checking gh…'));
+    ghAccounts = null;
+    ghActive = null;
+    paintGhLogin(s.githubLogin || '');
     api('/api/settings?gh=1').then((g) => {
       const gh = g.gh || {};
       $setGh.replaceChildren();
-      if (gh.signedIn) { $setGh.className = 'ok-line'; $setGh.append(icon('circle-check'), el('span', null, `gh is signed in${gh.login ? ` as ${gh.login}` : ''}`)); }
+      const others = (gh.accounts || []).filter((a) => a.login !== gh.login).map((a) => a.login);
+      if (gh.signedIn) { $setGh.className = 'ok-line'; $setGh.append(icon('circle-check'), el('span', null, `gh is signed in${gh.login ? ` as ${gh.login}${others.length ? ` (active), also ${others.join(', ')}` : ''}` : ''}`)); }
       else { $setGh.className = 'hint'; $setGh.append(el('span', null, gh.installed ? 'gh is installed but not signed in — run gh auth login. PRs stay hidden until then.' : 'gh (GitHub CLI) is not installed — PRs stay hidden.')); }
+      if (gh.installed) {
+        ghAccounts = gh.accounts || [];
+        ghActive = gh.login || null;
+        if (!ghAccounts.length && gh.login) ghAccounts = [{ login: gh.login, active: true, ok: true }]; // gh without --json
+        paintGhLogin($setGhLogin.value);
+      }
     }).catch(() => {});
     $setOverlay.hidden = false;
     setDoc = $setOverlay.ownerDocument;
@@ -1673,6 +1722,7 @@ export function createTasks(ctx) {
     s.projectKeys = pills.get('projectKeys').get();
     s.finishedStatuses = pills.get('finishedStatuses').get();
     s.githubRepos = pills.get('githubRepos').get();
+    s.githubLogin = $setGhLogin.value;
     for (const k of ['inProgress', 'merged', 'inReview', 'ready']) s.rules[k] = pills.get(`rules.${k}`).get();
     s.refreshMinutes = Number($('set-refresh').value);
     s.refreshOnIdle = $('set-idle').checked;
