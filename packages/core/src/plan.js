@@ -88,11 +88,11 @@ export function readPlanFile(files, date) {
  * @property {string|null} parent key of the item it is listed under (a sub-ticket)
  */
 
-const MARKER_RE = /^\s*(?:\d{1,3}[.)]|[-*+•])\s/;
+const MARKER_RE = /^\s*(?:\d{1,3}[.)/]|[-*+•])\s/;
 
 /**
- * Read a day's list. A line that STARTS with a task key — after `1.` / `1)`
- * or `-` / `*` / `+` — is a ticket; a bulleted one under a numbered one is
+ * Read a day's list. A line that STARTS with a task key — after `1.` / `1)` /
+ * `01/` or `-` / `*` / `+` — is a ticket; a bulleted one under a numbered one is
  * its sub-ticket. Keys further in a line are mentions, not tickets. The list
  * ends at the first heading line (no list marker) ending in `:` that comes
  * after a ticket, e.g. "Off my list:"; tickets after it are not counted.
@@ -117,7 +117,7 @@ export function parsePlan(text, projectKeys) {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, '');
     if (!line.trim()) continue;
-    const m = /^\s*(?:(\d{1,3})[.)]|[-*+•])\s+(?:\*\*)?([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,7})\b(?:\*\*)?(.*)$/.exec(line);
+    const m = /^\s*(?:(\d{1,3})[.)/]|[-*+•])\s+(?:\*\*)?([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,7})\b(?:\*\*)?(.*)$/.exec(line);
     const key = m ? `${m[2].toUpperCase()}-${Number(m[3])}` : null;
     const isItem = !!(m && prefixes.has(m[2].toUpperCase()) && TASK_KEY_RE.test(key));
     if (!after && !isItem && out.items.length && /:\s*$/.test(line) && !MARKER_RE.test(line)) {
@@ -305,12 +305,16 @@ export function planStates(o) {
  * own: a key in a prompt is not proof of work (a status check names keys
  * too), so the user confirms. Parked tickets are left out; a conversation
  * whose suggestion was closed today is kept (the picker still lists it) but
- * marked `dismissed`.
+ * marked `dismissed`. Left out entirely: conversations started with a
+ * routine (recurring checks name many keys) and the ones the user chose
+ * "Never suggest" for (`o.never`): a daily report conversation types the
+ * day's keys every morning — mentions, not work.
  * @param {Object} o
  * @param {ReturnType<typeof planStates>['items']} o.items
  * @param {import('./scanner.js').Session[]} o.sessions
  * @param {(file: string) => Record<string, { n: number, at: number }>|null} o.typedOf
  * @param {PlanDay|null} [o.day]
+ * @param {string[]} [o.never]  session ids never suggested
  * @param {number} [o.now]
  * @returns {PlanSuggestion[]}  most keys first, then newest
  */
@@ -319,12 +323,14 @@ export function planSuggestions(o) {
   const today = localDate(now);
   const day = o.day && o.day.date === today ? o.day : null;
   const dismissed = new Set((day && Array.isArray(day.dismissed) && day.dismissed) || []);
+  const never = new Set(Array.isArray(o.never) ? o.never : []);
   const open = o.items.filter((i) => !i.parked && (i.state === 'none' || i.state === 'old')).map((i) => i.key);
   if (!open.length) return [];
   /** @type {PlanSuggestion[]} */
   const out = [];
   for (const s of o.sessions) {
     if (!(s.live || localDate(s.mtime) === today)) continue;
+    if (never.has(s.id) || (s.task && s.task.routine)) continue;
     const typed = o.typedOf(s.file);
     if (!typed) continue;
     const keys = open.filter((k) => typed[k]); // in the order of the list

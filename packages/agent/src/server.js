@@ -404,8 +404,9 @@ export function createServer(opts = {}) {
         // Task settings: what the files being typed would give today. Only
         // full .md / .txt paths are looked at; nothing but whether each one
         // exists, how many tickets the first one has and a few of its lines.
+        // Plus the conversations never suggested (their titles).
         const body = (await readJson(req)) || {};
-        return send(res, 200, planService.check(body.files, readSettings()));
+        return send(res, 200, planService.check(body.files, readSettings(), await getSessions()));
       }
 
       if (req.method === 'POST' && url.pathname === '/api/plan/start') {
@@ -476,6 +477,28 @@ export function createServer(opts = {}) {
         if (!match) return send(res, 404, { error: 'unknown conversation' });
         await planService.dismiss(match.id);
         return send(res, 200, { ok: true, id: match.id });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/plan/never') {
+        // "Never suggest this conversation" (on: a scanned id), or suggest
+        // it again (off: an id of that list, which may be deleted since;
+        // `all` = every one of them).
+        const body = (await readJson(req)) || {};
+        if (body.on === true) {
+          const id = typeof body.id === 'string' ? body.id : null;
+          const { match } = id ? await findForAction(id, typeof body.slug === 'string' ? body.slug : undefined) : { match: null };
+          if (!match) return send(res, 404, { error: 'unknown conversation' });
+          await planService.never(match.id, true);
+          return send(res, 200, { ok: true, id: match.id });
+        }
+        if (body.all === true) {
+          await planService.never(null, false);
+          return send(res, 200, { ok: true });
+        }
+        const id = typeof body.id === 'string' ? body.id : '';
+        if (!planService.neverIds().includes(id)) return send(res, 404, { error: 'not in the list' });
+        await planService.never(id, false);
+        return send(res, 200, { ok: true, id });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/plan/paste') {

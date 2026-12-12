@@ -170,3 +170,26 @@ test('planSuggestions: today\'s conversations where keys of tickets not started 
   const all = st.items.map((i) => ({ ...i, state: 'today' }));
   assert.deepEqual(planSuggestions({ items: all, sessions, typedOf: (f) => typed[f] || null, day, now: NOW }), []);
 });
+
+test('planSuggestions: conversations marked "never suggest" and routine ones are left out', () => {
+  const { items } = parsePlan(POST, KEYS);
+  const sessions = [
+    sess('report', { title: 'Daily report', file: 'r' }),                                  // types the day's keys
+    sess('check', { title: 'PR checks', file: 'k', task: { key: null, routine: 'pr' } }),  // started with a routine
+    sess('work', { title: 'Big fix', file: 'w' }),
+  ];
+  const typed = { r: { 'ABC-11': { n: 1, at: 1 }, 'ABC-12': { n: 1, at: 1 }, 'XY-6': { n: 1, at: 1 } }, k: { 'ABC-11': { n: 3, at: 2 }, 'ABC-12': { n: 3, at: 2 } }, w: { 'XY-6': { n: 1, at: 3 }, 'XY-7': { n: 1, at: 3 } } };
+  const day = { date: localDate(NOW), parked: [], doneIn: {}, dismissed: [] };
+  const st = planStates({ items, sessions, projectKeys: KEYS, day, now: NOW });
+  const ids = (never) => planSuggestions({ items: st.items, sessions, typedOf: (f) => typed[f] || null, day, never, now: NOW }).map((s) => s.id);
+  assert.deepEqual(ids(undefined), ['report', 'work']);   // the report names more keys: it would be on top
+  assert.deepEqual(ids(['report']), ['work']);
+  assert.deepEqual(ids('report'), ['report', 'work']);    // not a list: ignored
+});
+
+test('parsePlan: "01/ KEY" numbering counts like "1. KEY"', () => {
+  const p = parsePlan('Plan – 2026-03-02\n\n01/ ABC-10 Fix the login: 90%\n02/ XY-5 Bugs from the review\n- XY-6 Reject a token\n12/03 ABC-11 is a date, not an item\n\nOff my list:\n03/ ABC-12 handed over', KEYS);
+  assert.deepEqual(p.items.map((i) => [i.n, i.key, i.parent, i.pct]), [[1, 'ABC-10', null, 90], [2, 'XY-5', null, null], [2, 'XY-6', 'XY-5', null]]);
+  assert.deepEqual(p.after, [{ heading: 'Off my list', keys: ['ABC-12'] }]);
+  assert.ok(p.mentions.includes('ABC-11'));
+});
