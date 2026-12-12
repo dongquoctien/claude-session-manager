@@ -31,8 +31,9 @@ export function createTasks(ctx) {
   let info = null;
   let loading = null;
   let showFinished = false;
-  let routinesAll = false;
   let openMenu = null;
+  /** Routine chips in the Routines row (one less in a narrow list, see CSS). */
+  const ROUTINE_CHIPS = 4;
 
   const $count = $('tasks-count');
   const $sync = $('jira-sync');
@@ -425,40 +426,95 @@ export function createTasks(ctx) {
 
   // -------------------------------------------------------- Tasks layout
 
+  /**
+   * The Routines row: the first 4 routines (Task settings order) as chips,
+   * 3 in a narrow list (widget / pinned window, by CSS), the rest in the +N
+   * menu. Both +N buttons are rendered; CSS shows the one that fits.
+   */
   function routinesRow() {
     const row = el('div', 'routine-row');
     const lbl = el('span', 'lbl');
     lbl.append(icon('repeat'), el('span', null, 'Routines'));
+    lbl.title = 'Routines (Task settings › Routines sets them and their order)';
     row.append(lbl);
     const list = info.routines;
-    const shown = routinesAll ? list : list.slice(0, 4);
-    for (const r of shown) {
-      const chip = el('span', 'routine-chip');
-      const main = el('button', 'rc-main');
-      main.type = 'button';
-      main.append(el('span', null, r.label));
-      if (r.last) main.append(el('span', 'when', timeAgo(r.last.mtime)));
-      main.title = r.last
+    list.forEach((r, i) => {
+      const chip = routineChip(r);
+      if (i >= ROUTINE_CHIPS) chip.classList.add('rc-over');
+      else if (i === ROUTINE_CHIPS - 1) chip.classList.add('rc-last');
+      row.append(chip);
+    });
+    const more = (from, cls) => {
+      const wrap = el('span', `routine-chip rc-more ${cls}`);
+      const b = el('button', null, `+${list.length - from}`);
+      b.type = 'button';
+      b.title = `${list.length - from} more routine${list.length - from === 1 ? '' : 's'}`;
+      b.setAttribute('aria-haspopup', 'menu');
+      b.addEventListener('click', (e) => { e.stopPropagation(); moreRoutinesMenu(wrap, b, list.slice(from)); });
+      wrap.append(b);
+      return wrap;
+    };
+    if (list.length > ROUTINE_CHIPS) row.append(more(ROUTINE_CHIPS, 'rc-more-wide'));
+    if (list.length > ROUTINE_CHIPS - 1) row.append(more(ROUTINE_CHIPS - 1, 'rc-more-narrow'));
+    return row;
+  }
+
+  /** The routines behind +N: open / resume one, or change the order. */
+  function moreRoutinesMenu(wrap, anchor, rest) {
+    const same = openMenu && openMenu.chip === anchor;
+    closeMenu();
+    if (same) return;
+    const menu = el('ul', 'dropdown-menu chip-menu q-menu');
+    menu.setAttribute('role', 'menu');
+    const item = (iconName, label, fn, note) => {
+      const li = el('li', 'dropdown-option');
+      li.setAttribute('role', 'menuitem');
+      li.append(icon(iconName), el('span', null, label));
+      if (note) li.append(el('small', null, note));
+      li.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); fn(); });
+      menu.append(li);
+      return li;
+    };
+    for (const r of rest) {
+      const li = item(r.last && r.last.live ? 'app-window' : 'repeat', r.label, () => openRoutine(r), r.last ? timeAgo(r.last.mtime) : 'new');
+      li.title = r.last
         ? `${r.last.live ? 'Switch to' : 'Resume'} the latest ${r.label} session (${r.command})`
         : `Start a ${r.label} session (${r.command})`;
-      main.addEventListener('click', () => openRoutine(r));
-      const more = el('button', 'more');
-      more.type = 'button';
-      more.title = `${r.label}: new session, or an older one`;
-      more.setAttribute('aria-label', more.title);
-      more.append(icon('chevron-down'));
-      more.addEventListener('click', (e) => { e.stopPropagation(); routineMenu(chip, more, r); });
-      chip.append(main, more);
-      row.append(chip);
     }
-    if (list.length > shown.length) {
-      const b = el('button', 'routine-chip', `+${list.length - shown.length}`);
-      b.type = 'button';
-      b.title = 'Show all routines';
-      b.addEventListener('click', () => { routinesAll = true; ctx.rerender(); });
-      row.append(b);
-    }
-    return row;
+    menu.append(el('li', 'sep'));
+    item('grip-vertical', 'Change the order…', () => openSettings().then(() => {
+      const sec = document.getElementById('set-routines-sec');
+      if (sec) sec.scrollIntoView({ block: 'start' });
+    }));
+    wrap.append(menu);
+    const doc = wrap.ownerDocument;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
+    doc.addEventListener('click', onDoc, true);
+    doc.addEventListener('keydown', onKey, true);
+    openMenu = { menu, chip: anchor, doc, onDoc, onKey };
+    fitMenu(menu);
+  }
+
+  /** One routine chip: open / resume it, ▾ for a new session or an older one. */
+  function routineChip(r) {
+    const chip = el('span', 'routine-chip');
+    const main = el('button', 'rc-main');
+    main.type = 'button';
+    main.append(el('span', null, r.label));
+    if (r.last) main.append(el('span', 'when', timeAgo(r.last.mtime)));
+    main.title = r.last
+      ? `${r.last.live ? 'Switch to' : 'Resume'} the latest ${r.label} session (${r.command})`
+      : `Start a ${r.label} session (${r.command})`;
+    main.addEventListener('click', () => openRoutine(r));
+    const more = el('button', 'more');
+    more.type = 'button';
+    more.title = `${r.label}: new session, or an older one`;
+    more.setAttribute('aria-label', more.title);
+    more.append(icon('chevron-down'));
+    more.addEventListener('click', (e) => { e.stopPropagation(); routineMenu(chip, more, r); });
+    chip.append(main, more);
+    return chip;
   }
 
   function routineMenu(chip, anchor, r) {
@@ -1377,8 +1433,47 @@ export function createTasks(ctx) {
   }
   for (const box of $setForm.querySelectorAll('.pill-edit')) pills.set(box.dataset.list, pillEdit(box));
 
+  let dragRoutine = null;
+
+  /**
+   * One routine in the settings table. The order is the saved order: the
+   * first ones are the chips of the Routines row (the rest are behind +N)
+   * and the button's menu follows it. Reorder by dragging the grip, or with
+   * ↑ / ↓ while it has the focus.
+   */
   function routineRow(r = { commands: [], label: '' }) {
-    const tr = el('tr');
+    const tr = el('tr', 'rt-row');
+    const grip = el('button', 'rt-grip');
+    grip.type = 'button';
+    grip.title = 'Drag to change the order (or ↑ / ↓): the first ones are shown in the Routines row';
+    grip.setAttribute('aria-label', 'Move this routine up or down');
+    grip.append(icon('grip-vertical'));
+    // Only the grip starts a drag: the inputs keep normal text selection.
+    grip.addEventListener('mousedown', () => { tr.draggable = true; });
+    grip.addEventListener('mouseup', () => { tr.draggable = false; });
+    tr.addEventListener('dragstart', (e) => {
+      if (!tr.draggable) return;
+      dragRoutine = tr;
+      tr.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', 'routine'); } catch (err) { /* ignore */ }
+    });
+    tr.addEventListener('dragend', () => { tr.classList.remove('dragging'); tr.draggable = false; dragRoutine = null; });
+    tr.addEventListener('dragover', (e) => {
+      if (!dragRoutine || dragRoutine === tr || dragRoutine.parentElement !== tr.parentElement) return;
+      e.preventDefault();
+      const b = tr.getBoundingClientRect();
+      tr.parentElement.insertBefore(dragRoutine, e.clientY < b.top + b.height / 2 ? tr : tr.nextSibling);
+    });
+    grip.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      const up = e.key === 'ArrowUp';
+      const sib = up ? tr.previousElementSibling : tr.nextElementSibling;
+      if (!sib) return;
+      tr.parentElement.insertBefore(tr, up ? sib : sib.nextSibling);
+      grip.focus();
+    });
     const cmd = el('input', 'field-input mono');
     cmd.value = r.commands.join(' ');
     cmd.placeholder = '/command  /another-one';
@@ -1394,8 +1489,8 @@ export function createTasks(ctx) {
     x.setAttribute('aria-label', x.title);
     x.append(icon('trash'));
     x.addEventListener('click', () => tr.remove());
-    const td = (n) => { const c = el('td'); c.append(n); return c; };
-    tr.append(td(cmd), td(label), td(x));
+    const td = (n, cls) => { const c = el('td', cls); c.append(n); return c; };
+    tr.append(td(grip, 'drag'), td(cmd, 'rt-cmd'), td(label), td(x));
     tr._get = () => ({ id: r.id, label: label.value.trim(), commands: cmd.value.split(/\s+/).filter(Boolean) });
     return tr;
   }

@@ -33,6 +33,9 @@ export function statePath() {
  * @property {Record<string, Record<string, TaskHistoryEntry>>} taskHistory
  *           task key -> session id -> short record, so a conversation Claude
  *           Code later deletes still shows under its task
+ * @property {string[]} [planNever]
+ *           session ids Today's plan never suggests (e.g. a daily report
+ *           conversation), newest last
  * Other keys a newer csm wrote are kept as they are.
  */
 

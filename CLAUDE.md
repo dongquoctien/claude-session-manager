@@ -300,6 +300,8 @@ as the resumed conversation's next message, never free text.
 agent builds the command text from the saved settings (`buildFirstCommand`,
 `cleanCommand`: `/name args`, no quotes/`;`/`$`) — the client never sends
 command text. Task links/confirm/dismiss take a scanned sessionId only.
+`/api/plan/never` adds a scanned sessionId only; taking one off (or `all`)
+only removes ids already in that list.
 The GitHub token of the account in Task settings › Pull requests of
 (`gh auth token --user`) lives only in the agent's memory, as GH_TOKEN in
 the env of its own `gh api graphql` searches — never on a command line,
@@ -339,6 +341,14 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
     asks again 1.5s later, or VOC sessions sit under a task until a reload.
   - Sub-tasks roll up to their parent (Jira `parent`); a session whose first
     command is a routine's goes to the Routines row, not No task.
+  - **Routines row:** the first 4 routines in Task settings order as chips,
+    the rest in a **+N menu** (open / resume, "Change the order…"); ≤ 600px
+    (widget card, pinned window) 3 chips on ONE line — long labels shorten
+    (…), ≤ 480px the "Routines" word leaves only its icon. At 440px the old
+    4 chips + "+1" took two lines. Both +N buttons are rendered and CSS
+    shows the one that fits. Task settings › Routines rows are reordered by
+    their grip (drag, or ↑ / ↓ on it); only the grip starts a drag so the
+    inputs keep text selection.
 - **Jira:** GET only (`/rest/api/3/search/jql`, 50 keys a batch, per-key
   fallback on 400 for keys that don't exist), `redirect: 'manual'`, only the
   saved https origin. Token: DPAPI (CurrentUser + entropy) in
@@ -443,7 +453,8 @@ posts the list. Verified on a real 20-ticket list:
   home, ≤ 256 KB). The **first file that exists** today is read (e.g. the
   posted copy before the draft). None → the popup offers **Paste today's
   list** (csm-state `planDay.paste`, kept until midnight).
-- **Parser** (`parsePlan`): a list line (`N.` / `N)` / `-` `*` `+` `•`)
+- **Parser** (`parsePlan`): a list line (`N.` / `N)` / `NN/` / `-` `*` `+` `•`;
+  a real list of 12 tickets written `01/ KEY` read as 0 before `/` counted)
   that **starts** with a configured task key is a ticket; a bulleted one
   after a numbered one is its sub-ticket. The list ends at the first
   non-list line ending in `:` (`Off my list:`); keys after it are
@@ -481,6 +492,16 @@ posts the list. Verified on a real 20-ticket list:
   its open sub-tickets of the list (ticked, one line, Show) + other open
   keys typed there (unticked, Tick all) → **Count N tickets**. On the real
   day the top suggestion held exactly the 11 hand-marked tickets.
+- **Not suggested at all:** conversations started with a **routine**, and
+  the ones closed with ✕ › **Never suggest this conversation**
+  (csm-state `planNever`, kept across days, ≤ 100; toast Undo; Task
+  settings › Today's plan lists them with **Suggest them again**,
+  `/api/plan/never`). A replay of 4 real days found the user's daily
+  report conversation (one long conversation reused every morning, where
+  the day's keys are typed to report them) eligible every day and on top
+  of the popup on one; ✕ › Hide until tomorrow alone brought it back each
+  morning. They still appear in the Done-in picker, as plain "other
+  conversations active today".
 - **Start** = the task command (`taskCommand`, `buildFirstCommand` kind
   `todo`) in a new session named `KEY summary`, in the folder the command
   was last started in (`startFolder`); none → 409 `needNew` → the New

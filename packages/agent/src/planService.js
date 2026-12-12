@@ -19,6 +19,13 @@ import {
 export const PLAN_PASTE_MAX = 64 * 1024;
 /** Conversations suggested in the popup, at most. */
 const MAX_SUGGESTIONS = 5;
+/** Conversations kept as "never suggest", at most (the oldest go first). */
+export const PLAN_NEVER_MAX = 100;
+
+/** Session ids the user chose "Never suggest" for (csm-state `planNever`). */
+function neverIds(st = readState()) {
+  return Array.isArray(st.planNever) ? st.planNever.filter((x) => typeof x === 'string') : [];
+}
 
 /** "drafts\2026-03-02-morning.md": a file's folder + name, for the popup. */
 function shortPath(p) {
@@ -103,7 +110,7 @@ export function createPlanService(deps) {
     });
     // Conversations where the user typed keys of tickets not started today
     // (the popup suggests counting them there; nothing is counted unasked).
-    const suggestions = planSuggestions({ items: st.items, sessions, typedOf: cachedTyped, day, now: now() })
+    const suggestions = planSuggestions({ items: st.items, sessions, typedOf: cachedTyped, day, never: neverIds(), now: now() })
       .slice(0, MAX_SUGGESTIONS)
       .map((s) => ({ ...s, cwd: s.cwd || null }));
     const folder = taskService.startFolder(settings, null, sessions);
@@ -155,11 +162,13 @@ export function createPlanService(deps) {
   /**
    * Task settings: what each file in a list being edited would give today
    * (only .md / .txt full paths are looked at), and how the first one that
-   * exists is read.
+   * exists is read. Also the conversations never suggested (titles from the
+   * last scan; one deleted since says so).
    * @param {string[]} list
    * @param {import('@csm/core').Settings} settings
+   * @param {import('@csm/core').Session[]} [sessions]
    */
-  function check(list, settings) {
+  function check(list, settings, sessions = []) {
     const date = localDate(now());
     const tpl = (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string').slice(0, 5).map((s) => s.slice(0, 300));
     const r = readPlanFile(tpl, date);
@@ -170,7 +179,9 @@ export function createPlanService(deps) {
       out[r.source.index].count = parsed.items.length;
       preview = planPreviewLines(r.source.text, settings.projectKeys);
     }
-    return { date, files: out, preview, used: r.source ? r.source.index : -1 };
+    const byId = new Map(sessions.map((s) => [s.id, s]));
+    const never = neverIds().map((id) => ({ id, title: byId.has(id) ? byId.get(id).title : null }));
+    return { date, files: out, preview, used: r.source ? r.source.index : -1, never };
   }
 
   /** Is `key` a ticket of today's plan? */
@@ -200,6 +211,19 @@ export function createPlanService(deps) {
     dismiss: (id) => updateDay((d) => {
       if (!d.dismissed.includes(id)) d.dismissed.push(id);
     }),
+    /**
+     * "Never suggest this conversation" (on) or suggest it again (off);
+     * `id` null + off = suggest them all again. Kept across days.
+     * @param {string|null} id
+     * @param {boolean} on
+     */
+    never: (id, on) => updateState((st) => {
+      let list = neverIds(st).filter((x) => x !== id);
+      if (on && id) list.push(id);
+      else if (!id) list = [];
+      st.planNever = list.slice(-PLAN_NEVER_MAX);
+    }),
+    neverIds: () => neverIds(),
     /** Today's list pasted into the page (kept until midnight; '' = forget it). */
     paste: (text) => updateDay((d) => {
       d.paste = text ? { text: text.slice(0, PLAN_PASTE_MAX), at: now() } : null;

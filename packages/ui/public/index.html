@@ -112,6 +112,10 @@
         <circle cx="12" cy="12" r="10"/>
         <polyline points="12 6 12 12 16 14"/>
       </g>
+      <g id="i-ban" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"/>
+        <path d="m4.9 4.9 14.2 14.2"/>
+      </g>
       <g id="i-gauge" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m12 14 4-4"/>
         <path d="M3.34 19a10 10 0 1 1 17.32 0"/>
@@ -689,11 +693,11 @@
         <input id="set-taskcmd" class="field-input mono" type="text" spellcheck="false" placeholder="/your-ticket-command {key}" />
       </section>
 
-      <section class="set-sec">
+      <section class="set-sec" id="set-routines-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-repeat"/></svg> Routines</h3>
-        <p class="desc">A session whose first command is one of these goes to the Routines row instead of No task.</p>
+        <p class="desc">A session whose first command is one of these goes to the Routines row instead of No task. Drag <svg class="icon inline" viewBox="0 0 24 24"><use href="#i-grip-vertical"/></svg> to change the order: the first ones are shown in the Routines row, the rest behind <b>+N</b>.</p>
         <table class="rules routines-table">
-          <thead><tr><th>First command(s)</th><th>Shown as</th><th class="col-x"></th></tr></thead>
+          <thead><tr><th class="col-drag"></th><th>First command(s)</th><th>Shown as</th><th class="col-x"></th></tr></thead>
           <tbody id="set-routines"></tbody>
         </table>
         <button type="button" id="set-routine-add" class="btn btn-ghost btn-add"><svg class="icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg> add a routine</button>
@@ -745,9 +749,12 @@
         <p class="hint">A full path to a <code>.md</code> or <code>.txt</code> file; <code>~</code> = your home folder. No file for today → the popup offers <b>Paste today's list</b> instead (kept until midnight).</p>
         <div class="field-label">What counts as a planned ticket</div>
         <div class="pf-rule" id="set-plan-preview" hidden></div>
-        <p class="hint">A line that <b>starts</b> with a task key (<code>1.</code> / <code>-</code> / <code>*</code>, then the key) is a ticket; a <code>- KEY</code> under a numbered one is its sub-ticket. Keys further in a line are not. The list ends at the first heading line ending in <code>:</code> (e.g. <i>Off my list:</i>). The text after <code>Today:</code> is shown under the ticket. Only the task keys above count.</p>
+        <p class="hint">A line that <b>starts</b> with a task key (<code>1.</code> / <code>01/</code> / <code>-</code> / <code>*</code>, then the key) is a ticket; a <code>- KEY</code> under a numbered one is its sub-ticket. Keys further in a line are not. The list ends at the first heading line ending in <code>:</code> (e.g. <i>Off my list:</i>). The text after <code>Today:</code> is shown under the ticket. Only the task keys above count.</p>
         <div class="field-label">Started today</div>
         <p class="hint">= a conversation of the ticket was active today: its own, its sub-ticket's, or one whose branch / worktree folder names it. <b>Nothing for me today</b> and <b>Done in another conversation</b> (the popup's ▾) count too, for today only. <b>Start</b> runs the task command above in a new session.</p>
+        <div class="field-label">Suggestions</div>
+        <p class="hint">The popup suggests counting the tickets you <b>typed</b> in a conversation active today; nothing is counted until you click. Never suggested: conversations started with a routine, and the ones you closed with <b>Never suggest this conversation</b>.</p>
+        <div class="pf-never" id="set-plan-never" hidden></div>
         <div class="checks">
           <label class="toggle"><input type="checkbox" id="set-plan-remind" /> Remind me at <input id="set-plan-at" class="field-input pf-time" type="time" value="15:00" /> if a ticket still has no conversation (notification from the floating button)</label>
           <label class="toggle"><input type="checkbox" id="set-plan-button" /> Show <b>Today</b> with the count of tickets not started in the header and the button's menu</label>

@@ -291,6 +291,27 @@ export function createPlan(ctx) {
     }
   }
 
+  /** "Never suggest this conversation" (a daily report one), with Undo. */
+  async function never(s) {
+    try {
+      await api('/api/plan/never', { method: 'POST', body: JSON.stringify({ id: s.id, slug: s.slug, on: true }) });
+      await refreshNow();
+      toast(`“${ctx.shortTitle(s.title, 50)}” won't be suggested again`, 'ok', {
+        label: 'Undo',
+        fn: async () => {
+          try {
+            await api('/api/plan/never', { method: 'POST', body: JSON.stringify({ id: s.id, on: false }) });
+            await refreshNow();
+          } catch (err) {
+            toast(`Couldn't change it: ${err.message}`, 'err');
+          }
+        },
+      });
+    } catch (err) {
+      toast(`Couldn't change it: ${err.message}`, 'err');
+    }
+  }
+
   /** "you typed ABC-1 3× in its prompts, last on 10 Dec" */
   function typedWhen(at) {
     if (!at) return '';
@@ -337,13 +358,18 @@ export function createPlan(ctx) {
     choose.addEventListener('click', () => openPicker(null, s));
     acts.append(all, choose);
     g.append(acts);
+    // ✕: hide it today, or never suggest this conversation (a daily report
+    // one names the day's keys every morning).
+    const xw = el('span', 'xw');
     const x = el('button', 'icon-btn x');
     x.type = 'button';
-    x.title = 'Not this conversation (until midnight)';
+    x.title = 'Not this conversation…';
     x.setAttribute('aria-label', x.title);
+    x.setAttribute('aria-haspopup', 'menu');
     x.append(icon('x'));
-    x.addEventListener('click', () => dismiss(s));
-    box.append(g, x);
+    x.addEventListener('click', (e) => { e.stopPropagation(); hideMenu(xw, x, s); });
+    xw.append(x);
+    box.append(g, xw);
     box.title = s.cwd || '';
     return box;
   }
@@ -354,6 +380,34 @@ export function createPlan(ctx) {
     openMenu.doc.removeEventListener('click', openMenu.onDoc, true);
     openMenu.doc.removeEventListener('keydown', openMenu.onKey, true);
     openMenu = null;
+  }
+
+  /** The suggestion's ✕: until tomorrow, or never for this conversation. */
+  function hideMenu(wrap, anchor, s) {
+    const same = openMenu && openMenu.anchor === anchor;
+    closeMenu();
+    if (same) return;
+    const menu = el('ul', 'dropdown-menu chip-menu q-menu');
+    menu.setAttribute('role', 'menu');
+    const item = (iconName, label, fn, note) => {
+      const li = el('li', 'dropdown-option');
+      li.setAttribute('role', 'menuitem');
+      li.append(icon(iconName), el('span', null, label));
+      if (note) li.append(el('small', null, note));
+      li.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); fn(); });
+      menu.append(li);
+      return li;
+    };
+    item('clock', 'Hide until tomorrow', () => dismiss(s)).title = 'Suggest it again tomorrow if it still names tickets not started';
+    item('ban', 'Never suggest this conversation', () => never(s)).title = 'For a conversation that names the day\'s tickets without working on them, e.g. where you write a daily report. Task settings › Today\'s plan lists them.';
+    wrap.append(menu);
+    const d = wrap.ownerDocument;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
+    d.addEventListener('click', onDoc, true);
+    d.addEventListener('keydown', onKey, true);
+    openMenu = { menu, anchor, doc: d, onDoc, onKey };
+    tasks.fitMenu(menu);
   }
 
   function toggleMenu(wrap, anchor, it) {
@@ -921,6 +975,7 @@ export function createPlan(ctx) {
     }
     if (seq !== checkSeq) return;
     $('set-plan-date').textContent = r.date;
+    paintNever(r.never || []);
     let k = 0;
     for (const row of rows) {
       const st = row.querySelector('.n + input + span');
@@ -942,6 +997,34 @@ export function createPlan(ctx) {
         $setPreview.append(line);
       }
     }
+  }
+
+  /** "Never suggested: Daily report, …  [Suggest them again]" (immediate, not on Save). */
+  function paintNever(list) {
+    const box = $('set-plan-never');
+    box.replaceChildren();
+    box.hidden = !list.length;
+    if (!list.length) return;
+    const names = el('span', 'grow');
+    names.append(icon('ban'), document.createTextNode(' Never suggested: '));
+    list.forEach((x, i) => {
+      if (i) names.append(document.createTextNode(', '));
+      names.append(x.title ? el('b', null, `“${ctx.shortTitle(x.title, 40)}”`) : el('i', null, 'a deleted conversation'));
+    });
+    const b = el('button', 'btn btn-ghost', list.length === 1 ? 'Suggest it again' : 'Suggest them again');
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await api('/api/plan/never', { method: 'POST', body: JSON.stringify({ all: true }) });
+        paintNever([]);
+        refreshSoon();
+      } catch (err) {
+        b.disabled = false;
+        toast(`Couldn't change it: ${err.message}`, 'err');
+      }
+    });
+    box.append(names, b);
   }
 
   $('set-plan-add').addEventListener('click', () => {

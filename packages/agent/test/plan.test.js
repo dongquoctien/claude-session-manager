@@ -246,3 +246,26 @@ test('suggestion: a conversation of today where keys of tickets not started toda
   const st = JSON.parse(fs.readFileSync(path.join(cfg, 'csm-state.json'), 'utf8'));
   assert.deepEqual(st.planDay.dismissed, [ID.typed]);
 });
+
+test('never suggest: kept across days, listed in Task settings, undone one by one or all at once', async () => {
+  // (the suggestion test above wrote ID.typed's typed keys into the branch cache)
+  const before = (await api('/api/plan')).body.suggestions.map((s) => s.id);
+  assert.ok(before.includes(ID.typed));
+  assert.equal((await api('/api/plan/never', { method: 'POST', body: { id: '../x', on: true } })).status, 404, 'a scanned id only');
+  assert.equal((await api('/api/plan/never', { method: 'POST', body: { id: ID.typed, on: true } })).status, 200);
+  assert.ok(!(await api('/api/plan')).body.suggestions.some((s) => s.id === ID.typed), 'not suggested any more');
+  let st = JSON.parse(fs.readFileSync(path.join(cfg, 'csm-state.json'), 'utf8'));
+  assert.deepEqual(st.planNever, [ID.typed], 'outside planDay: kept tomorrow too');
+  // Task settings lists it with its title
+  const { body: chk } = await api('/api/plan/check', { method: 'POST', body: { files: [] } });
+  assert.deepEqual(chk.never, [{ id: ID.typed, title: 'check the QA bugs' }]);
+  // undo: only an id of the list
+  assert.equal((await api('/api/plan/never', { method: 'POST', body: { id: ID.other, on: false } })).status, 404);
+  assert.equal((await api('/api/plan/never', { method: 'POST', body: { id: ID.typed, on: false } })).status, 200);
+  assert.ok((await api('/api/plan')).body.suggestions.some((s) => s.id === ID.typed));
+  // all at once
+  await api('/api/plan/never', { method: 'POST', body: { id: ID.typed, on: true } });
+  assert.equal((await api('/api/plan/never', { method: 'POST', body: { all: true } })).status, 200);
+  st = JSON.parse(fs.readFileSync(path.join(cfg, 'csm-state.json'), 'utf8'));
+  assert.deepEqual(st.planNever, []);
+});
