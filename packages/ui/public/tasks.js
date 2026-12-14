@@ -116,17 +116,43 @@ export function createTasks(ctx) {
     return p;
   }
 
+  /** Comments on an open PR not answered yet: unresolved threads + reviews / comments since the user's last reply. */
+  const toAnswer = (p) => (p.unresolved || 0) + ((p.toAnswer && p.toAnswer.length) || 0);
+  const isApproved = (p) => p.reviewDecision === 'APPROVED' || !!(p.isDraft && p.approvedBy && p.approvedBy.length);
+  const prName = (p) => `${p.repo.split('/').pop()} #${p.number}`;
+  /**
+   * An open PR to master, out of draft, not approved, without a skipped
+   * label: someone has to review it. `asked`: when the user last asked
+   * (null = never); `answered`: someone reviewed / commented since.
+   */
+  function reviewWait(p) {
+    const r = (info && info.prRules) || {};
+    if (p.state !== 'OPEN' || p.isDraft || isApproved(p) || (r.master && p.base !== r.master)) return null;
+    const skip = (r.skipLabels || []).map((l) => l.toLowerCase());
+    if ((p.labels || []).some((l) => skip.includes(String(l).toLowerCase()))) return null;
+    const asks = p.asks || [];
+    const asked = asks.length ? asks[asks.length - 1].at : null;
+    return { n: asks.length, asked, answered: asked ? p.lastOtherAt > asked : !!p.lastOtherAt };
+  }
+
   function prKind(p) {
     if (p.state === 'MERGED') return { cls: 'merged', icon: 'git-merge', label: 'Merged' };
     if (p.state === 'CLOSED') return { cls: 'draft', icon: 'git-pull-request', label: 'Closed' };
-    if (p.reviewDecision === 'CHANGES_REQUESTED' || p.unresolved > 0) {
+    const n = toAnswer(p);
+    if (p.reviewDecision === 'CHANGES_REQUESTED' || n > 0) {
       const parts = [];
       if (p.reviewDecision === 'CHANGES_REQUESTED') parts.push('Changes requested');
-      if (p.unresolved > 0) parts.push(`${p.unresolved} unresolved`);
+      if (n > 0) parts.push(`${n} to answer`);
       return { cls: 'changes', icon: 'git-pull-request', label: parts.join(' · ') };
     }
-    if (p.isDraft) return { cls: 'draft', icon: 'git-pull-request-draft', label: 'Draft' };
+    const dismissed = p.dismissed && p.dismissed.by && p.dismissed.by.length;
+    if (p.isDraft) {
+      return { cls: 'draft', icon: 'git-pull-request-draft', label: isApproved(p) ? 'Draft · Approved' : dismissed ? 'Draft · Approval dismissed' : 'Draft' };
+    }
     if (p.reviewDecision === 'APPROVED') return { cls: 'approved', icon: 'git-pull-request', label: 'Approved' };
+    if (dismissed) return { cls: 'dismissed', icon: 'git-pull-request', label: 'Approval dismissed' };
+    const w = reviewWait(p);
+    if (w && w.n && !w.answered) return { cls: 'open', icon: 'git-pull-request', label: `Open · asked ${w.n}×` };
     return { cls: 'open', icon: 'git-pull-request', label: 'Open' };
   }
 
@@ -135,7 +161,7 @@ export function createTasks(ctx) {
     const a = el('a', `pr-chip pr-${k.cls}`);
     if (p.url) { a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; }
     a.title = `${p.repo} #${p.number}: ${p.head} → ${p.base}${p.via ? `\nA PR of ${p.via}, the branch this task's conversation worked on` : ''}`;
-    a.append(icon(k.icon), el('span', 'repo', `${p.repo.split('/').pop()} #${p.number}`), el('span', 'base', `→ ${p.base}`), el('span', 'state', k.label));
+    a.append(icon(k.icon), el('span', 'repo', prName(p)), el('span', 'base', `→ ${p.base}`), el('span', 'state', k.label));
     return a;
   }
 
@@ -156,20 +182,266 @@ export function createTasks(ctx) {
     return { shown, rest };
   }
 
-  function prSummary(prs) {
-    const a = el('span', 'pr-chip pr-sum');
+  /**
+   * One chip for all of a task's PRs (narrow lists: the 440px widget card,
+   * the pinned window). A button: it opens the PR details.
+   */
+  function prSummary(g) {
+    const prs = g.t.prs;
+    const a = el('button', 'pr-chip pr-sum');
+    a.type = 'button';
+    a.setAttribute('aria-expanded', 'false');
+    a.setAttribute('aria-haspopup', 'dialog');
     const open = prs.filter((p) => p.state === 'OPEN');
     const drafts = open.filter((p) => p.isDraft).length;
-    const bad = open.filter((p) => p.reviewDecision === 'CHANGES_REQUESTED' || p.unresolved > 0).length;
+    const answer = open.reduce((n, p) => n + toAnswer(p), 0);
+    const changes = open.filter((p) => p.reviewDecision === 'CHANGES_REQUESTED' && !toAnswer(p)).length;
+    const approved = open.filter(isApproved).length;
+    const dismissed = open.filter((p) => !isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length).length;
+    const waits = open.map(reviewWait).filter((w) => w && !w.answered);
     const merged = prs.filter((p) => p.state === 'MERGED').length;
     a.append(icon('git-pull-request'), el('span', null, open.length
       ? `${open.length} open PR${open.length === 1 ? '' : 's'}`
       : `${merged || prs.length} ${merged ? 'merged' : 'closed'} PR${(merged || prs.length) === 1 ? '' : 's'}`));
     if (drafts) a.append(el('span', 'd', `· ${drafts} draft`));
-    if (bad) a.append(el('span', 'x', `· ${bad} to answer`));
-    if (open.length && merged) a.append(el('span', null, `· ${merged} merged`));
-    a.title = prs.map((p) => `${p.repo.split('/').pop()} #${p.number} → ${p.base}: ${prKind(p).label}`).join('\n');
+    if (answer) a.append(el('span', 'x', `· ${answer} to answer`));
+    else if (changes) a.append(el('span', 'x', '· changes requested'));
+    if (dismissed) a.append(el('span', 'w', `· ${open.length === 1 ? 'approval dismissed' : `${dismissed} approval dismissed`}`));
+    if (approved) a.append(el('span', 'a', open.length === 1 ? '· approved' : `· ${approved} approved`));
+    if (!answer && !dismissed && waits.length === 1) {
+      const w = waits[0];
+      a.append(el('span', 'w', w.n ? `· asked ${w.n}×, no review` : '· not asked'));
+    } else if (!answer && !dismissed && waits.length > 1) {
+      a.append(el('span', 'w', `· ${waits.length} wait for review`));
+    }
+    if (open.length && merged) a.append(el('span', 'd', `· ${merged} merged`));
+    a.append(icon('chevron-down', 'cv'));
+    a.title = 'Show the pull requests: state, reviews, review requests, links';
+    a.addEventListener('click', (e) => { e.stopPropagation(); togglePrPop(a, g); });
     return a;
+  }
+
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  /** "Fri 11 Dec 17:19" (local); today → "today at 09:13". */
+  function whenLabel(ms) {
+    const d = new Date(ms);
+    if (d.toDateString() === new Date().toDateString()) return `today at ${hhmm(ms)}`;
+    return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${hhmm(ms)}`;
+  }
+  const names = (list) => {
+    const out = [];
+    list.forEach((n, i) => { if (i) out.push(i === list.length - 1 ? ' and ' : ', '); out.push(el('b', null, n)); });
+    return out;
+  };
+  /** An https link that opens in the browser (GitHub only). */
+  function extLink(url, text, cls = '') {
+    const a = el('a', cls, text);
+    if (/^https:\/\/github\.com\//.test(url || '')) { a.href = url; a.target = '_blank'; a.rel = 'noopener'; }
+    return a;
+  }
+
+  /**
+   * The PR details: every open PR with its state, who approved, what is not
+   * answered yet (with the comment and a link), and how often a review was
+   * asked for, with "Asked again" for a request made outside csm. Merged
+   * ones folded. Opened from the PR summary chip.
+   */
+  function prPop(g) {
+    const prs = g.t.prs;
+    const pop = el('div', 'pr-pop');
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `Pull requests of ${g.rk}`);
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    const head = el('div', 'pp-head');
+    head.append(icon('git-pull-request'), el('b', null, `${prs.length} PR${prs.length === 1 ? '' : 's'}`));
+    const via = (prs.find((p) => p.via) || {}).via;
+    if (via) {
+      const v = el('span', 'pp-via', `· via ${via}`);
+      v.title = `No PR names ${g.rk}. These are the PRs of ${via}, the branch its conversation worked on.`;
+      head.append(v);
+    }
+    head.append(el('span', 'grow'));
+    const okAt = info && info.github && info.github.okAt;
+    if (okAt) {
+      const r = el('span', null, `read ${hhmm(okAt)}`);
+      r.title = `Read from GitHub at ${hhmm(okAt)}; again every few minutes, and when a conversation of the task goes idle`;
+      head.append(r);
+    }
+    pop.append(head);
+
+    const open = prs.filter((p) => p.state === 'OPEN');
+    const closed = prs.filter((p) => p.state !== 'OPEN').sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
+    if (open.length) {
+      pop.append(el('div', 'pp-sec', `Open · ${open.length}`));
+      for (const p of open) pop.append(ppOpen(p));
+    }
+    if (closed.length) {
+      const list = el('div', 'pp-closed');
+      for (const p of closed) list.append(ppClosed(p));
+      if (open.length) {
+        const fold = el('div', 'pp-fold');
+        const bases = {};
+        for (const p of closed.filter((x) => x.state === 'MERGED')) bases[p.base] = (bases[p.base] || 0) + 1;
+        const nMerged = closed.filter((x) => x.state === 'MERGED').length;
+        const parts = Object.entries(bases).map(([b, n]) => `${n} to ${b}`).join(', ');
+        const nClosed = closed.length - nMerged;
+        fold.append(icon('git-merge'), el('span', null, `${nMerged ? `${nMerged} merged${parts ? `: ${parts}` : ''}` : ''}${nMerged && nClosed ? ' · ' : ''}${nClosed ? `${nClosed} closed` : ''}`));
+        const show = el('button', 'pp-mini');
+        show.type = 'button';
+        show.append(icon('chevron-down'), el('span', null, 'Show'));
+        list.hidden = true;
+        show.addEventListener('click', () => {
+          list.hidden = !list.hidden;
+          show.lastChild.textContent = list.hidden ? 'Show' : 'Hide';
+          if (openMenu) fitMenu(openMenu.menu);
+        });
+        fold.append(show);
+        pop.append(fold, list);
+      } else {
+        pop.append(el('div', 'pp-sec', `${closed.some((p) => p.state === 'MERGED') ? 'Merged' : 'Closed'} · ${closed.length}`), list);
+      }
+    }
+    const foot = el('div', 'pp-foot');
+    const single = prs.length === 1 ? prs[0] : null;
+    const searchKey = via ? (via.match(/[A-Z][A-Z0-9]+-\d+/) || [g.rk])[0] : g.rk;
+    const url = single ? single.url : `https://github.com/pulls?q=${encodeURIComponent(`is:pr author:@me ${searchKey}`)}`;
+    const l = extLink(url, '');
+    l.append(icon('external-link'), el('span', null, single ? ` ${prName(single)} on GitHub` : ` ${searchKey} PRs on GitHub`));
+    foot.append(l, el('span', 'grow'), el('span', null, 'Esc to close'));
+    pop.append(foot);
+    return pop;
+  }
+
+  function ppTop(p, states) {
+    const top = el('div', 'pp-top');
+    top.append(icon(prKind(p).icon));
+    const name = extLink(p.url, prName(p), 'pp-name');
+    name.title = `${p.repo} #${p.number}: ${p.title || ''}\n${p.head} → ${p.base}`;
+    top.append(name, el('span', 'base', `→ ${p.base}`), el('span', 'grow'));
+    for (const [cls, label] of states) top.append(el('span', `pp-state s-${cls}`, label));
+    const ext = extLink(p.url, '', 'pp-ext');
+    ext.title = 'Open on GitHub';
+    ext.append(icon('external-link'));
+    top.append(ext);
+    return top;
+  }
+
+  function ppLine(cls, iconName, ...parts) {
+    const line = el('div', `pp-line ${cls}`);
+    const span = el('span');
+    span.append(...parts.map((x) => (typeof x === 'string' ? document.createTextNode(x) : x)));
+    line.append(icon(iconName), span);
+    return line;
+  }
+
+  function ppOpen(p) {
+    const box = el('div', 'pp-pr');
+    const states = [];
+    const n = toAnswer(p);
+    const dismissed = !isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length ? p.dismissed : null;
+    if (p.isDraft) states.push(['draft', 'Draft']);
+    if (isApproved(p)) states.push(['approved', 'Approved']);
+    if (dismissed) states.push(['dismissed', 'Approval dismissed']);
+    if (p.reviewDecision === 'CHANGES_REQUESTED') states.push(['answer', 'Changes requested']);
+    if (n) states.push(['answer', `${n} to answer`]);
+    if (!states.length) states.push(['open', 'Open']);
+    box.append(ppTop(p, states));
+    const approvedBy = p.approvedBy || [];
+    if (approvedBy.length) {
+      box.append(ppLine('ok', 'user-check', 'Approved by ', ...names(approvedBy), n ? '' : ' · nothing to answer'));
+    } else if (p.reviewDecision === 'APPROVED') {
+      box.append(ppLine('ok', 'user-check', 'Approved', n ? '' : ' · nothing to answer'));
+    }
+    if (dismissed) {
+      box.append(ppLine('warn', 'circle-alert', `A push${dismissed.at ? ` ${whenLabel(dismissed.at)}` : ''} dismissed the approval of `, ...names(dismissed.by),
+        `. ${dismissed.by.length === 1 ? 'It needs' : 'They need'} to approve again.`));
+    }
+    for (const c of (p.toAnswer || []).slice(0, 3)) {
+      const open = extLink(c.url, 'Open ↗');
+      const q = el('span', 'pp-quote', c.text || '(no text)');
+      box.append(ppLine('err', 'message-circle', el('b', null, c.by), ` · ${c.kind} · ${whenLabel(c.at)} `, open, q));
+    }
+    if ((p.toAnswer || []).length > 3) box.append(ppLine('err', 'message-circle', `+${p.toAnswer.length - 3} more not answered`));
+    if (p.unresolved) {
+      box.append(ppLine('err', 'message-circle', `${p.unresolved} unresolved review thread${p.unresolved === 1 ? '' : 's'} `, extLink(`${p.url}/files`, 'Open ↗')));
+    }
+    if (!approvedBy.length && p.reviewDecision !== 'APPROVED' && !dismissed) {
+      box.append(ppLine('', 'user-check', 'No approval yet', p.requested ? ` · review requested from ${p.requested} ${p.requested === 1 ? 'person' : 'people'}` : ''));
+    }
+    box.append(askLine(p));
+    return box;
+  }
+
+  /** How often a review was asked for, with "Asked again" (a request made outside csm). */
+  function askLine(p) {
+    const asks = p.asks || [];
+    const last = asks[asks.length - 1];
+    const parts = asks.length
+      ? ['Asked for review ', el('b', null, `${asks.length}×`), ` · ${whenLabel(last.at)}${last.to ? ` · ${last.to}` : ''}`]
+      : ['No review request recorded'];
+    const line = ppLine('ask', 'send', ...parts);
+    if (asks.length > 1) line.title = asks.map((a) => `${whenLabel(a.at)}${a.to ? ` · ${a.to}` : ''}`).join('\n');
+    const b = el('button', 'pp-mini');
+    b.type = 'button';
+    b.append(icon('plus'), el('span', null, 'Asked again'));
+    b.title = 'You asked for a review some other way (a direct message, a call): count it';
+    b.addEventListener('click', () => markAsked(p, b));
+    line.append(b);
+    return line;
+  }
+
+  async function markAsked(p, b) {
+    b.disabled = true;
+    try {
+      const r = await api('/api/pr/asked', { method: 'POST', body: JSON.stringify({ repo: p.repo, number: p.number }) });
+      const name = prName(p);
+      toast(`Counted a review request for ${name}.`, 'ok', {
+        label: 'Undo',
+        fn: async () => {
+          try {
+            await api('/api/pr/asked', { method: 'POST', body: JSON.stringify({ repo: p.repo, number: p.number, cancel: r.at }) });
+            toast(`${name}: request taken back.`, 'ok');
+          } catch (err) {
+            toast(`Couldn't undo it: ${err.message}`, 'err');
+          }
+          await load();
+          ctx.rerender();
+        },
+      });
+      closeMenu();
+      await load();
+      ctx.rerender();
+    } catch (err) {
+      toast(`Couldn't count it: ${err.message}`, 'err');
+      b.disabled = false;
+    }
+  }
+
+  function ppClosed(p) {
+    const box = el('div', 'pp-pr closed');
+    const k = prKind(p);
+    box.append(ppTop(p, [[p.state === 'MERGED' ? 'merged' : 'draft', k.label]]));
+    if (p.closedAt) box.lastChild.insertBefore(el('span', 'pp-when', whenLabel(p.closedAt)), box.lastChild.querySelector('.pp-state'));
+    return box;
+  }
+
+  function togglePrPop(btn, g) {
+    const same = openMenu && openMenu.chip === btn;
+    closeMenu();
+    if (same) return;
+    const menu = prPop(g);
+    btn.parentElement.append(menu);
+    btn.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+    const doc = btn.ownerDocument;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); btn.focus(); } };
+    doc.addEventListener('click', onDoc, true);
+    doc.addEventListener('keydown', onKey, true);
+    openMenu = { menu, chip: btn, doc, onDoc, onKey };
+    fitMenu(menu);
   }
 
   function miniBtn(cls, iconName, label, title, onClick) {
@@ -308,6 +580,7 @@ export function createTasks(ctx) {
     const { menu, chip, doc, onDoc, onKey } = openMenu;
     menu.remove();
     chip.classList.remove('open');
+    if (chip.hasAttribute('aria-expanded')) chip.setAttribute('aria-expanded', 'false');
     doc.removeEventListener('click', onDoc, true);
     doc.removeEventListener('keydown', onKey, true);
     openMenu = null;
@@ -592,11 +865,14 @@ export function createTasks(ctx) {
       }
       line.append(rel);
     }
-    const repos = [...new Set(g.items.map((s) => folderBase(s.projectLabel)))];
+    // A PR-only group (no conversation here): the repos of its PRs.
+    const repos = g.items.length ? [...new Set(g.items.map((s) => folderBase(s.projectLabel)))]
+      : [...new Set(((g.t && g.t.prs) || []).map((p) => p.repo.split('/').pop()))];
     const r = el('span', 'task-repos');
     r.append(icon('folder'), el('span', null, repos.slice(0, 3).join(' · ') + (repos.length > 3 ? ` +${repos.length - 3}` : '')));
     r.title = repos.join('\n');
-    line.append(r, el('span', 'group-count', String(g.items.length)));
+    line.append(r);
+    if (g.items.length) line.append(el('span', 'group-count', String(g.items.length)));
     line.append(miniBtn('task-new', 'plus', '', `New session for ${g.rk}`, () => ctx.openNewDialog({ taskKey: g.rk })));
     head.append(line);
     return head;
@@ -604,9 +880,9 @@ export function createTasks(ctx) {
 
   function nextBox(g) {
     const n = g.t.next;
-    const cls = n.id === 'feedback' ? 'warn' : n.kind === 'info' ? 'wait' : 'action';
+    const cls = n.id === 'feedback' ? 'warn' : n.kind === 'info' ? 'wait' : n.kind === 'remind' ? 'remind' : 'action';
     const box = el('div', `next ${cls}`);
-    box.append(icon(cls === 'warn' ? 'message-circle' : cls === 'wait' ? 'hourglass' : 'circle-check'));
+    box.append(icon(cls === 'warn' ? 'message-circle' : cls === 'wait' ? 'hourglass' : cls === 'remind' ? 'bell' : n.id === 'askReview' ? 'send' : 'circle-check'));
     const txt = el('span', 'txt');
     for (const seg of n.text) txt.append(seg.code ? el('code', null, seg.t) : seg.b ? el('b', null, seg.t) : el('span', null, seg.t));
     box.append(txt);
@@ -702,7 +978,7 @@ export function createTasks(ctx) {
         full.append(more);
       }
       const sum = el('div', 'task-prs sum');
-      sum.append(prSummary(prs));
+      sum.append(prSummary(g));
       if (via) sum.append(viaNote());
       box.append(full, sum);
     }
@@ -713,6 +989,14 @@ export function createTasks(ctx) {
       sec.append(ctx.buildRow(s, { showFolder: true, syncGroupCheck: noop, inTask: g.rk }).row);
     }
     if (g.t && g.t.removed && g.t.removed.length) sec.append(removedLine(g));
+    if (g.t && g.t.orphan) {
+      // An open PR that needs the user, of a task with no conversation here.
+      const line = el('div', 'removed-line');
+      const run = g.t.runIn;
+      line.append(icon('ticket'), el('span', null,
+        `No conversation is filed under ${g.rk}${run ? ` (its work was in “${run.title}”)` : ''}. Shown because its open PR needs you.`));
+      sec.append(line);
+    }
     return sec;
   }
 
@@ -779,7 +1063,9 @@ export function createTasks(ctx) {
    * one group per ticket of the plan, in the plan's order, tagged with its
    * number — a conversation that worked on several tickets (VOC) shows under
    * the plan's ticket it counts for, not under the task it is filed under.
-   * @param {{ plan?: { groupOf: (s: any) => string|null, order: (key: string) => number } }} [opts]
+   * `opts.orphans`: also the groups of open PRs that need the user but have no
+   * conversation here (the unfiltered list only).
+   * @param {{ plan?: { groupOf: (s: any) => string|null, order: (key: string) => number }, orphans?: boolean }} [opts]
    */
   function render(list, sessions, opts = {}) {
     if (opts.plan) {
@@ -823,9 +1109,20 @@ export function createTasks(ctx) {
     const all = [...groups.entries()].map(([rk, items]) => ({
       rk, items, t: taskInfo(rk), last: Math.max(...items.map((s) => s.mtime)),
     }));
-    const todo = (g) => (g.t && g.t.next && g.t.next.kind === 'action' ? 1 : 0);
-    const active = all.filter((g) => !(g.t && g.t.finished)).sort((a, b) => (todo(b) - todo(a)) || (b.last - a.last));
-    const done = all.filter((g) => g.t && g.t.finished).sort((a, b) => b.last - a.last);
+    // Open PRs that need the user, of tasks with no conversation here — only
+    // in the unfiltered list (a search or the Running filter shows conversations).
+    if (opts.orphans && info && info.tasks) {
+      for (const t of Object.values(info.tasks)) {
+        if (!t.orphan || groups.has(t.key)) continue;
+        const at = Math.max(0, ...t.prs.flatMap((p) => (p.toAnswer || []).map((c) => c.at)));
+        all.push({ rk: t.key, items: [], t, last: at });
+      }
+    }
+    const todo = (g) => (g.t && g.t.next && (g.t.next.kind === 'action' || g.t.next.kind === 'remind') ? 1 : 0);
+    // A finished task stays up while its open PR has comments to answer.
+    const isDone = (g) => g.t && g.t.finished && !(g.t.next && g.t.next.id === 'feedback');
+    const active = all.filter((g) => !isDone(g)).sort((a, b) => (todo(b) - todo(a)) || (b.last - a.last));
+    const done = all.filter(isDone).sort((a, b) => b.last - a.last);
     for (const g of active) list.append(taskGroup(g));
     if (done.length) {
       list.append(foldedLine(done));
@@ -1759,6 +2056,11 @@ export function createTasks(ctx) {
     for (const k of ['inProgress', 'merged', 'inReview', 'ready']) pills.get(`rules.${k}`).set(s.rules[k]);
     $('set-refresh').value = String(s.refreshMinutes);
     $('set-idle').checked = s.refreshOnIdle;
+    $('set-rq-on').checked = s.reviewRemindDays > 0;
+    $('set-rq-days').value = String(s.reviewRemindDays || 2);
+    $('set-rq-days').disabled = !(s.reviewRemindDays > 0);
+    pills.get('skipPrLabels').set(s.skipPrLabels || []);
+    paintReviewLog(r.reviewLog);
     $('set-develop').value = s.rules.developBranch;
     $('set-master').value = s.rules.masterBranch;
     for (const inp of $setForm.querySelectorAll('[data-rule]')) inp.value = s.rules.commands[inp.dataset.rule] || '';
@@ -1799,6 +2101,22 @@ export function createTasks(ctx) {
     $('set-site').focus();
   }
 
+  /** Task settings › Review requests: what the log holds. */
+  function paintReviewLog(st) {
+    const box = $('set-rq-stats');
+    box.replaceChildren();
+    if (!st || !st.count) {
+      box.className = 'hint';
+      box.append(el('span', null, 'No request recorded yet.'));
+      return;
+    }
+    const day = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const span = day(st.first) === day(st.last) ? day(st.last) : `${day(st.first)} – ${day(st.last)}`;
+    box.className = 'ok-line';
+    box.append(icon('circle-check'), el('span', null, `${st.count} request${st.count === 1 ? '' : 's'} read, for ${st.prs} PR${st.prs === 1 ? '' : 's'} (${span})`));
+  }
+  $('set-rq-on').addEventListener('change', () => { $('set-rq-days').disabled = !$('set-rq-on').checked; });
+
   function closeSettings() {
     $setOverlay.hidden = true;
     if (setDoc) setDoc.removeEventListener('keydown', onSetKey, true);
@@ -1821,6 +2139,8 @@ export function createTasks(ctx) {
     for (const k of ['inProgress', 'merged', 'inReview', 'ready']) s.rules[k] = pills.get(`rules.${k}`).get();
     s.refreshMinutes = Number($('set-refresh').value);
     s.refreshOnIdle = $('set-idle').checked;
+    s.reviewRemindDays = $('set-rq-on').checked ? Number($('set-rq-days').value) || 2 : 0;
+    s.skipPrLabels = pills.get('skipPrLabels').get();
     s.rules.developBranch = $('set-develop').value.trim();
     s.rules.masterBranch = $('set-master').value.trim();
     for (const inp of $setForm.querySelectorAll('[data-rule]')) s.rules.commands[inp.dataset.rule] = inp.value.trim();

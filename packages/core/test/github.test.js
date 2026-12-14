@@ -128,3 +128,51 @@ test('ghAccounts / ghStatus: the accounts gh is signed in with (no tokens asked 
   const old = (cmd, args, opts, cb) => (args[0] === 'auth' ? cb(new Error('unknown flag: --json'), '', 'unknown flag: --json') : cb(null, 'me\n', ''));
   assert.deepEqual(await ghStatus({ execFile: old }), { installed: true, signedIn: true, login: 'me', accounts: [] });
 });
+
+test('open PRs: who approved, approvals a push dismissed, and what is still unanswered', async () => {
+  const { reviewInfo } = await import('../src/github.js');
+  const at = (d, h) => `2026-12-${String(d).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00Z`;
+  const node = {
+    author: { login: 'Me' },
+    reviewDecision: 'REVIEW_REQUIRED',
+    labels: { nodes: [{ name: 'VOC' }] },
+    reviewRequests: { totalCount: 3 },
+    reviews: { nodes: [
+      { state: 'APPROVED', submittedAt: at(1, 1), url: 'r1', body: 'Automated review found nothing to fix. <!-- marker -->', author: { __typename: 'User', login: 'alice' } },
+      { state: 'DISMISSED', submittedAt: at(2, 1), url: 'r2', body: '', author: { __typename: 'User', login: 'bob' } },
+      { state: 'COMMENTED', submittedAt: at(3, 1), url: 'r3', body: 'Old question', author: { __typename: 'User', login: 'carol' } },
+      { state: 'COMMENTED', submittedAt: at(4, 1), url: 'r4', body: '', author: { __typename: 'User', login: 'me' } },
+      { state: 'COMMENTED', submittedAt: at(5, 1), url: 'r5', body: '**Verdict: needs-attention.**\n\n| Severity | x |', author: { __typename: 'User', login: 'carol' } },
+      { state: 'COMMENTED', submittedAt: at(5, 2), url: 'r6', body: '', author: { __typename: 'User', login: 'dave' } },
+      { state: 'PENDING', submittedAt: null, url: 'r7', body: 'draft', author: { __typename: 'User', login: 'erin' } },
+      { state: 'COMMENTED', submittedAt: at(6, 1), url: 'r8', body: 'Coverage 80%', author: { __typename: 'Bot', login: 'codecov' } },
+    ] },
+    comments: { nodes: [
+      { createdAt: at(2, 2), url: 'c1', body: 'answered already', author: { __typename: 'User', login: 'frank' } },
+      { createdAt: at(6, 3), url: 'c2', body: 'One more thing', author: { __typename: 'User', login: 'frank' } },
+      { createdAt: at(6, 4), url: 'c3', body: 'deployed', author: { __typename: 'Bot', login: 'ci[bot]' } },
+    ] },
+    timelineItems: { nodes: [{ createdAt: at(2, 1), previousReviewState: 'APPROVED', review: { author: { login: 'bob' } } }] },
+  };
+  const r = reviewInfo(node);
+  assert.deepEqual(r.labels, ['VOC']);
+  assert.equal(r.requested, 3);
+  assert.deepEqual(r.approvedBy, ['alice']);
+  assert.deepEqual(r.dismissed, { by: ['bob'], at: Date.parse(at(2, 1)) });
+  assert.deepEqual(r.toAnswer.map((c) => [c.kind, c.by, c.url]), [['comment', 'frank', 'c2'], ['review', 'carol', 'r5']], 'after my last reply; no bots, no empty or approval bodies');
+  assert.equal(r.toAnswer[1].text, 'Verdict: needs-attention. Severity x');
+  assert.equal(r.lastOtherAt, Date.parse(at(6, 3)));
+  assert.equal(reviewInfo({ ...node, reviewDecision: 'APPROVED' }).dismissed, null, 'still approved: the dismissal does not matter');
+  const prs = parsePrs({ data: { search: { nodes: [{ number: 5, title: 't', url: 'u', isDraft: false, state: 'OPEN', headRefName: 'ELS-5-x', baseRefName: 'master', repository: { nameWithOwner: 'o/r' }, ...node }] } } }, ['ELS']);
+  assert.equal(prs[0].toAnswer.length, 2);
+  assert.equal(parsePrs(sample, ['ELS'])[0].toAnswer, undefined, 'closed-search nodes carry none');
+});
+
+test('fetchMyPrs openOnly: just the open search', async () => {
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => { calls.push(args.find((x) => x.startsWith('q='))); cb(null, JSON.stringify(sample), ''); };
+  const r = await fetchMyPrs({ repos: ['o/oh-api', 'o/web'], projectKeys: ['ELS'], openOnly: true }, { execFile });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /is:open/);
+});

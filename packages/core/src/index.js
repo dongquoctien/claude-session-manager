@@ -74,6 +74,7 @@ export {
   CSM_TABBAR_THEME, wtSettingsFiles, tabBarTheme, editTabBarTheme, tabBarState, setTabBarFollows,
 } from './terminalTheme.js';
 export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
-export { ghStatus, ghAccounts, fetchMyPrs, parsePrs, GH_LOGIN_RE } from './github.js';
+export { ghStatus, ghAccounts, fetchMyPrs, parsePrs, reviewInfo, GH_LOGIN_RE } from './github.js';
+export { readReviewLog, parseReviewLog, appendReviewLog, reviewLogStats, reviewLogPath, prRef, prRefOfUrl, REVIEW_LOG_NAME } from './reviewLog.js';
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';

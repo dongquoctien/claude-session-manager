@@ -23,9 +23,12 @@ const CASES = [
   ['in progress, task branch, no PR -> open to develop', t({ status: 'In Progress', hasBranch: true }), 'openPrDevelop', '/open-pr'],
   ['in progress, no branch -> nothing', t({ status: 'In Progress' }), null, null],
   ['in progress, PR to develop open -> nothing', t({ status: 'In Progress', hasBranch: true, prs: [pr({ base: 'develop' })] }), null, null],
-  ['ready, master PR not a draft -> nothing', t({ status: 'Ready for Prod', prs: [pr({})] }), null, null],
+  ['ready, master PR out of draft and asked for review -> nothing', t({ status: 'Ready for Prod', prs: [pr({ asks: [{ at: Date.now(), to: '' }] })] }), null, null],
+  ['ready, master PR out of draft, nobody asked -> ask for review', t({ status: 'Ready for Prod', prs: [pr({})] }), 'askReview', '/pr-post ELS-1'],
+  ['ready, master PR approved -> nothing', t({ status: 'Ready for Prod', prs: [pr({ reviewDecision: 'APPROVED' })] }), null, null],
   ['finished + worktree on disk -> clean', t({ status: 'Done', finished: true, worktrees: ['D:/w/ELS-1'] }), 'cleanWorktree', '/clean-worktree'],
-  ['finished, no worktree -> nothing', t({ status: 'Done', finished: true, prs: [pr({ unresolved: 3 })] }), null, null],
+  ['finished, no worktree -> nothing', t({ status: 'Done', finished: true, prs: [pr({ state: 'MERGED', unresolved: 3 })] }), null, null],
+  ['finished, but its open PR has comments to answer -> feedback', t({ status: 'Done', finished: true, worktrees: ['D:/w/ELS-1'], prs: [pr({ unresolved: 3 })] }), 'feedback', '/pr-feedback ELS-1'],
   ['no Jira status: only PR rules', t({ prs: [pr({ isDraft: true })] }), null, null],
 ];
 
@@ -49,4 +52,56 @@ test('text names the PR and the count; no command configured -> text only', () =
 
 test('statuses compare case-insensitively (Jira may return caps)', () => {
   assert.equal(nextStep(t({ status: 'READY FOR PROD', prs: [pr({ isDraft: true })] }), rules).id, 'prPost');
+});
+
+// ---- review requests (asks), summaries / comments to answer, dismissed approvals ----
+const MON = new Date(2026, 11, 14, 10, 0).getTime(); // Mon 14 Dec, local time
+const THU = new Date(2026, 11, 10, 10, 57).getTime();
+const FRI = new Date(2026, 11, 11, 9, 0).getTime();
+const opts = { now: MON, remindDays: 2, skipLabels: ['VOC'] };
+
+test('working days: Thu -> Mon is 2, Fri -> Mon is 1, same day is 0', async () => {
+  const { workingDaysBetween, dayLabel } = await import('../src/nextStep.js');
+  assert.equal(workingDaysBetween(THU, MON), 2);
+  assert.equal(workingDaysBetween(FRI, MON), 1);
+  assert.equal(workingDaysBetween(MON, MON + 3600_000), 0);
+  assert.equal(dayLabel(THU), 'Thu 10 Dec');
+});
+
+test('a review summary or a comment not answered -> feedback that names who and what', () => {
+  const c = { kind: 'review', by: 'rev1', at: FRI, text: 'Verdict: needs-attention. One MEDIUM item needs action before merge.', url: 'u' };
+  const s = nextStep(t({ status: 'Ready for Prod', prs: [pr({ number: 2163, toAnswer: [c] })] }), rules, opts);
+  assert.equal(s.id, 'feedback');
+  assert.equal(s.command, '/pr-feedback ELS-1');
+  assert.equal(text(s), 'rev1 reviewed oh-api #2163 on Fri 11 Dec (“Verdict: needs-attention. One MEDIUM item needs action befo…”). Not answered yet.');
+  const two = nextStep(t({ prs: [pr({ number: 7, unresolved: 1, toAnswer: [{ ...c, kind: 'comment', by: 'rev2' }] })] }), rules, opts);
+  assert.equal(text(two), '2 review comments on oh-api #7 are not answered yet (rev2).');
+});
+
+test('asked, no review for 2 working days -> ask again (remind); a review since, or too soon -> nothing', () => {
+  const asks = [{ at: new Date(2026, 11, 9, 9).getTime(), to: 'room' }, { at: THU, to: 'thread' }];
+  const s = nextStep(t({ status: 'Ready for Prod', prs: [pr({ number: 2147, asks })] }), rules, opts);
+  assert.equal(s.id, 'askAgain');
+  assert.equal(s.kind, 'remind');
+  assert.equal(s.command, '/pr-post ELS-1');
+  assert.equal(text(s), 'Asked for a review of oh-api #2147 2 times, the last on Thu 10 Dec (2 working days ago). No review yet. Ask again.');
+  assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [pr({ asks, lastOtherAt: FRI })] }), rules, opts), null, 'someone reviewed since');
+  assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [pr({ asks: [{ at: FRI, to: '' }] })] }), rules, opts), null, 'only 1 working day');
+  assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [pr({ asks })] }), rules, { ...opts, remindDays: 0 }), null, 'reminders off');
+  assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [pr({ asks, isDraft: true })] }), rules, opts).id, 'prPost', 'a draft is posted first');
+});
+
+test('a push dismissed the approval -> ask for a review again, unless asked after it', () => {
+  const p = pr({ number: 2052, reviewDecision: 'REVIEW_REQUIRED', dismissed: { by: ['a1', 'a2'], at: MON - 3600_000 }, asks: [{ at: THU, to: '' }] });
+  const s = nextStep(t({ status: 'Ready for Prod', prs: [p] }), rules, opts);
+  assert.equal(s.id, 'reapprove');
+  assert.equal(s.command, '/pr-post ELS-1');
+  assert.equal(text(s), 'A push on Mon 14 Dec dismissed the approval of a1, a2 on oh-api #2052. Ask for a review again.');
+  assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [{ ...p, asks: [{ at: MON, to: '' }] }] }), rules, opts), null);
+});
+
+test('PRs with a skipped label (e.g. VOC) get no review request steps, but comments still count', () => {
+  assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [pr({ labels: ['voc'] })] }), rules, opts), null);
+  const c = { kind: 'comment', by: 'x', at: FRI, text: 'why?', url: 'u' };
+  assert.equal(nextStep(t({ prs: [pr({ labels: ['VOC'], toAnswer: [c] })] }), rules, opts).id, 'feedback');
 });

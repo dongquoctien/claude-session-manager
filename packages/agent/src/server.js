@@ -53,6 +53,10 @@ import {
   CSM_TABBAR_THEME,
   CSM_SCHEMES,
   TERMINAL_COLORS,
+  readReviewLog,
+  appendReviewLog,
+  reviewLogStats,
+  prRef,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
 import { createPlanService } from './planService.js';
@@ -314,6 +318,27 @@ export function createServer(opts = {}) {
           return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
         return send(res, 200, data);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/pr/asked') {
+        // "Asked again" in the PR details: the user asked for a review
+        // outside csm. Only one of the user's open PRs (last read); the URL
+        // written is GitHub's. Undo = `cancel` with the time of that request,
+        // which must be in the log.
+        const body = (await readJson(req)) || {};
+        const repo = typeof body.repo === 'string' ? body.repo : '';
+        const number = Number(body.number);
+        const pr = Number.isInteger(number) ? taskService.openPr(repo, number) : null;
+        if (!pr || !pr.url) return send(res, 404, { error: 'That PR is not one of your open PRs (last read).' });
+        if (body.cancel !== undefined) {
+          const at = Number(body.cancel);
+          const list = readReviewLog().get(prRef(pr.repo, pr.number)) || [];
+          if (!list.some((a) => a.at === at)) return send(res, 404, { error: 'no such request' });
+          await appendReviewLog({ url: pr.url, cancel: at });
+          return send(res, 200, { ok: true });
+        }
+        const at = await appendReviewLog({ url: pr.url, to: 'marked in csm' });
+        return send(res, 200, { ok: true, at });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/queue/start') {
@@ -641,6 +666,8 @@ export function createServer(opts = {}) {
           hasJiraToken: hasJiraToken(),
           canStoreToken: process.platform === 'win32',
           gh,
+          // Review requests recorded (Task settings › Pull requests).
+          reviewLog: reviewLogStats(),
           // Terminal colours: only Windows Terminal takes a scheme.
           terminal: {
             wt: process.platform === 'win32' && !!findWindowsTerminal(),
