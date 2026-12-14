@@ -688,6 +688,14 @@ const plan = createPlan({
 });
 Object.assign(taskHooks, plan.hooks);
 
+/**
+ * Tasks layout: the groups of open PRs that need the user but have no
+ * conversation here show in the plain list only (no search, no filter).
+ */
+function showOrphans() {
+  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !tasks.jiraFilterActive();
+}
+
 function render(fetched) {
   tasks.closeMenu();
   lastSessions = fetched;
@@ -719,7 +727,7 @@ function render(fetched) {
 
   if (sessions.length === 0) {
     // The Tasks layout still shows its "From Jira" block.
-    if (viewMode === 'tasks' && tasks.queue() && activeFilter !== 'plan') tasks.render($list, []);
+    if (viewMode === 'tasks' && tasks.queue() && activeFilter !== 'plan') tasks.render($list, [], { orphans: showOrphans() });
     $list.appendChild(el('div', 'empty', hiddenByJira
       ? 'No conversation in the Jira filters that are on.'
       : status
@@ -734,7 +742,7 @@ function render(fetched) {
   }
 
   if (viewMode === 'tasks') {
-    tasks.render($list, sessions, activeFilter === 'plan' ? { plan: { groupOf: plan.groupOf, order: plan.order } } : {});
+    tasks.render($list, sessions, activeFilter === 'plan' ? { plan: { groupOf: plan.groupOf, order: plan.order } } : { orphans: showOrphans() });
     addHiddenLine();
     updateSelectionBar();
     return;

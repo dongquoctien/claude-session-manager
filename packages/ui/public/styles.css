@@ -2173,7 +2173,67 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .pr-merged .icon { color: var(--magenta); } .pr-merged .state { color: var(--magenta-fg); }
 .pr-changes .icon { color: var(--err); } .pr-changes .state { color: var(--err-fg); }
 .pr-approved .icon { color: var(--ok); } .pr-approved .state { color: var(--ok-fg); }
+.pr-dismissed .icon, .pr-dismissed .state { color: var(--warn-fg); }
 .pr-sum .d { color: var(--text-dim); } .pr-sum .x { color: var(--err-fg); }
+.pr-sum .a { color: var(--ok-fg); } .pr-sum .w { color: var(--warn-fg); }
+
+/* The PR summary chip (narrow lists) is a button: it opens the PR details. */
+.task-prs.sum { position: relative; }
+.pr-chip.pr-sum { font: inherit; font-size: 11.5px; max-width: 100%; overflow: hidden; }
+.pr-sum .cv { width: 12px !important; height: 12px !important; color: var(--dim-2); margin-left: 1px; flex: none; }
+.pr-sum.open { border-color: var(--accent-dim); background: color-mix(in srgb, var(--accent) 10%, var(--bg-elev)); }
+.pr-pop {
+  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 30; max-width: 430px;
+  max-height: min(70vh, 560px); overflow-y: auto;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35); padding: 4px; font-size: 12px; line-height: 1.4; text-align: left;
+}
+.pp-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px 7px; color: var(--dim-2); font-size: 11.5px; border-bottom: 1px solid var(--border); }
+.pp-head .icon { width: 13px; height: 13px; flex: none; }
+.pp-head b { color: var(--text); }
+.pp-head .grow { flex: 1; }
+.pp-head .pp-via { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: italic; }
+.pp-sec { padding: 8px 8px 2px; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--dim-2); }
+.pp-pr { padding: 7px 8px 8px; border-radius: 8px; }
+.pp-pr + .pp-pr { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 0; }
+.pp-pr.closed { padding: 5px 8px; }
+.pp-top { display: flex; align-items: center; gap: 6px; }
+.pp-top > .icon { width: 13px; height: 13px; flex: none; color: var(--text-dim); }
+.pp-top .pp-name { font: 600 12px ui-monospace, Consolas, monospace; color: var(--text); text-decoration: none; white-space: nowrap; }
+.pp-top .pp-name:hover { text-decoration: underline; color: var(--accent-fg); }
+.pp-top .base { color: var(--text-dim); white-space: nowrap; }
+.pp-top .grow { flex: 1; }
+.pp-top .pp-when { color: var(--dim-2); font-size: 11px; white-space: nowrap; }
+.pp-ext { display: inline-flex; color: var(--dim-2); }
+.pp-ext .icon { width: 12px; height: 12px; }
+.pp-state { padding: 0 6px; border-radius: 5px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.s-draft { color: var(--text-dim); background: color-mix(in srgb, var(--text) 8%, transparent); }
+.s-open { color: var(--info-fg); background: color-mix(in srgb, var(--info) 15%, transparent); }
+.s-approved { color: var(--ok-fg); background: color-mix(in srgb, var(--ok) 15%, transparent); }
+.s-dismissed { color: var(--warn-fg); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+.s-answer { color: var(--err-fg); background: color-mix(in srgb, var(--err) 13%, transparent); }
+.s-merged { color: var(--magenta-fg); background: color-mix(in srgb, var(--magenta) 14%, transparent); }
+.pp-line { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; padding-left: 19px; color: var(--dim-2); }
+.pp-line > .icon { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+.pp-line > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.pp-line b { color: var(--text); font-weight: 600; }
+.pp-line.ok > .icon { color: var(--ok); }
+.pp-line.warn > .icon { color: var(--warn); }
+.pp-line.err > .icon { color: var(--err); }
+.pp-line.ask > .icon { color: var(--info); }
+.pp-line a, .pp-foot a { color: var(--accent-fg); text-decoration: none; white-space: nowrap; }
+.pp-line a:hover, .pp-foot a:hover { text-decoration: underline; }
+.pp-quote { display: block; margin: 3px 0 2px; padding: 4px 8px; border-left: 2px solid color-mix(in srgb, var(--err) 55%, transparent); background: color-mix(in srgb, var(--text) 4%, transparent); border-radius: 0 6px 6px 0; color: var(--text); font-style: italic; }
+.pp-mini { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: 600 11px/18px -apple-system, "Segoe UI", sans-serif; cursor: pointer; white-space: nowrap; }
+.pp-mini:hover { border-color: var(--accent-dim); }
+.pp-mini:disabled { opacity: .6; cursor: default; }
+.pp-mini .icon { width: 11px; height: 11px; }
+.pp-fold { display: flex; align-items: center; gap: 6px; margin-top: 2px; padding: 8px; border-top: 1px solid var(--border); color: var(--dim-2); }
+.pp-fold > .icon { width: 13px; height: 13px; color: var(--magenta); flex: none; }
+.pp-fold > span { flex: 1; min-width: 0; }
+.pp-foot { display: flex; align-items: center; gap: 12px; padding: 7px 8px 4px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--dim-2); }
+.pp-foot .icon { width: 12px; height: 12px; vertical-align: -2px; }
+.pp-foot .grow { flex: 1; }
 
 /* "Tasks" layout: one group per main task. Only the head line is sticky: with
    the PR chips + next step inside it, the stuck block was 120-250px tall. */
@@ -2206,6 +2266,8 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .next.warn { background: color-mix(in srgb, var(--err) 10%, transparent); box-shadow: inset 3px 0 0 var(--err); }
 .next.warn > .icon { color: var(--err); }
 .next.wait { color: var(--text-dim); background: var(--bg-elev); }
+.next.remind { background: color-mix(in srgb, var(--warn) 11%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
+.next.remind > .icon { color: var(--warn); }
 .task-folded {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 22px;
   border: 1px dashed var(--border); border-radius: var(--radius); color: var(--dim-2); font-size: 13px;
@@ -2704,6 +2766,14 @@ body.widget .modal.modal-plan, body.pip .modal.modal-plan { width: calc(100% - 1
 .modal-settings select.gh-login { width: auto; min-width: 240px; max-width: 100%; }
 .gh-warn { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--warn-fg, #b7791f) 10%, transparent); color: var(--warn-fg, #b7791f); font-size: 12px; line-height: 1.45; }
 .gh-warn[hidden] { display: none; }
+/* Task settings › Review requests */
+.rq-days { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.rq-days input[type=number] { width: 58px; }
+.rq-box { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--text) 3%, transparent); font-size: 12px; line-height: 1.5; color: var(--dim-2); }
+.rq-box > .icon { width: 13px; height: 13px; vertical-align: -2px; }
+.rq-box code { font-size: 11.5px; }
+.rq-box pre { margin: 6px 0; padding: 6px 8px; border-radius: 6px; background: var(--bg); color: var(--text); font: 11px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+.rq-box .ok-line, .rq-box .hint { display: flex; margin-top: 6px; }
 .gh-warn .icon { flex: none; width: 14px; height: 14px; margin-top: 2px; }
 /* lists + checklist scroll together; the actions stay */
 .pick-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -6px; padding: 0 6px; }

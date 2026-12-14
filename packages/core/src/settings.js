@@ -17,6 +17,8 @@ export const KEY_SOURCES = ['branch', 'worktree', 'rename', 'prompt', 'aiTitle']
 
 /** Next-step rules whose button can run a command (see nextStep.js). */
 export const RULE_COMMANDS = ['openPrDevelop', 'openPrMaster', 'prPost', 'feedback', 'cleanWorktree'];
+/** Rules that run another rule's command: asking for (another) review is the post command. */
+export const RULE_ALIASES = { askReview: 'prPost', askAgain: 'prPost', reapprove: 'prPost' };
 
 const MAX_LIST = 50;
 const MAX_STR = 200;
@@ -54,6 +56,10 @@ const MAX_ROUTINES = 20;
  * @property {boolean} refreshOnIdle   also refresh a task when one of its sessions goes idle
  * @property {string[]} githubRepos    owner/name, where to look for the user's PRs
  * @property {string} githubLogin      whose PRs: a gh account ('' = gh's active account)
+ * @property {number} reviewRemindDays  remind to ask again for a review after this many
+ *           working days with none (0 = never)
+ * @property {string[]} skipPrLabels   PRs with one of these labels get no review
+ *           reminders and no group of their own (e.g. data fixes that need no review round)
  * @property {Rules} rules
  * @property {JiraFilter[]} jiraFilters  "From Jira": saved Jira filters whose
  *           tickets with no session yet are listed, with a button to start them
@@ -107,6 +113,8 @@ export function defaultSettings() {
     refreshOnIdle: true,
     githubRepos: [],
     githubLogin: '',
+    reviewRemindDays: 2,
+    skipPrLabels: [],
     rules: {
       developBranch: 'develop',
       masterBranch: 'main',
@@ -227,6 +235,9 @@ export function normalizeSettings(raw) {
   if (typeof r.refreshOnIdle === 'boolean') out.refreshOnIdle = r.refreshOnIdle;
   out.githubRepos = cleanList(r.githubRepos, (s) => REPO_RE.test(s), 20);
   out.githubLogin = typeof r.githubLogin === 'string' && GH_LOGIN_RE.test(r.githubLogin.trim()) ? r.githubLogin.trim() : '';
+  const days = Number(r.reviewRemindDays);
+  if (Number.isFinite(days)) out.reviewRemindDays = Math.min(10, Math.max(0, Math.round(days)));
+  out.skipPrLabels = cleanList(r.skipPrLabels, (s) => s.length <= 50, 10);
   const rr = r.rules && typeof r.rules === 'object' ? r.rules : {};
   for (const b of ['developBranch', 'masterBranch']) {
     const v = cleanStr(rr[b], 100);
@@ -342,7 +353,8 @@ export function buildFirstCommand(settings, fc, taskKey) {
     return r ? fill(r.commands[0]) : null;
   }
   if (fc.kind === 'rule') {
-    return RULE_COMMANDS.includes(String(fc.id)) ? fill(settings.rules.commands[fc.id]) : null;
+    const id = Object.hasOwn(RULE_ALIASES, String(fc.id)) ? RULE_ALIASES[String(fc.id)] : String(fc.id);
+    return RULE_COMMANDS.includes(id) ? fill(settings.rules.commands[id]) : null;
   }
   if (fc.kind === 'filter') {
     // A ticket of a "From Jira" filter: that filter's command, else the task

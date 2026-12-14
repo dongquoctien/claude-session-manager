@@ -24,11 +24,25 @@ import { keyFinder, findKey } from './tasks.js';
  * token stays in memory for the searches; never written, logged or returned.
  */
 
-const PR_FIELDS = 'number title url isDraft state headRefName baseRefName repository { nameWithOwner }';
+const PR_FIELDS = 'number title url isDraft state headRefName baseRefName mergedAt closedAt repository { nameWithOwner }';
 
+/**
+ * Open PRs also bring who reviewed them and when, so the page can say what
+ * still needs an answer: GitHub's reviewDecision and unresolved threads miss
+ * a review whose findings are only in its summary (a real "needs-attention"
+ * review stayed unanswered for days) and comments in the Conversation tab.
+ */
 const OPEN_QUERY = `query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
-    nodes { ... on PullRequest { ${PR_FIELDS} reviewDecision reviewThreads(first: 100) { nodes { isResolved } } } }
+    nodes { ... on PullRequest { ${PR_FIELDS} reviewDecision
+      author { login }
+      labels(first: 20) { nodes { name } }
+      reviewRequests(first: 1) { totalCount }
+      reviewThreads(first: 100) { nodes { isResolved } }
+      reviews(last: 50) { nodes { state submittedAt url body author { __typename login } } }
+      comments(last: 50) { nodes { createdAt url body author { __typename login } } }
+      timelineItems(last: 20, itemTypes: [REVIEW_DISMISSED_EVENT]) { nodes { ... on ReviewDismissedEvent { createdAt previousReviewState review { author { login } } } } }
+    } }
   }
 }`;
 
@@ -55,7 +69,7 @@ export const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 function runGh(args, deps = {}, env = null) {
   const exec = deps.execFile || execFile;
   return new Promise((resolve) => {
-    exec('gh', args, { timeout: deps.timeoutMs || 20000, windowsHide: true, maxBuffer: 8 << 20, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
+    exec('gh', args, { timeout: deps.timeoutMs || 20000, windowsHide: true, maxBuffer: 32 << 20, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
       if (err) {
         const missing = err.code === 'ENOENT';
         resolve({ ok: false, stdout: String(stdout || ''), missing, error: missing ? 'gh is not installed' : String(stderr || err.message || err).trim().slice(0, 300) });
@@ -124,6 +138,7 @@ export function parsePrs(data, projectKeys) {
   for (const n of nodes) {
     if (!n || typeof n.number !== 'number' || !n.repository) continue;
     const threads = n.reviewThreads && Array.isArray(n.reviewThreads.nodes) ? n.reviewThreads.nodes : [];
+    const time = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? t : null; };
     out.push({
       repo: n.repository.nameWithOwner,
       number: n.number,
@@ -136,9 +151,73 @@ export function parsePrs(data, projectKeys) {
       reviewDecision: n.reviewDecision || null,
       unresolved: threads.filter((t) => t && t.isResolved === false).length,
       key: findKey(n.headRefName, finder) || findKey(n.title, finder),
+      ...(n.mergedAt || n.closedAt ? { closedAt: time(n.mergedAt) || time(n.closedAt) } : {}),
+      ...(n.reviews || n.comments ? reviewInfo(n) : {}),
     });
   }
   return out;
+}
+
+/** A comment's text for one line: no Markdown marks, HTML comments or extra spaces. */
+function plain(s, max = 240) {
+  const t = String(s || '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[*_`#>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/**
+ * Who reviewed an open PR, and what is still unanswered. The author is the
+ * user (the search is author:@me). Answered = the user commented or replied
+ * on the PR after it (a reply in a thread is a review of theirs too). Bots
+ * are left out. An approval's note needs no answer.
+ * @param {*} n  a PullRequest node of OPEN_QUERY
+ * @returns {{ labels: string[], requested: number, approvedBy: string[],
+ *   dismissed: { by: string[], at: number|null }|null,
+ *   toAnswer: { kind: 'review'|'comment', by: string, at: number, text: string, url: string }[],
+ *   lastOtherAt: number|null }}
+ */
+export function reviewInfo(n) {
+  const me = String((n.author && n.author.login) || '').toLowerCase();
+  const time = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? t : null; };
+  const isBot = (a) => !a || a.__typename === 'Bot' || /\[bot\]$/i.test(a.login || '');
+  const reviews = (n.reviews && Array.isArray(n.reviews.nodes) ? n.reviews.nodes : [])
+    .filter((r) => r && r.state !== 'PENDING' && time(r.submittedAt) != null && !isBot(r.author))
+    .map((r) => ({ by: r.author.login, state: r.state, at: time(r.submittedAt), url: r.url || '', body: r.body || '' }))
+    .sort((a, b) => a.at - b.at);
+  const comments = (n.comments && Array.isArray(n.comments.nodes) ? n.comments.nodes : [])
+    .filter((c) => c && time(c.createdAt) != null && !isBot(c.author))
+    .map((c) => ({ by: c.author.login, at: time(c.createdAt), url: c.url || '', body: c.body || '' }));
+  const mine = (x) => x.by.toLowerCase() === me;
+  const myLast = Math.max(0, ...reviews.filter(mine).map((r) => r.at), ...comments.filter(mine).map((c) => c.at));
+  // Each reviewer's latest approval / change request / dismissal.
+  const decided = new Map();
+  for (const r of reviews) if (!mine(r) && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) decided.set(r.by, r.state);
+  const approvedBy = [...decided].filter(([, s]) => s === 'APPROVED').map(([by]) => by);
+  const events = (n.timelineItems && Array.isArray(n.timelineItems.nodes) ? n.timelineItems.nodes : []).filter((e) => e && e.review && e.review.author);
+  const wasApproval = (by) => {
+    const ev = events.filter((e) => e.review.author.login === by);
+    return !ev.length || ev.some((e) => e.previousReviewState === 'APPROVED');
+  };
+  const dismissedBy = [...decided].filter(([by, s]) => s === 'DISMISSED' && wasApproval(by)).map(([by]) => by);
+  const dismissedAt = Math.max(0, ...events.filter((e) => dismissedBy.includes(e.review.author.login)).map((e) => time(e.createdAt) || 0));
+  const toAnswer = [
+    ...reviews.filter((r) => !mine(r) && (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') && r.body.trim() && r.at > myLast)
+      .map((r) => ({ kind: 'review', by: r.by, at: r.at, text: plain(r.body), url: r.url })),
+    ...comments.filter((c) => !mine(c) && c.at > myLast).map((c) => ({ kind: 'comment', by: c.by, at: c.at, text: plain(c.body), url: c.url })),
+  ].sort((a, b) => b.at - a.at).slice(0, 10);
+  const others = [...reviews, ...comments].filter((x) => !mine(x)).map((x) => x.at);
+  return {
+    labels: (n.labels && Array.isArray(n.labels.nodes) ? n.labels.nodes : []).map((l) => l && l.name).filter((x) => typeof x === 'string'),
+    requested: (n.reviewRequests && Number(n.reviewRequests.totalCount)) || 0,
+    approvedBy,
+    dismissed: dismissedBy.length && n.reviewDecision !== 'APPROVED' ? { by: dismissedBy, at: dismissedAt || null } : null,
+    toAnswer,
+    lastOtherAt: others.length ? Math.max(...others) : null,
+  };
 }
 
 /**
@@ -146,8 +225,9 @@ export function parsePrs(data, projectKeys) {
  * ones updated in the last `days` days. All or nothing: if a page fails the
  * caller keeps what it had (a partial list would invent "no PR yet" steps).
  * With `login`, the PRs of that gh account whatever the active one is
- * (signedOut when gh has no sign-in for it).
- * @param {{ repos: string[], projectKeys: string[], days?: number, login?: string|null }} opts
+ * (signedOut when gh has no sign-in for it). `openOnly`: just the open ones
+ * (one search: what changes right after a PR command ran).
+ * @param {{ repos: string[], projectKeys: string[], days?: number, login?: string|null, openOnly?: boolean }} opts
  * @returns {Promise<{ ok: boolean, prs: ReturnType<typeof parsePrs>, login?: string, signedOut?: boolean, error?: string }>}
  */
 export async function fetchMyPrs(opts, deps = {}) {
@@ -184,7 +264,7 @@ export async function fetchMyPrs(opts, deps = {}) {
     };
     const [open, ...closed] = await Promise.all([
       ask(OPEN_QUERY, `is:pr is:open author:@me ${scope}`).then((d) => parsePrs(d, keys)),
-      ...repos.map(closedIn),
+      ...(opts.openOnly ? [] : repos.map(closedIn)),
     ]);
     return { ok: true, prs: open.concat(...closed), ...(login ? { login } : {}) };
   } catch (err) {

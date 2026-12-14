@@ -151,3 +151,15 @@ test('buildFirstCommand: a "From Jira" ticket uses its filter\'s command, else t
   const none = normalizeSettings({ jiraFilters: [{ id: '2' }] });
   assert.equal(buildFirstCommand(none, { kind: 'filter', id: '2', key: 'ABC-7' }, null), null, 'no command anywhere');
 });
+
+test('review requests: remind after 0–10 working days (default 2); labels to leave out', async () => {
+  const { normalizeSettings: norm, buildFirstCommand: build } = await import('../src/settings.js');
+  assert.equal(norm({}).reviewRemindDays, 2);
+  assert.equal(norm({ reviewRemindDays: 0 }).reviewRemindDays, 0);
+  assert.equal(norm({ reviewRemindDays: 99 }).reviewRemindDays, 10);
+  assert.equal(norm({ reviewRemindDays: 'x' }).reviewRemindDays, 2);
+  assert.deepEqual(norm({ skipPrLabels: ['VOC', ' VOC ', '', 'x'.repeat(51), 'data fix'] }).skipPrLabels, ['VOC', 'data fix']);
+  const s = norm({ rules: { commands: { prPost: '/pr-post {key}' } } });
+  for (const id of ['askReview', 'askAgain', 'reapprove']) assert.equal(build(s, { kind: 'rule', id, key: 'ELS-1' }, 'ELS-1'), '/pr-post ELS-1', id);
+  assert.equal(build(s, { kind: 'rule', id: 'constructor', key: 'ELS-1' }, 'ELS-1'), null);
+});

@@ -22,7 +22,14 @@ import {
   queueSessionKeys,
   buildFirstCommand,
   parseTaskInput,
+  readReviewLog,
+  prRef,
 } from '@csm/core';
+
+/** Next steps a PR with no conversation of its task still shows (it needs the user). */
+const PR_ONLY_STEPS = new Set(['feedback', 'reapprove', 'askReview', 'askAgain']);
+/** After a PR command ran (its conversation went idle), the open PRs are read again — at most this often. */
+const OPEN_PR_REFRESH_MS = 20_000;
 
 /**
  * Everything the Tasks layout needs beyond the session list: Jira summary /
@@ -49,7 +56,7 @@ export function createTaskService(deps = {}) {
   const jira = { issues: new Map(), at: 0, error: null, running: null, keysAt: new Map() };
   /** @type {{ list: any[], at: number, error: string|null, running: Promise<void>|null }} */
   /** okAt: the last fetch that worked (the list is from then); login: whose PRs it holds. */
-  const prs = { list: [], at: 0, okAt: 0, login: null, error: null, running: null };
+  const prs = { list: [], at: 0, okAt: 0, login: null, error: null, running: null, openAt: 0 };
   /** @type {{ value: any, at: number, running: Promise<any>|null }} */
   const gh = { value: null, at: 0, running: null };
   /** undefined = not read yet; null = none */
@@ -93,7 +100,10 @@ export function createTaskService(deps = {}) {
    */
   function wantedKeys(sessions, extra = []) {
     const cutoff = now() - 90 * 86400_000;
-    const keys = [...new Set(extra)].slice(0, 100);
+    // Open PRs too: a PR whose ticket has no conversation here still shows
+    // when it needs the user, with its Jira status.
+    const openKeys = prs.list.filter((p) => p.state === 'OPEN' && p.key).map((p) => p.key);
+    const keys = [...new Set([...extra, ...openKeys])].slice(0, 100);
     for (const s of [...sessions].sort((a, b) => b.mtime - a.mtime)) {
       const k = s.task && s.task.key;
       if (k && s.mtime >= cutoff && !keys.includes(k)) keys.push(k);
@@ -141,11 +151,52 @@ export function createTaskService(deps = {}) {
         const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login });
         if (r.ok) { prs.list = r.prs; prs.error = null; prs.okAt = now(); prs.login = login; } else prs.error = r.error || 'gh failed';
         prs.at = now();
+        prs.openAt = now();
       } finally {
         prs.running = null;
       }
     })();
     return prs.running;
+  }
+
+  /**
+   * Only the open PRs (one search), after a conversation that may have run a
+   * PR command went idle: a PR taken out of draft or answered shows at once
+   * instead of up to `refreshMinutes` later. A PR that is no longer open was
+   * merged or closed: then everything is read again.
+   * @param {import('@csm/core').Settings} settings
+   */
+  function refreshOpenPrs(settings) {
+    if (prs.running) return prs.running;
+    if (!settings.githubRepos.length || !prs.okAt || now() - prs.openAt < OPEN_PR_REFRESH_MS) return null;
+    prs.openAt = now();
+    const open = (async () => {
+      try {
+        const login = settings.githubLogin || null;
+        if ((prs.login || null) !== login) return true;
+        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login, openOnly: true });
+        if (!r.ok) return false;
+        const nowOpen = new Set(r.prs.map((p) => prRef(p.repo, p.number)));
+        const wereOpen = prs.list.filter((p) => p.state === 'OPEN');
+        if (wereOpen.some((p) => !nowOpen.has(prRef(p.repo, p.number)))) return true;
+        prs.list = r.prs.concat(prs.list.filter((p) => p.state !== 'OPEN'));
+        prs.error = null;
+        return false;
+      } catch {
+        return false;
+      }
+    })();
+    prs.running = open.then((full) => {
+      prs.running = null;
+      return full ? refreshPrs(settings) : undefined;
+    });
+    return prs.running;
+  }
+
+  /** The user's open PR `repo#number` as last read (null when not open / not theirs). */
+  function openPr(repo, number) {
+    const ref = prRef(repo, number);
+    return prs.list.find((p) => p.state === 'OPEN' && prRef(p.repo, p.number) === ref) || null;
   }
 
   /**
@@ -203,6 +254,10 @@ export function createTaskService(deps = {}) {
     if (opts.force || now() - prs.at > ttl) {
       const p = refreshPrs(settings);
       if (!prs.at || opts.force) waits.push(p);
+    } else if (opts.key && settings.refreshOnIdle) {
+      // A task's conversation just went idle: it may have run a PR command.
+      const p = refreshOpenPrs(settings);
+      if (p) waits.push(p);
     }
     if (settings.jiraFilters.length && (opts.force || opts.queue || now() - queue.at > ttl)) {
       const p = refreshQueue(settings);
@@ -391,6 +446,24 @@ export function createTaskService(deps = {}) {
       g.sessions.push(s);
     }
 
+    // Review requests from the log (written by whatever asks for a review).
+    const asks = readReviewLog();
+    const prList = prs.list.map((p) => (p.state === 'OPEN' ? { ...p, asks: asks.get(prRef(p.repo, p.number)) || [] } : p));
+    const skipLabels = settings.skipPrLabels.map((l) => l.toLowerCase());
+    const skippedPr = (p) => (p.labels || []).some((l) => skipLabels.includes(String(l).toLowerCase()));
+    const stepOpts = { now: now(), remindDays: settings.reviewRemindDays, skipLabels: settings.skipPrLabels };
+
+    // An open PR whose task has no conversation here (started elsewhere, or
+    // its conversation is filed under another key) still gets a group when
+    // it needs the user: comments to answer, an approval to get back, a
+    // review to ask for. Not for PRs with a skipped label.
+    for (const p of prList) {
+      if (p.state !== 'OPEN' || !p.key || skippedPr(p)) continue;
+      const rk = rollupOf(p.key);
+      if (groups.has(rk)) continue;
+      groups.set(rk, { keys: new Set([rk, p.key]), sessions: [], orphan: true });
+    }
+
     const present = new Set(sessions.map((s) => s.id));
     const trashed = trashedIds();
     const history = readState().taskHistory || {};
@@ -402,8 +475,8 @@ export function createTaskService(deps = {}) {
       const issue = own || (child ? { key: rk, summary: child.parent.summary, status: child.parent.status, type: child.parent.type, subtask: false, parent: null, links: [] } : null);
       const status = issue ? issue.status : null;
       const finished = isFinished(status);
-      let taskPrs = prs.list.filter((p) => p.key && g.keys.has(p.key));
-      if (!taskPrs.length) {
+      let taskPrs = prList.filter((p) => p.key && g.keys.has(p.key) && !(g.orphan && skippedPr(p)));
+      if (!taskPrs.length && !g.orphan) {
         // A follow-up task done on another task's branch (its conversation
         // worked in that task's worktree): that branch's PRs carry its code.
         // Without this, a task whose fix went out with ELS-1's PRs said "no
@@ -411,7 +484,7 @@ export function createTaskService(deps = {}) {
         const worked = new Set();
         for (const s of g.sessions) for (const c of cachedCwds(s.file) || []) { const w = worktreeName(c); if (w) worked.add(w.toLowerCase()); }
         if (worked.size) {
-          for (const p of prs.list) {
+          for (const p of prList) {
             const h = (p.head || '').toLowerCase();
             const w = [...worked].find((x) => h === x || h.startsWith(`${x}-`));
             if (w) taskPrs.push({ ...p, via: p.head.slice(0, w.length) });
@@ -431,8 +504,33 @@ export function createTaskService(deps = {}) {
       }
       const onBranch = (s) => !!s.taskBranch || (!!s.branch && [...g.keys].some((k) => s.branch.toUpperCase().includes(k)));
       const hasBranch = g.sessions.some(onBranch);
-      const next = nextStep({ key: rk, status, prs: taskPrs, finished, worktrees, hasBranch }, settings.rules);
-      if (next && next.kind === 'action' && !finished) actionable += 1;
+      const next = nextStep({ key: rk, status, prs: taskPrs, finished, worktrees, hasBranch }, settings.rules, stepOpts);
+      if (g.orphan && !(next && PR_ONLY_STEPS.has(next.id))) continue;
+      // Counted: something to do (or to ask again) on an unfinished task, and
+      // comments to answer on an open PR of a finished one.
+      if (next && (next.kind === 'action' || next.kind === 'remind') && (!finished || next.id === 'feedback')) actionable += 1;
+      if (g.orphan) {
+        // No conversation is filed under it: run the step in one whose
+        // branch / folder history names the key (it did the work), newest first.
+        const upper = [...g.keys];
+        const names = (s) => [...(cachedBranches(s.file) || []), ...(cachedCwds(s.file) || []), s.branch || '', s.cwd || '']
+          .some((x) => upper.some((k) => x.toUpperCase().includes(k)));
+        const by = sessions.filter((s) => s.cwdExists && names(s)).sort((a, b) => (b.live ? 1 : 0) - (a.live ? 1 : 0) || b.mtime - a.mtime)[0] || null;
+        tasks[rk] = {
+          key: rk,
+          keys: [...g.keys],
+          issue,
+          finished,
+          orphan: true,
+          prs: taskPrs.map(({ key, ...p }) => p),
+          next,
+          runIn: by ? { id: by.id, slug: by.projectSlug, cwd: by.cwd, title: by.title, live: !!by.live } : null,
+          worktrees: [],
+          cleanupIn: [],
+          removed: [],
+        };
+        continue;
+      }
       // Conversation to run the next step's command in: the one that did the
       // task's work — it knows the branch and the worktree, while a new
       // session in the main checkout (what the button used to start) has to
@@ -495,6 +593,8 @@ export function createTaskService(deps = {}) {
       finishedStatuses: settings.finishedStatuses,
       statusKinds: { inProgress: settings.rules.inProgress, merged: settings.rules.merged, inReview: settings.rules.inReview, ready: settings.rules.ready },
       taskCommand: settings.taskCommand || null,
+      // For the PR summary: which PRs wait for a review (to master, no skipped label).
+      prRules: { master: settings.rules.masterBranch, skipLabels: settings.skipPrLabels, remindDays: settings.reviewRemindDays },
       actionable,
       queue: queueInfo(sessions, settings, rollupOf),
     };
@@ -546,6 +646,7 @@ export function createTaskService(deps = {}) {
     preview,
     statusOf,
     githubStatus,
+    openPr,
     queueTicket,
     resumeTarget,
     startFolder,

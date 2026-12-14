@@ -21,7 +21,8 @@ packages/
                          new session in a chosen folder (newSession.js,
                          folderPicker.js), Jira tasks (settings.js,
                          tasks.js, branchHistory.js, jira.js, secrets.js,
-                         github.js, nextStep.js), "From Jira" queue
+                         github.js, nextStep.js, reviewLog.js),
+                         "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
                          update check (update.js)
@@ -314,6 +315,10 @@ in the settings and the key in **that filter's last Jira result**
 (`queueTicket`); the command is built here (`buildFirstCommand` kind
 `filter`). `/api/settings/terminal` changes that one field (validated before
 it is written: a bad value once overwrote it with the default).
+`/api/pr/asked` ("Asked again") takes `repo` + `number` of one of the
+user's **open PRs in the last list** and writes GitHub's URL for it, never
+one from the request; its Undo (`cancel`) only takes the time of a request
+already in the log.
 
 ## Jira tasks (`core/tasks.js` + friends, `agent/src/taskService.js`, `ui/public/tasks.js`)
 
@@ -369,6 +374,46 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   marked `via` and shown as "via <branch>". A long task can have dozens:
   the group shows open PRs + the newest closed one per repo/base, the rest
   as "+N older".
+- **Reviews of open PRs (`reviewInfo`, github.js):** the open search also
+  brings the author, labels, how many reviews are requested, the last 50
+  reviews and Conversation comments, and REVIEW_DISMISSED events (15 real
+  open PRs: ~3.2s). `reviewDecision` + unresolved threads missed a
+  "needs-attention" review whose findings were only in its **summary**: 0
+  threads, unanswered for 3 days. Now **to answer** = unresolved threads +
+  COMMENTED / CHANGES_REQUESTED reviews with a body + comments by others,
+  newer than the author's own last review / comment; bots, PENDING reviews
+  and an approval's note don't count. **Approval dismissed** = a reviewer's
+  latest decision is DISMISSED and the event says it was APPROVED (a
+  force-push does that); ignored while `reviewDecision` is still APPROVED.
+  A draft keeps its approvals: "Draft · Approved".
+- **Review requests (`core/reviewLog.js`):** csm can't see the chat post
+  that asks for a review, and a PR asked for several times got its first
+  review on day 5. `~/.claude/csm-review-log.jsonl`, one line per PR per
+  request, `{"pr":<GitHub PR URL>,"at":<ISO>,"to":<≤60 chars>}`, written by
+  the user's own post command after it sends, and by **Asked again** in the
+  PR details; Undo appends `{"pr","cancel":<at>}` — the file is append-only
+  (other tools write to it too). Read with an mtime cache, last 1 MB.
+  Steps from it (all run the `prPost` command, `RULE_ALIASES`):
+  `askReview` (ready status, PR to master out of draft, no request and no
+  review yet), `askAgain` (asked, nobody reviewed / commented since, for
+  `reviewRemindDays` working days Mon–Fri, local; default 2, 0 = off) and
+  `reapprove` (approval dismissed after the last request). The last two are
+  kind `remind` (amber, bell) and count in the Tasks number like actions.
+  `skipPrLabels` (e.g. data-fix PRs with no review round): none of these.
+- **PR-only groups:** an open PR whose key has no conversation here gets a
+  group (`orphan`) only when its step is feedback / reapprove / askReview /
+  askAgain and it has no skipped label, only in the unfiltered list. Its
+  step runs in a conversation whose branch / cwd history names the key
+  (none → text only). A finished task stays up (not folded) while its open
+  PR has comments to answer.
+- **PRs after a PR command:** when a task's conversation goes busy → idle
+  (`?refresh=KEY`), the open PRs alone are read again (≤ every 20s); one no
+  longer open (merged / closed) → everything. Was: up to `refreshMinutes`.
+- **PR details (≤ 600px):** the one PR chip of a narrow list (widget card,
+  pinned window) is a button → a popup (`togglePrPop`, the menu pattern +
+  `fitMenu`): per open PR its state, approvers, dismissals, what to answer
+  (quote + link), requests made + **Asked again**; merged / closed folded.
+  Built with DOM nodes only: comment text comes from other people.
 - **Whose PRs (`settings.githubLogin`):** `author:@me` = gh's ACTIVE
   account, so switching gh to another account (to push to a personal repo)
   gave 0 PRs and every task said "no PR to master yet" until switched back
