@@ -33,6 +33,8 @@
  * @property {string} url
  * @property {string[]} [labels]
  * @property {string[]} [approvedBy]
+ * @property {number|null} [pushedAt]  the last push (a force push, else the head commit's time)
+ * @property {{ by: string, at: number }[]} [approvedBefore]  approvals still counted, given before pushedAt
  * @property {{ by: string[], at: number|null }|null} [dismissed]  approvals a push dismissed
  * @property {{ kind: string, by: string, at: number, text: string, url: string }[]} [toAnswer]
  * @property {number|null} [lastOtherAt]  newest review / comment by someone else

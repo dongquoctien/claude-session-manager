@@ -119,6 +119,11 @@ export function createTasks(ctx) {
   /** Comments on an open PR not answered yet: unresolved threads + reviews / comments since the user's last reply. */
   const toAnswer = (p) => (p.unresolved || 0) + ((p.toAnswer && p.toAnswer.length) || 0);
   const isApproved = (p) => p.reviewDecision === 'APPROVED' || !!(p.isDraft && p.approvedBy && p.approvedBy.length);
+  /** "Approved (2)": how many people's approvals GitHub still counts (none known → just "Approved"). */
+  const approvedText = (p) => {
+    const c = (p.approvedBy || []).length;
+    return c ? `Approved (${c})` : 'Approved';
+  };
   const prName = (p) => `${p.repo.split('/').pop()} #${p.number}`;
   /**
    * An open PR to master, out of draft, not approved, without a skipped
@@ -147,9 +152,9 @@ export function createTasks(ctx) {
     }
     const dismissed = p.dismissed && p.dismissed.by && p.dismissed.by.length;
     if (p.isDraft) {
-      return { cls: 'draft', icon: 'git-pull-request-draft', label: isApproved(p) ? 'Draft · Approved' : dismissed ? 'Draft · Approval dismissed' : 'Draft' };
+      return { cls: 'draft', icon: 'git-pull-request-draft', label: isApproved(p) ? `Draft · ${approvedText(p)}` : dismissed ? 'Draft · Approval dismissed' : 'Draft' };
     }
-    if (p.reviewDecision === 'APPROVED') return { cls: 'approved', icon: 'git-pull-request', label: 'Approved' };
+    if (p.reviewDecision === 'APPROVED') return { cls: 'approved', icon: 'git-pull-request', label: approvedText(p) };
     if (dismissed) return { cls: 'dismissed', icon: 'git-pull-request', label: 'Approval dismissed' };
     const w = reviewWait(p);
     if (w && w.n && !w.answered) return { cls: 'open', icon: 'git-pull-request', label: `Open · asked ${w.n}×` };
@@ -207,7 +212,7 @@ export function createTasks(ctx) {
     if (answer) a.append(el('span', 'x', `· ${answer} to answer`));
     else if (changes) a.append(el('span', 'x', '· changes requested'));
     if (dismissed) a.append(el('span', 'w', `· ${open.length === 1 ? 'approval dismissed' : `${dismissed} approval dismissed`}`));
-    if (approved) a.append(el('span', 'a', open.length === 1 ? '· approved' : `· ${approved} approved`));
+    if (approved) a.append(el('span', 'a', open.length === 1 ? `· ${approvedText(open[0]).toLowerCase()}` : `· ${approved} approved`));
     if (!answer && !dismissed && waits.length === 1) {
       const w = waits[0];
       a.append(el('span', 'w', w.n ? `· asked ${w.n}×, no review` : '· not asked'));
@@ -342,7 +347,7 @@ export function createTasks(ctx) {
     const n = toAnswer(p);
     const dismissed = !isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length ? p.dismissed : null;
     if (p.isDraft) states.push(['draft', 'Draft']);
-    if (isApproved(p)) states.push(['approved', 'Approved']);
+    if (isApproved(p)) states.push(['approved', approvedText(p)]);
     if (dismissed) states.push(['dismissed', 'Approval dismissed']);
     if (p.reviewDecision === 'CHANGES_REQUESTED') states.push(['answer', 'Changes requested']);
     if (n) states.push(['answer', `${n} to answer`]);
@@ -351,6 +356,16 @@ export function createTasks(ctx) {
     const approvedBy = p.approvedBy || [];
     if (approvedBy.length) {
       box.append(ppLine('ok', 'user-check', 'Approved by ', ...names(approvedBy), n ? '' : ' · nothing to answer'));
+      // Still counted by GitHub, but given before the last push (a rebase
+      // that left the diff as it was, or a repo that keeps stale approvals).
+      const old = (p.approvedBefore || []).filter((a) => approvedBy.includes(a.by));
+      if (old.length && p.pushedAt) {
+        const line = old.length === 1
+          ? ppLine('old', 'history', el('b', null, old[0].by), ` approved ${whenLabel(old[0].at)}, before the last push (${whenLabel(p.pushedAt)})`)
+          : ppLine('old', 'history', ...names(old.map((a) => a.by)), ` approved before the last push (${whenLabel(p.pushedAt)})`);
+        line.title = `${old.map((a) => `${a.by}: approved ${whenLabel(a.at)}`).join('\n')}\nLast push: ${whenLabel(p.pushedAt)}\nGitHub still counts ${old.length === 1 ? 'this approval' : 'these approvals'}.`;
+        box.append(line);
+      }
     } else if (p.reviewDecision === 'APPROVED') {
       box.append(ppLine('ok', 'user-check', 'Approved', n ? '' : ' · nothing to answer'));
     }
