@@ -168,6 +168,40 @@ test('open PRs: who approved, approvals a push dismissed, and what is still unan
   assert.equal(parsePrs(sample, ['ELS'])[0].toAnswer, undefined, 'closed-search nodes carry none');
 });
 
+test('open PRs: approvals still counted but given before the last push', async () => {
+  const { reviewInfo } = await import('../src/github.js');
+  const at = (d, h) => Date.parse(`2026-12-${String(d).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00Z`);
+  const iso = (d, h) => new Date(at(d, h)).toISOString();
+  const user = (login) => ({ __typename: 'User', login });
+  const node = {
+    author: { login: 'me' },
+    reviewDecision: 'APPROVED',
+    reviews: { nodes: [
+      { state: 'APPROVED', submittedAt: iso(9, 10), body: '', author: user('alice') },
+      { state: 'APPROVED', submittedAt: iso(9, 11), body: '', author: user('bob') },
+      { state: 'APPROVED', submittedAt: iso(14, 5), body: '', author: user('carol') },
+      { state: 'COMMENTED', submittedAt: iso(14, 6), body: '', author: user('bob') },
+    ] },
+    pushes: { nodes: [{ createdAt: iso(14, 4) }] },
+    commits: { nodes: [{ commit: { committedDate: iso(14, 3) } }] },
+  };
+  const r = reviewInfo(node);
+  assert.deepEqual(r.approvedBy, ['alice', 'bob', 'carol']);
+  assert.equal(r.pushedAt, at(14, 4), 'the force push, newer than the rebased head commit');
+  assert.deepEqual(r.approvedBefore, [{ by: 'alice', at: at(9, 10) }, { by: 'bob', at: at(9, 11) }], 'a comment after the push is not a new approval');
+  // approved again after the push
+  const again = { ...node, reviews: { nodes: [...node.reviews.nodes, { state: 'APPROVED', submittedAt: iso(14, 7), body: '', author: user('alice') }] } };
+  assert.deepEqual(reviewInfo(again).approvedBefore.map((a) => a.by), ['bob']);
+  // no force push: the head commit's time
+  const plain = reviewInfo({ ...node, pushes: { nodes: [] }, commits: { nodes: [{ commit: { committedDate: iso(12, 0) } }] } });
+  assert.equal(plain.pushedAt, at(12, 0));
+  assert.deepEqual(plain.approvedBefore.map((a) => a.by), ['alice', 'bob']);
+  // neither: nothing to compare with
+  const none = reviewInfo({ ...node, pushes: undefined, commits: undefined });
+  assert.equal(none.pushedAt, null);
+  assert.deepEqual(none.approvedBefore, []);
+});
+
 test('fetchMyPrs openOnly: just the open search', async () => {
   const calls = [];
   const execFile = (cmd, args, opts, cb) => { calls.push(args.find((x) => x.startsWith('q='))); cb(null, JSON.stringify(sample), ''); };

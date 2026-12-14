@@ -42,6 +42,8 @@ const OPEN_QUERY = `query($q: String!) {
       reviews(last: 50) { nodes { state submittedAt url body author { __typename login } } }
       comments(last: 50) { nodes { createdAt url body author { __typename login } } }
       timelineItems(last: 20, itemTypes: [REVIEW_DISMISSED_EVENT]) { nodes { ... on ReviewDismissedEvent { createdAt previousReviewState review { author { login } } } } }
+      pushes: timelineItems(last: 1, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) { nodes { ... on HeadRefForcePushedEvent { createdAt } } }
+      commits(last: 1) { nodes { commit { committedDate } } }
     } }
   }
 }`;
@@ -174,8 +176,16 @@ function plain(s, max = 240) {
  * user (the search is author:@me). Answered = the user commented or replied
  * on the PR after it (a reply in a thread is a review of theirs too). Bots
  * are left out. An approval's note needs no answer.
+ *
+ * The last push = the newest force push, else the head commit's time (a
+ * rebase sets it; GitHub has no time for a plain push). An approval GitHub
+ * still counts but was given before it is in `approvedBefore`: a repo that
+ * dismisses stale approvals keeps them when the push left the PR's diff as
+ * it was (a rebase: verified on a real PR), one that doesn't keeps them
+ * whatever changed.
  * @param {*} n  a PullRequest node of OPEN_QUERY
  * @returns {{ labels: string[], requested: number, approvedBy: string[],
+ *   pushedAt: number|null, approvedBefore: { by: string, at: number }[],
  *   dismissed: { by: string[], at: number|null }|null,
  *   toAnswer: { kind: 'review'|'comment', by: string, at: number, text: string, url: string }[],
  *   lastOtherAt: number|null }}
@@ -195,8 +205,20 @@ export function reviewInfo(n) {
   const myLast = Math.max(0, ...reviews.filter(mine).map((r) => r.at), ...comments.filter(mine).map((c) => c.at));
   // Each reviewer's latest approval / change request / dismissal.
   const decided = new Map();
-  for (const r of reviews) if (!mine(r) && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) decided.set(r.by, r.state);
+  const decidedAt = new Map();
+  for (const r of reviews) {
+    if (!mine(r) && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) { decided.set(r.by, r.state); decidedAt.set(r.by, r.at); }
+  }
   const approvedBy = [...decided].filter(([, s]) => s === 'APPROVED').map(([by]) => by);
+  const nodes = (x) => (x && Array.isArray(x.nodes) ? x.nodes : []);
+  const pushTimes = [
+    ...nodes(n.pushes).map((e) => e && time(e.createdAt)),
+    ...nodes(n.commits).map((c) => c && c.commit && time(c.commit.committedDate)),
+  ].filter((t) => t != null);
+  const pushedAt = pushTimes.length ? Math.max(...pushTimes) : null;
+  const approvedBefore = pushedAt == null ? [] : approvedBy
+    .map((by) => ({ by, at: decidedAt.get(by) }))
+    .filter((a) => a.at < pushedAt);
   const events = (n.timelineItems && Array.isArray(n.timelineItems.nodes) ? n.timelineItems.nodes : []).filter((e) => e && e.review && e.review.author);
   const wasApproval = (by) => {
     const ev = events.filter((e) => e.review.author.login === by);
@@ -214,6 +236,8 @@ export function reviewInfo(n) {
     labels: (n.labels && Array.isArray(n.labels.nodes) ? n.labels.nodes : []).map((l) => l && l.name).filter((x) => typeof x === 'string'),
     requested: (n.reviewRequests && Number(n.reviewRequests.totalCount)) || 0,
     approvedBy,
+    pushedAt,
+    approvedBefore,
     dismissed: dismissedBy.length && n.reviewDecision !== 'APPROVED' ? { by: dismissedBy, at: dismissedAt || null } : null,
     toAnswer,
     lastOtherAt: others.length ? Math.max(...others) : null,

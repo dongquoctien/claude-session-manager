@@ -386,6 +386,14 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   latest decision is DISMISSED and the event says it was APPROVED (a
   force-push does that); ignored while `reviewDecision` is still APPROVED.
   A draft keeps its approvals: "Draft · Approved".
+  **"Approved (N)"** = how many people's approvals GitHub still counts.
+  An approval given **before the last push** (newest force push, else the
+  head commit's time — GitHub has no time for a plain push) still counts
+  and is noted in the PR details (`approvedBefore`). Verified: with the
+  repo rule "dismiss stale approvals on push" ON, a rebase that left the
+  PR's diff identical kept a 5-day-old approval; a push that changes the
+  diff gets it dismissed (→ "Approval dismissed"). A repo without that rule
+  keeps them whatever changed — that is what the note is for.
 - **Review requests (`core/reviewLog.js`):** csm can't see the chat post
   that asks for a review, and a PR asked for several times got its first
   review on day 5. `~/.claude/csm-review-log.jsonl`, one line per PR per
@@ -411,7 +419,8 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   longer open (merged / closed) → everything. Was: up to `refreshMinutes`.
 - **PR details (≤ 600px):** the one PR chip of a narrow list (widget card,
   pinned window) is a button → a popup (`togglePrPop`, the menu pattern +
-  `fitMenu`): per open PR its state, approvers, dismissals, what to answer
+  `fitMenu`): per open PR its state, approvers (those from before the last
+  push on a muted line), dismissals, what to answer
   (quote + link), requests made + **Asked again**; merged / closed folded.
   Built with DOM nodes only: comment text comes from other people.
 - **Whose PRs (`settings.githubLogin`):** `author:@me` = gh's ACTIVE
