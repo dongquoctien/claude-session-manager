@@ -2234,6 +2234,39 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .pp-foot { display: flex; align-items: center; gap: 12px; padding: 7px 8px 4px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--dim-2); }
 .pp-foot .icon { width: 12px; height: 12px; vertical-align: -2px; }
 .pp-foot .grow { flex: 1; }
+/* Every comment of an open PR: "Blocking" (red: an unresolved thread, a
+   review not answered) above "Other comments" (answered, resolved, or
+   needing no answer). A review's threads sit inside its card. */
+.pp-grp { display: flex; align-items: center; gap: 6px; margin: 9px 0 1px 19px; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--dim-2); }
+.pp-grp::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+.pp-grp.blk { color: var(--err-fg); }
+.pp-grp .icon { width: 12px; height: 12px; flex: none; }
+.pp-cm { margin: 5px 0 0 19px; padding: 6px 8px 7px; border: 1px solid var(--border); border-radius: 7px; background: color-mix(in srgb, var(--text) 2%, transparent); }
+.pp-cm.blk { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); background: color-mix(in srgb, var(--err) 6%, transparent); }
+.pp-cm .pp-cm { margin: 7px 0 0 0; }
+.pp-cm-top { display: flex; align-items: center; gap: 5px; color: var(--dim-2); white-space: nowrap; }
+.pp-cm-top > .icon { width: 13px; height: 13px; flex: none; }
+.pp-cm.blk > .pp-cm-top > .icon { color: var(--err); }
+.pp-cm.done > .pp-cm-top > .icon { color: var(--ok); }
+.pp-cm-top b { color: var(--text); font-weight: 600; }
+/* Who / when gives way first: a thread keeps its file:line. */
+.pp-cm-top .meta { flex-shrink: 10; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pp-cm-top .loc { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 11px ui-monospace, Consolas, monospace; color: var(--text); }
+.pp-cm-top .loc:has(+ .meta) { flex-shrink: 0; max-width: 64%; }
+.pp-cm-top .grow { flex: 1; }
+.pp-cm .pp-ext { flex: none; }
+.pp-tag { flex: none; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+.pp-tag.t-blk { color: var(--err-fg); background: color-mix(in srgb, var(--err) 14%, transparent); }
+.pp-tag.t-done { color: var(--ok-fg); background: color-mix(in srgb, var(--ok) 15%, transparent); }
+.pp-tag.t-note { color: var(--text-dim); background: color-mix(in srgb, var(--text) 8%, transparent); }
+/* 3 lines at most (a comment is read up to 240 characters); the rest is in its tooltip. */
+.pp-cm .pp-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 4px 0 0; overflow-wrap: anywhere; }
+.pp-cm:not(.blk) > .pp-quote { border-left-color: var(--border); color: var(--text-dim); }
+.pp-reply { display: flex; align-items: center; gap: 5px; margin-top: 5px; color: var(--dim-2); font-size: 11.5px; }
+.pp-reply > .icon { width: 12px; height: 12px; flex: none; color: var(--ok); }
+.pp-reply > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-reply b { color: var(--text); font-weight: 600; }
+.pp-more { margin: 6px 0 0 19px; }
 
 /* "Tasks" layout: one group per main task. Only the head line is sticky: with
    the PR chips + next step inside it, the stuck block was 120-250px tall. */

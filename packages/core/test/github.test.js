@@ -175,6 +175,72 @@ test('open PRs: who approved, approvals a push dismissed, and what is still unan
   assert.equal(parsePrs(sample, ['ELS'])[0].toAnswer, undefined, 'closed-search nodes carry none');
 });
 
+test('open PRs: every comment for the PR details, marked blocking / answered / no answer needed', async () => {
+  const { reviewInfo } = await import('../src/github.js');
+  const at = (d, h) => `2026-12-${String(d).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00Z`;
+  const user = (login) => ({ __typename: 'User', login });
+  const thread = (o) => ({
+    isResolved: o.resolved, path: o.path, line: o.line ?? null, originalLine: o.orig ?? null, resolvedBy: o.resolvedBy ? { login: o.resolvedBy } : null,
+    start: { nodes: [{ createdAt: o.at, url: o.url, body: o.body, author: o.author, pullRequestReview: o.review ? { url: o.review } : null }] },
+    last: { totalCount: o.count || 1, nodes: [o.last || { createdAt: o.at, url: o.url, author: o.author }] },
+  });
+  const node = {
+    author: { login: 'Me' },
+    reviews: { nodes: [
+      { state: 'APPROVED', submittedAt: at(1, 1), url: 'r1', body: 'Nothing to fix.', author: user('alice') },
+      { state: 'DISMISSED', submittedAt: at(2, 1), url: 'r2', body: '', author: user('bob') },
+      { state: 'COMMENTED', submittedAt: at(3, 1), url: 'r3', body: 'Old question', author: user('carol') },
+      { state: 'COMMENTED', submittedAt: at(4, 1), url: 'r4', body: '', author: user('me') },
+      { state: 'CHANGES_REQUESTED', submittedAt: at(5, 1), url: 'r5', body: '**Verdict: needs-attention.**', author: user('carol') },
+      { state: 'COMMENTED', submittedAt: at(5, 2), url: 'r6', body: '', author: user('dave') },
+    ] },
+    comments: { nodes: [
+      { createdAt: at(2, 2), url: 'c1', body: 'answered already', author: user('frank') },
+      { createdAt: at(6, 3), url: 'c2', body: 'Nothing to fix on this draft', author: user('frank') },
+      { createdAt: at(6, 4), url: 'c3', body: 'deployed', author: { __typename: 'Bot', login: 'ci[bot]' } },
+    ] },
+    reviewThreads: { nodes: [
+      thread({ resolved: false, path: 'src/main/Foo.java', line: 155, at: at(5, 1), url: 't1', body: 'MEDIUM · fix — no test', author: user('carol'), review: 'r5',
+        count: 3, last: { createdAt: at(5, 4), url: 't1-3', author: user('Me') } }),
+      thread({ resolved: true, resolvedBy: 'dave', path: 'Bar.ts', line: null, orig: 12, at: at(5, 2), url: 't2', body: 'nit: naming', author: user('dave'), review: 'r6' }),
+      thread({ resolved: false, path: 'x.sql', at: at(6, 2), url: 't3', body: 'Lint: trailing space', author: { __typename: 'Bot', login: 'linter[bot]' }, review: 'r9' }),
+    ] },
+  };
+  const d = reviewInfo(node).discussion;
+  assert.deepEqual(d.map((x) => [x.kind, x.url, x.st]), [
+    ['comment', 'c2', 'note'],
+    ['thread', 't3', 'blk'],
+    ['thread', 't2', 'done'],
+    ['review', 'r5', 'blk'],
+    ['review', 'r3', 'done'],
+    ['comment', 'c1', 'done'],
+    ['approval', 'r1', 'note'],
+  ], 'newest first; no bots (except a bot thread, which still holds the merge), no empty reviews, nothing of mine');
+  const r5 = d.find((x) => x.url === 'r5');
+  assert.equal(r5.text, 'Verdict: needs-attention.');
+  assert.deepEqual(r5.threads.map((t) => [t.url, t.loc, t.path, t.st, t.replies]), [['t1', 'Foo.java:155', 'src/main/Foo.java', 'blk', 2]],
+    'a thread sits inside the review it came with');
+  assert.deepEqual(r5.threads[0].reply, { by: 'Me', at: Date.parse(at(5, 4)), url: 't1-3' }, 'a thread: its last comment');
+  assert.equal(r5.blocking, true);
+  const t2 = d.find((x) => x.url === 't2');
+  assert.equal(t2.loc, 'Bar.ts:12', 'an outdated thread keeps its original line');
+  assert.equal(t2.resolvedBy, 'dave');
+  assert.equal(t2.reply, null, 'nobody answered in it');
+  assert.equal(t2.threads, undefined, 'a thread of a review with no summary stands alone');
+  // A review or comment: my first review / comment after it.
+  assert.deepEqual(d.find((x) => x.url === 'r3').reply, { by: 'me', at: Date.parse(at(4, 1)), url: 'r4', kind: 'review' });
+  assert.deepEqual(d.find((x) => x.url === 'c1').reply, { by: 'me', at: Date.parse(at(4, 1)), url: 'r4', kind: 'review' });
+  assert.equal(d.find((x) => x.url === 'c2').blocking, false, 'a Conversation comment never blocks');
+  // Answering the review keeps it blocking while its thread is unresolved.
+  const answered = reviewInfo({ ...node, comments: { nodes: [...node.comments.nodes, { createdAt: at(5, 5), url: 'c9', body: 'done', author: user('Me') }] } }).discussion;
+  const r5b = answered.find((x) => x.url === 'r5');
+  assert.equal(r5b.st, 'done');
+  assert.equal(r5b.reply.url, 'c9');
+  assert.equal(r5b.blocking, true, 'its thread still is');
+  assert.equal(answered.find((x) => x.url === 'c2').st, 'note', 'a comment after my answer still needs none');
+  assert.equal(answered.find((x) => x.url === 'c2').reply, null);
+});
+
 test('open PRs: approvals still counted but given before the last push', async () => {
   const { reviewInfo } = await import('../src/github.js');
   const at = (d, h) => Date.parse(`2026-12-${String(d).padStart(2, '0')}T${String(h).padStart(2, '0')}:00:00Z`);

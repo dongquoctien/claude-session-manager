@@ -38,6 +38,7 @@
  * @property {{ by: string[], at: number|null }|null} [dismissed]  approvals a push dismissed
  * @property {{ kind: string, by: string, at: number, text: string, url: string }[]} [toAnswer]
  * @property {number|null} [lastOtherAt]  newest review / comment by someone else
+ * @property {import('./github.js').PrComment[]} [discussion]  every comment, marked, for the PR details
  * @property {{ at: number, to: string }[]} [asks]  review requests, oldest first
  */
 
