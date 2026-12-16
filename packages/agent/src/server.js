@@ -471,16 +471,18 @@ export function createServer(opts = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/plan/done-in') {
         // "Done in another conversation": a scanned conversation counts for
-        // tickets of today's plan, today (id null = undo). `key` or `keys`
-        // (the picker's checklist, the suggestion's "Count all"); every one
-        // must be in today's list.
+        // tickets of today's plan, kept across days (id null = undo). `key`
+        // or `keys` (the picker's checklist, the suggestion's "Count all");
+        // every one must be in today's list — or, to undo, already marked
+        // (From Jira's "Not done in", for a ticket off today's list).
         const body = (await readJson(req)) || {};
         const settings = readSettings();
         const asked = Array.isArray(body.keys) ? body.keys : [body.key];
         const keys = [...new Set(asked.filter((k) => typeof k === 'string' && TASK_KEY_RE.test(k)))];
         if (!keys.length || keys.length !== asked.length || keys.length > 100) return send(res, 400, { error: 'Give the tickets as keys' });
         const inPlan = new Set(planService.read(settings).parsed.items.map((i) => i.key));
-        const missing = keys.filter((k) => !inPlan.has(k));
+        const marked = body.id === null ? planService.doneInMarks() : {};
+        const missing = keys.filter((k) => !inPlan.has(k) && !marked[k]);
         if (missing.length) return send(res, 404, { error: `Not in today's plan: ${missing.join(', ')}` });
         if (body.id === null) {
           await planService.doneIn(keys, null);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePlan, planPreviewLines, planStates, planSuggestions, planFilePath, readPlanFile, localDate } from '../src/plan.js';
+import { parsePlan, planPreviewLines, planStates, planSuggestions, planFilePath, readPlanFile, localDate, doneInMarks, capDoneIn, DONE_IN_MAX } from '../src/plan.js';
 import { normalizeSettings } from '../src/settings.js';
 
 const KEYS = ['ABC', 'XY'];
@@ -117,22 +117,50 @@ test('planStates: none / old / today / live, sub-tickets and branch history coun
   assert.deepEqual(r.counts, { all: 6, notStarted: 2, noSession: 1, live: 1, today: 3, parked: 0 });
 });
 
-test('planStates: "Nothing for me today" and "Done in another conversation" apply to today only', () => {
+test('planStates: "Nothing for me today" is for today; "Done in another conversation" stays, worked today only the day it was marked', () => {
   const { items } = parsePlan(POST, KEYS);
   const other = sess('voc', { title: 'VOC', mtime: NOW - 40 * HOUR });
-  const day = { date: localDate(NOW), parked: ['ABC-12'], doneIn: { 'XY-7': { id: 'voc', at: NOW - HOUR } } };
-  const r = planStates({ items, sessions: [other], projectKeys: KEYS, day, now: NOW });
+  const day = { date: localDate(NOW), parked: ['ABC-12'] };
+  const doneIn = { 'XY-7': { id: 'voc', at: NOW - HOUR } };
+  const r = planStates({ items, sessions: [other], projectKeys: KEYS, day, doneIn, now: NOW });
   const by = Object.fromEntries(r.items.map((i) => [i.key, i]));
   assert.equal(by['ABC-12'].parked, true);
   assert.equal(by['XY-7'].state, 'today');
   assert.equal(by['XY-7'].via, 'VOC');
+  assert.equal(by['XY-7'].viaAt, NOW - HOUR);
   assert.equal(by['XY-7'].last, NOW - HOUR);
   assert.equal(r.counts.parked, 1);
   assert.equal(r.counts.all, 5);
-  // Yesterday's marks are forgotten.
-  const old = planStates({ items, sessions: [other], projectKeys: KEYS, day: { ...day, date: '2000-01-01' }, now: NOW });
-  assert.equal(old.items.find((i) => i.key === 'XY-7').state, 'none');
+  // Yesterday's "nothing for me today" is forgotten.
+  const old = planStates({ items, sessions: [other], projectKeys: KEYS, day: { ...day, date: '2000-01-01' }, doneIn, now: NOW });
   assert.equal(old.counts.parked, 0);
+  // A mark of an earlier day: the conversation still counts, but not as today's work.
+  const later = planStates({ items, sessions: [other], projectKeys: KEYS, doneIn: { 'XY-7': { id: 'voc', at: NOW - 30 * HOUR } }, now: NOW });
+  const x7 = later.items.find((i) => i.key === 'XY-7');
+  assert.equal(x7.state, 'old');
+  assert.equal(x7.via, 'VOC');
+  assert.equal(x7.last, NOW - 40 * HOUR);
+  // ...and is active today → worked today.
+  const active = planStates({ items, sessions: [{ ...other, mtime: NOW - HOUR }], projectKeys: KEYS, doneIn: { 'XY-7': { id: 'voc', at: NOW - 30 * HOUR } }, now: NOW });
+  assert.equal(active.items.find((i) => i.key === 'XY-7').state, 'today');
+  // A mark whose conversation is gone counts for nothing.
+  const gone = planStates({ items, sessions: [], projectKeys: KEYS, doneIn, now: NOW });
+  assert.equal(gone.items.find((i) => i.key === 'XY-7').state, 'none');
+  assert.equal(gone.items.find((i) => i.key === 'XY-7').via, null);
+});
+
+test('doneInMarks: kept marks + the 0.9.1 ones of planDay (any day), newest wins; capDoneIn keeps the newest', () => {
+  const st = {
+    doneIn: { 'AB-1': { id: 'a', at: 5 }, 'AB-2': { id: 'b', at: 1 }, 'AB-3': { id: 7, at: 1 }, 'AB-4': null },
+    planDay: { date: '2000-01-01', doneIn: { 'AB-2': { id: 'c', at: 9 }, 'AB-5': { id: 'd', at: 2 }, 'AB-6': { id: 'e' } } },
+  };
+  assert.deepEqual(doneInMarks(st), { 'AB-1': { id: 'a', at: 5 }, 'AB-2': { id: 'c', at: 9 }, 'AB-5': { id: 'd', at: 2 } });
+  assert.deepEqual(doneInMarks({}), {});
+  assert.deepEqual(doneInMarks({ doneIn: [1], planDay: null }), {});
+  const many = Object.fromEntries(Array.from({ length: DONE_IN_MAX + 3 }, (_, i) => [`AB-${i}`, { id: 's', at: i }]));
+  const kept = capDoneIn(many);
+  assert.equal(Object.keys(kept).length, DONE_IN_MAX);
+  assert.ok(!('AB-0' in kept) && !('AB-2' in kept) && 'AB-3' in kept, 'the oldest go first');
 });
 
 test('settings: plan files are full .md / .txt paths, remindAt is HH:MM', () => {

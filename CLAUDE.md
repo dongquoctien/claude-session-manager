@@ -380,9 +380,17 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   open PRs: ~3.2s). `reviewDecision` + unresolved threads missed a
   "needs-attention" review whose findings were only in its **summary**: 0
   threads, unanswered for 3 days. Now **to answer** = unresolved threads +
-  COMMENTED / CHANGES_REQUESTED reviews with a body + comments by others,
-  newer than the author's own last review / comment; bots, PENDING reviews
-  and an approval's note don't count. **Approval dismissed** = a reviewer's
+  COMMENTED / CHANGES_REQUESTED reviews with a body, newer than the
+  author's own last review / comment; bots, PENDING reviews and an
+  approval's note don't count. **Conversation comments are not "to
+  answer"**: nothing to resolve, GitHub never holds a merge on one. A review
+  job's "nothing to fix" note on a draft (posted from a person's account,
+  so not filtered as a bot) showed as "1 to answer" with a feedback step;
+  in 100 real PRs (2 months) the only other Conversation comment by someone
+  else asked for nothing. They still count as the user answering (their
+  own) and as someone speaking (`lastOtherAt`, Ask again). The review job's
+  "needs-attention" comes as a COMMENTED review, 2 of 6 with no thread at
+  all, so those stay. **Approval dismissed** = a reviewer's
   latest decision is DISMISSED and the event says it was APPROVED (a
   force-push does that); ignored while `reviewDecision` is still APPROVED.
   A draft keeps its approvals: "Draft · Approved".
@@ -478,9 +486,14 @@ conversation yet, each with a button that starts one. Verified on real data:
   history** — a VOC session works on many tickets' branches and is filed
   under none. Also `taskHistory` (conversations Claude Code deleted). Started
   from the queue (`queueStarted` in csm-state) counts before any transcript.
-- **Not listed** (shown folded with why): has sessions, started, hidden until
-  tomorrow (`queueHidden`), or a project in `skipProjects` (another team's
-  request whose work is done in a ticket of yours).
+- **Not listed** (shown folded with why): has sessions, **done in another
+  conversation** (Today's plan mark, `doneIn`, only while that
+  conversation is in the scan; its ▾ has "Not done in … · list it again"),
+  started, hidden until tomorrow (`queueHidden`), or a project in
+  `skipProjects` (another team's request whose work is done in a ticket of
+  yours). A ticket marked done in a conversation that names it nowhere (on
+  develop, other keys typed) stayed offered with Start: the queue never
+  read the plan's mark.
 - **Order:** due date, then priority, then filter order (a ticket in two
   filters uses the upper one's command — the settings rows are draggable).
 - **Resume** filters go to the newest conversation `/rename`d to the
@@ -521,10 +534,18 @@ posts the list. Verified on a real 20-ticket list:
   **or any key in its branch / cwd history** (same `sessionKeys` as the
   queue), plus its sub-tickets' (per the list, not Jira), plus the one
   marked **Done in another conversation**. "Not started" = `none` + `old`.
-- **Marks for today only** (`planDay` in csm-state, reset by date):
-  **Nothing for me today** (parked: not counted) and **Done in another
+- **Marks:** **Nothing for me today** (parked: not counted) is for today
+  only (`planDay` in csm-state, reset by date). **Done in another
   conversation** (a scanned session id, picked from today's / live ones;
-  `/api/plan/done-in` takes `keys`, all of them in today's list, ≤ 100).
+  `/api/plan/done-in` takes `keys`, all of them in today's list, ≤ 100) is
+  **kept across days** in csm-state `doneIn` (key → `{id, at}`, ≤ 500,
+  `doneInMarks` / `capDoneIn`): the work was done there, and From Jira
+  reads it too. Up to 0.9.1 it sat in `planDay` and went at midnight —
+  the next day's plan and the queue offered the ticket again; those marks
+  are still read and moved on the next write. A mark counts as **worked
+  today** only on the day it was made; later the conversation is just one
+  of the ticket's (today / old by its own activity). Undo (`id: null`)
+  also takes a key off today's list if it is marked (From Jira).
 - **Suggestion: keys the user TYPED** (`planSuggestions`). A day's real
   list had 11 tickets done in one conversation on master (no branch names
   them), marked by hand one by one. `branchHistory.js` (cache v3) also

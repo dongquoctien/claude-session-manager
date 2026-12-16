@@ -103,3 +103,15 @@ test('buildQueue: an expired "hide until tomorrow" lists the ticket again; remov
   assert.deepEqual(q.items.map((x) => x.key), ['ABC-1']);
   assert.equal(q.others[0].why, 'sessions');
 });
+
+test('buildQueue: "Done in another conversation" is not listed (its own sessions win); hideStarted off lists it', () => {
+  const results = new Map([['200', { issues: [issue('ABC-1'), issue('ABC-2'), issue('ABC-3')] }]]);
+  const doneIn = { 'ABC-1': { id: 's1', title: 'Big batch' }, 'ABC-2': { id: 's1', title: 'Big batch' } };
+  const q = buildQueue({ filters, results, sessionKeys: new Map([['ABC-2', 1]]), doneIn, now: NOW });
+  assert.deepEqual(q.items.map((x) => x.key), ['ABC-3']);
+  const by = Object.fromEntries(q.others.map((x) => [x.key, x]));
+  assert.equal(by['ABC-1'].why, 'doneIn');
+  assert.equal(by['ABC-1'].via, 'Big batch');
+  assert.equal(by['ABC-2'].why, 'sessions');
+  assert.equal(buildQueue({ filters, results, sessionKeys: new Map(), doneIn, hideStarted: false, now: NOW }).others.length, 0);
+});

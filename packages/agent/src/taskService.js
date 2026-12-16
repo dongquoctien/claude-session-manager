@@ -20,6 +20,7 @@ import {
   searchFilter as coreSearchFilter,
   buildQueue,
   queueSessionKeys,
+  doneInMarks,
   buildFirstCommand,
   parseTaskInput,
   readReviewLog,
@@ -368,10 +369,19 @@ export function createTaskService(deps = {}) {
       branchesOf: cachedBranches,
       cwdsOf: cachedCwds,
     });
+    // "Done in another conversation" (Today's plan): a conversation that names
+    // the ticket nowhere did its work. Only while that conversation exists.
+    const sessionById = new Map(sessions.map((s) => [s.id, s]));
+    const doneIn = {};
+    for (const [key, m] of Object.entries(doneInMarks(st))) {
+      const s = sessionById.get(m.id);
+      if (s) doneIn[key] = { id: s.id, title: s.title };
+    }
     const q = buildQueue({
       filters: settings.jiraFilters,
       results: queue.results,
       sessionKeys,
+      doneIn,
       started: st.queueStarted || {},
       hidden: st.queueHidden || {},
       history: st.taskHistory || {},
