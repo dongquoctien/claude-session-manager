@@ -1,6 +1,6 @@
 {
   "name": "@csm/core",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "description": "Core: scan, parse and launch Claude Code conversations.",
   "type": "module",
