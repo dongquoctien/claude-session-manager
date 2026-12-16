@@ -30,8 +30,10 @@ const PR_FIELDS = 'number title url isDraft state headRefName baseRefName merged
  * Open PRs also bring who reviewed them and when, so the page can say what
  * still needs an answer: GitHub's reviewDecision and unresolved threads miss
  * a review whose findings are only in its summary (a real "needs-attention"
- * review stayed unanswered for days). Conversation comments only tell
- * whether the user answered and when someone last spoke.
+ * review stayed unanswered for days). Conversation comments never need one,
+ * but the PR details list them with the rest. Each review thread brings its
+ * first comment (the finding, and the review it came with) and its last one
+ * (the reply).
  */
 const OPEN_QUERY = `query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
@@ -39,7 +41,9 @@ const OPEN_QUERY = `query($q: String!) {
       author { login }
       labels(first: 20) { nodes { name } }
       reviewRequests(first: 1) { totalCount }
-      reviewThreads(first: 100) { nodes { isResolved } }
+      reviewThreads(first: 100) { nodes { isResolved path line originalLine resolvedBy { login }
+        start: comments(first: 1) { nodes { createdAt url body author { __typename login } pullRequestReview { url } } }
+        last: comments(last: 1) { totalCount nodes { createdAt url author { login } } } } }
       reviews(last: 50) { nodes { state submittedAt url body author { __typename login } } }
       comments(last: 50) { nodes { createdAt url body author { __typename login } } }
       timelineItems(last: 20, itemTypes: [REVIEW_DISMISSED_EVENT]) { nodes { ... on ReviewDismissedEvent { createdAt previousReviewState review { author { login } } } } }
@@ -248,7 +252,114 @@ export function reviewInfo(n) {
     dismissed: dismissedBy.length && n.reviewDecision !== 'APPROVED' ? { by: dismissedBy, at: dismissedAt || null } : null,
     toAnswer,
     lastOtherAt: others.length ? Math.max(...others) : null,
+    discussion: discussionOf(n, { reviews, comments, mine, myLast, time, isBot }),
   };
+}
+
+/** Items in the PR details that block nothing, at most. */
+const MAX_DISCUSSION = 30;
+
+/**
+ * @typedef {Object} PrThread  a review thread (comments on a line of code)
+ * @property {'thread'} kind
+ * @property {string} by          who started it
+ * @property {number} at
+ * @property {string} text        its first comment, for one line
+ * @property {string} url         that comment
+ * @property {string} loc         "File.java:155" (file name and line)
+ * @property {string} path        the file's path in the repo
+ * @property {'blk'|'done'} st    unresolved: blocks the merge / resolved
+ * @property {string|null} resolvedBy
+ * @property {{ by: string, at: number|null, url: string }|null} reply  its last comment, when not the first
+ * @property {number} replies     comments after the first
+ */
+
+/**
+ * @typedef {Object} PrComment  one entry of the PR details
+ * @property {'review'|'comment'|'approval'|'dismissed'|'thread'} kind
+ * @property {string} by
+ * @property {number} at
+ * @property {string} text
+ * @property {string} url
+ * @property {'blk'|'done'|'note'} st  blocks the merge / answered or resolved / needs no answer
+ * @property {{ by: string, at: number|null, url: string, kind?: string }|null} reply
+ *           a thread: its last comment; a review or comment: the user's first
+ *           comment or review after it (GitHub records no "reply to" for those)
+ * @property {PrThread[]} [threads]  a review's threads
+ * @property {boolean} blocking      it, or one of its threads, blocks the merge
+ */
+
+/**
+ * Every comment of an open PR for its details, each marked: `blk` = blocks
+ * the merge (an unresolved thread — the repos require every thread resolved
+ * — or a review with a summary the user has not answered: the same as
+ * "to answer"), `done` = answered / resolved, `note` = needs no answer (a
+ * Conversation comment, an approval's note). A thread sits inside the review
+ * it came with; threads of a review with no summary, of the user or of a bot
+ * (still blocking while unresolved) stand alone. Newest first.
+ * @returns {PrComment[]}
+ */
+function discussionOf(n, o) {
+  const { reviews, comments, mine, myLast, time, isBot } = o;
+  const nodes = (x) => (x && Array.isArray(x.nodes) ? x.nodes : []);
+  const yours = [...reviews.filter(mine).map((r) => ({ ...r, kind: 'review' })), ...comments.filter(mine).map((c) => ({ ...c, kind: 'comment' }))]
+    .sort((a, b) => a.at - b.at);
+  const answerAfter = (at) => {
+    const x = yours.find((y) => y.at > at);
+    return x ? { by: x.by, at: x.at, url: x.url, kind: x.kind } : null;
+  };
+  const items = [];
+  const byReview = new Map();
+  for (const r of reviews) {
+    if (mine(r)) continue;
+    const text = plain(r.body);
+    if (r.state === 'APPROVED' || r.state === 'DISMISSED') {
+      if (text) items.push({ kind: r.state === 'APPROVED' ? 'approval' : 'dismissed', by: r.by, at: r.at, text, url: r.url, st: 'note', reply: null });
+      continue;
+    }
+    if (r.state !== 'COMMENTED' && r.state !== 'CHANGES_REQUESTED') continue;
+    if (!r.body.trim()) continue; // no summary: its threads stand alone (same test as toAnswer)
+    const answered = r.at <= myLast;
+    const item = { kind: 'review', by: r.by, at: r.at, text: text || '(no text)', url: r.url, st: answered ? 'done' : 'blk', reply: answered ? answerAfter(r.at) : null, threads: [] };
+    byReview.set(r.url, item);
+    items.push(item);
+  }
+  for (const c of comments) {
+    if (mine(c)) continue;
+    const answered = c.at <= myLast;
+    items.push({ kind: 'comment', by: c.by, at: c.at, text: plain(c.body), url: c.url, st: answered ? 'done' : 'note', reply: answered ? answerAfter(c.at) : null });
+  }
+  for (const t of nodes(n.reviewThreads)) {
+    const first = t && nodes(t.start)[0];
+    if (!first || time(first.createdAt) == null) continue;
+    const last = nodes(t.last)[0];
+    const count = (t.last && Number(t.last.totalCount)) || 1;
+    const path = String(t.path || '');
+    const line = t.line ?? t.originalLine;
+    const thread = {
+      kind: 'thread',
+      by: (first.author && first.author.login) || 'ghost',
+      at: time(first.createdAt),
+      text: plain(first.body),
+      url: first.url || '',
+      loc: `${path.split('/').pop()}${line ? `:${line}` : ''}`,
+      path,
+      st: t.isResolved ? 'done' : 'blk',
+      resolvedBy: (t.resolvedBy && t.resolvedBy.login) || null,
+      reply: count > 1 && last && last.url !== first.url ? { by: (last.author && last.author.login) || 'ghost', at: time(last.createdAt), url: last.url || '' } : null,
+      replies: Math.max(0, count - 1),
+    };
+    const parent = !isBot(first.author) && first.pullRequestReview && byReview.get(first.pullRequestReview.url);
+    if (parent) parent.threads.push(thread);
+    else items.push({ ...thread, threads: undefined });
+  }
+  for (const it of items) {
+    if (it.threads) it.threads.sort((a, b) => a.at - b.at);
+    it.blocking = it.st === 'blk' || (it.threads || []).some((t) => t.st === 'blk');
+  }
+  // Whatever blocks the merge is never cut; the rest, newest first, up to the cap.
+  let rest = 0;
+  return items.sort((a, b) => b.at - a.at).filter((it) => it.blocking || rest++ < MAX_DISCUSSION);
 }
 
 /**

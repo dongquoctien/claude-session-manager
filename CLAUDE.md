@@ -428,9 +428,26 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
 - **PR details (≤ 600px):** the one PR chip of a narrow list (widget card,
   pinned window) is a button → a popup (`togglePrPop`, the menu pattern +
   `fitMenu`): per open PR its state, approvers (those from before the last
-  push on a muted line), dismissals, what to answer
-  (quote + link), requests made + **Asked again**; merged / closed folded.
-  Built with DOM nodes only: comment text comes from other people.
+  push on a muted line), dismissals, **every comment**, requests made +
+  **Asked again**; merged / closed folded. Built with DOM nodes only:
+  comment text comes from other people.
+  - **Comments (`discussion`, `reviewInfo` → `discussionOf`)**: the list
+    hides the red card when nothing blocks the merge, but the popup shows
+    them all. **Blocking** (red, all shown) = an unresolved thread or a
+    review with a summary not answered: the same as "to answer". **Other
+    comments** (newest 3, then +N more) are tagged **Answered**,
+    **Resolved** or **No answer needed** (a Conversation comment, an
+    approval's note). Bots are left out, except a bot's unresolved thread
+    (it still holds the merge). ≤ 30 of those; blocking ones never cut.
+  - **Threads sit inside the review they came with** (first comment's
+    `pullRequestReview`), with file:line (an outdated thread keeps
+    `originalLine`). A review with no summary adds nothing, so its threads
+    stand alone.
+  - **↳ reply link:** a thread → its last comment (`comments(last: 1)`) +
+    resolved by; a review / comment → the user's first comment or review
+    after it. GitHub records no "reply to" for those.
+  - The open search brings each thread's first and last comment: 9 real
+    open PRs read in 1.7s warm (3.9s cold).
 - **Whose PRs (`settings.githubLogin`):** `author:@me` = gh's ACTIVE
   account, so switching gh to another account (to push to a personal repo)
   gave 0 PRs and every task said "no PR to master yet" until switched back

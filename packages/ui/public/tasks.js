@@ -373,20 +373,148 @@ export function createTasks(ctx) {
       box.append(ppLine('warn', 'circle-alert', `A push${dismissed.at ? ` ${whenLabel(dismissed.at)}` : ''} dismissed the approval of `, ...names(dismissed.by),
         `. ${dismissed.by.length === 1 ? 'It needs' : 'They need'} to approve again.`));
     }
-    for (const c of (p.toAnswer || []).slice(0, 3)) {
-      const open = extLink(c.url, 'Open ↗');
-      const q = el('span', 'pp-quote', c.text || '(no text)');
-      box.append(ppLine('err', 'message-circle', el('b', null, c.by), ` · ${c.kind} · ${whenLabel(c.at)} `, open, q));
-    }
-    if ((p.toAnswer || []).length > 3) box.append(ppLine('err', 'message-circle', `+${p.toAnswer.length - 3} more not answered`));
-    if (p.unresolved) {
-      box.append(ppLine('err', 'message-circle', `${p.unresolved} unresolved review thread${p.unresolved === 1 ? '' : 's'} `, extLink(`${p.url}/files`, 'Open ↗')));
-    }
-    if (!approvedBy.length && p.reviewDecision !== 'APPROVED' && !dismissed) {
+    const approved = approvedBy.length || p.reviewDecision === 'APPROVED';
+    if (!approved && !dismissed) {
       box.append(ppLine('', 'user-check', 'No approval yet', p.requested ? ` · review requested from ${p.requested} ${p.requested === 1 ? 'person' : 'people'}` : ''));
     }
+    ppComments(box, p, n, approved);
     box.append(askLine(p));
     return box;
+  }
+
+  /** Comments shown under "Other comments" before "+N more". */
+  const OTHER_SHOWN = 3;
+
+  /**
+   * Every comment of an open PR (`p.discussion`, newest first): those that
+   * block the merge under "Blocking" (all of them), the rest under "Other
+   * comments", each tagged and linked to its reply.
+   */
+  function ppComments(box, p, n, approved) {
+    // An agent without `discussion` (none so far) still has toAnswer.
+    const list = Array.isArray(p.discussion) ? p.discussion
+      : (p.toAnswer || []).map((c) => ({ ...c, st: 'blk', blocking: true, reply: null }));
+    const blocking = list.filter((c) => c.blocking);
+    const other = list.filter((c) => !c.blocking);
+    if (blocking.length) {
+      box.append(ppGrp(`Blocking · ${n || blocking.length}`, true));
+      for (const c of blocking) box.append(ppCm(c));
+    } else if (!n && list.length && !approved) {
+      box.append(ppLine('ok', 'circle-check', 'Nothing to answer · nothing blocks the merge'));
+    }
+    // Threads past the 100 GitHub sends (or none sent): still counted.
+    const shownThreads = list.reduce((k, c) => k + (c.kind === 'thread' && c.st === 'blk' ? 1 : 0)
+      + (c.threads || []).filter((t) => t.st === 'blk').length, 0);
+    const more = (p.unresolved || 0) - shownThreads;
+    if (more > 0) {
+      box.append(ppLine('err', 'message-circle', `${more} ${shownThreads ? 'more ' : ''}unresolved review thread${more === 1 ? '' : 's'} `, extLink(`${p.url}/files`, 'Open ↗')));
+    }
+    if (other.length) {
+      box.append(ppGrp(`Other comments · ${other.length}`, false));
+      const rest = [];
+      other.forEach((c, i) => { const card = ppCm(c); if (i >= OTHER_SHOWN) { card.hidden = true; rest.push(card); } box.append(card); });
+      if (rest.length) {
+        const b = el('button', 'pp-mini pp-more');
+        b.type = 'button';
+        b.append(icon('chevron-down'), el('span', null, `+${rest.length} more`));
+        b.addEventListener('click', () => {
+          for (const card of rest) card.hidden = false;
+          b.remove();
+          if (openMenu) fitMenu(openMenu.menu);
+        });
+        box.append(b);
+      }
+    } else if (!list.length && !n && !approved) {
+      box.append(ppLine('', 'message-circle', 'No comments'));
+    }
+  }
+
+  function ppGrp(label, blk) {
+    const g = el('div', `pp-grp${blk ? ' blk' : ''}`);
+    g.append(icon(blk ? 'circle-alert' : 'message-circle'), document.createTextNode(label));
+    return g;
+  }
+
+  /** "today 16:03" / "16 Dec 16:03": short enough for a comment's head line. */
+  function dayTime(ms) {
+    const d = new Date(ms);
+    if (d.toDateString() === new Date().toDateString()) return `today ${hhmm(ms)}`;
+    return `${d.getDate()} ${MONTHS[d.getMonth()]} ${hhmm(ms)}`;
+  }
+
+  const CM_KIND = { review: 'review', comment: 'comment', approval: 'approval', dismissed: 'dismissed review' };
+  const CM_ICON = { review: 'message-circle', comment: 'message-circle', approval: 'user-check', dismissed: 'user-check' };
+
+  /** A comment's tag and why (its tooltip). */
+  function cmTag(c) {
+    const thread = c.kind === 'thread';
+    if (c.st === 'blk') {
+      return thread
+        ? ['Unresolved', 'Not resolved yet: a repo that requires resolved conversations holds the merge until it is']
+        : ['Not answered', 'A review with comments: answer it (a comment or a review of yours) before the merge'];
+    }
+    if (c.st === 'done') {
+      return thread
+        ? ['Resolved', c.resolvedBy ? `Resolved by ${c.resolvedBy}` : 'Resolved']
+        : ['Answered', 'You commented or reviewed after it'];
+    }
+    return ['No answer needed', c.kind === 'comment'
+      ? 'A comment in the Conversation tab: GitHub never holds the merge on one'
+      : 'A note that came with the review: nothing to answer'];
+  }
+
+  /** One comment (or review thread) of a PR: who, when, tag, link, the text, and its reply. */
+  function ppCm(c, nested = false) {
+    const thread = c.kind === 'thread';
+    const card = el('div', `pp-cm ${c.st}`);
+    const top = el('div', 'pp-cm-top');
+    if (thread) {
+      const loc = el('span', 'loc', c.loc || 'review thread');
+      loc.title = c.path || '';
+      top.append(icon('file-code'), loc);
+      if (!nested) {
+        const meta = el('span', 'meta', ` · ${c.by} · ${dayTime(c.at)}`);
+        meta.title = `${c.by} · ${whenLabel(c.at)}`;
+        top.append(meta);
+      }
+    } else {
+      const meta = el('span', 'meta', ` · ${CM_KIND[c.kind] || c.kind} · ${dayTime(c.at)}`);
+      meta.title = `${CM_KIND[c.kind] || c.kind} · ${whenLabel(c.at)}`;
+      top.append(icon(c.st === 'done' ? 'circle-check' : CM_ICON[c.kind] || 'message-circle'), el('b', null, c.by), meta);
+    }
+    const [label, why] = cmTag(c);
+    const tag = el('span', `pp-tag t-${c.st}`, label);
+    tag.title = why;
+    const ext = extLink(c.url, '', 'pp-ext');
+    ext.title = `Open this ${thread ? 'thread' : CM_KIND[c.kind] || 'comment'} on GitHub`;
+    ext.append(icon('external-link'));
+    top.append(el('span', 'grow'), tag, ext);
+    const q = el('span', 'pp-quote', c.text || '(no text)');
+    q.title = c.text || '';
+    card.append(top, q);
+    if (c.reply) card.append(ppReply(c));
+    for (const t of c.threads || []) card.append(ppCm(t, true));
+    return card;
+  }
+
+  /** ↳ the reply: a thread's last comment, else the user's next comment / review. */
+  function ppReply(c) {
+    const r = c.reply;
+    const line = el('div', 'pp-reply');
+    const span = el('span');
+    if (c.kind === 'thread') {
+      span.append(el('b', null, r.by), ` replied${r.at ? ` · ${dayTime(r.at)}` : ''}`);
+      if (c.replies > 1) span.append(` · ${c.replies} replies`);
+      if (c.resolvedBy) span.append(` · resolved by ${c.resolvedBy}`);
+    } else {
+      span.append(el('b', null, r.kind === 'comment' ? 'Your comment' : 'Your review'), r.at ? ` · ${dayTime(r.at)}` : '');
+    }
+    span.title = span.textContent;
+    const ext = extLink(r.url, '', 'pp-ext');
+    ext.title = c.kind === 'thread' ? 'Open the reply on GitHub' : 'Open your answer on GitHub';
+    ext.append(icon('external-link'));
+    line.append(icon('corner-down-right'), span, ext);
+    return line;
   }
 
   /** How often a review was asked for, with "Asked again" (a request made outside csm). */
