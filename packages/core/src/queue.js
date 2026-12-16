@@ -74,8 +74,9 @@ export function dueLabel(due, now = Date.now()) {
  * @property {string|null} parent
  * @property {string[]} in       ids of the filters it is in (settings order)
  * @property {string} filter     the first of them: its command and run mode apply
- * @property {string} [why]      not listed: 'skipped' | 'hidden' | 'sessions' | 'started'
+ * @property {string} [why]      not listed: 'skipped' | 'hidden' | 'sessions' | 'doneIn' | 'started'
  * @property {number} [sessions] conversations it already has
+ * @property {string} [via]      'doneIn': the title of the conversation it was done in
  * @property {number} [until]    hidden until (ms)
  */
 
@@ -85,6 +86,9 @@ export function dueLabel(due, now = Date.now()) {
  * @param {import('./settings.js').JiraFilter[]} o.filters   settings order
  * @param {Map<string, { name?: string, issues?: import('./jira.js').QueueIssue[], error?: string|null, at?: number }>} o.results
  * @param {Map<string, number>} o.sessionKeys    from {@link queueSessionKeys}
+ * @param {Record<string, { id: string, title: string }>} [o.doneIn]  "Done in another conversation"
+ *        (Today's plan), only marks whose conversation is in the scan: its
+ *        work happened in a conversation that names it nowhere
  * @param {Record<string, { at: number }>} [o.started]  started from the queue (state)
  * @param {Record<string, number>} [o.hidden]   "hide until tomorrow" (state): key -> until
  * @param {Record<string, object>} [o.history]  state.taskHistory (removed conversations count too)
@@ -137,6 +141,7 @@ export function buildQueue(o) {
     if (skip.has(it.project)) others.push({ ...it, why: 'skipped' });
     else if (until && until > now) others.push({ ...it, why: 'hidden', until });
     else if (hideStarted && (n || removed)) others.push({ ...it, why: 'sessions', sessions: Math.max(n, removed) });
+    else if (hideStarted && o.doneIn && o.doneIn[it.key]) others.push({ ...it, why: 'doneIn', via: o.doneIn[it.key].title });
     else if (hideStarted && o.started && o.started[it.key]) others.push({ ...it, why: 'started' });
     else items.push(it);
   }

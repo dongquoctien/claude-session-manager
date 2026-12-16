@@ -213,11 +213,50 @@ export function sessionKeys(s, finder, o = {}) {
 
 const LIVE_RANK = { waiting: 3, busy: 2, idle: 1 };
 
+/** "Done in another conversation" marks kept, at most (the oldest go first). */
+export const DONE_IN_MAX = 500;
+
+/**
+ * @typedef {Object} DoneInMark  a ticket's work was done in this conversation
+ * @property {string} id   session id
+ * @property {number} at   when it was marked (ms)
+ */
+
+/**
+ * The "Done in another conversation" marks of the state: ticket key → mark.
+ * Kept across days (`doneIn`): the work was done there, and From Jira must
+ * not offer the ticket again tomorrow. Up to 0.9.1 they were today's only
+ * (`planDay.doneIn`); those are read too, whatever their day. Pure.
+ * @param {*} st  csm-state
+ * @returns {Record<string, DoneInMark>}
+ */
+export function doneInMarks(st) {
+  const out = {};
+  const legacy = st && st.planDay && typeof st.planDay === 'object' ? st.planDay.doneIn : null;
+  for (const src of [legacy, st && st.doneIn]) {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+    for (const [key, m] of Object.entries(src)) {
+      if (!m || typeof m.id !== 'string' || !Number.isFinite(m.at)) continue;
+      if (!out[key] || out[key].at <= m.at) out[key] = { id: m.id, at: m.at };
+    }
+  }
+  return out;
+}
+
+/**
+ * Marks to write back: at most {@link DONE_IN_MAX}, the newest kept.
+ * @param {Record<string, DoneInMark>} marks
+ * @returns {Record<string, DoneInMark>}
+ */
+export function capDoneIn(marks) {
+  const list = Object.entries(marks).sort((a, b) => b[1].at - a[1].at).slice(0, DONE_IN_MAX);
+  return Object.fromEntries(list);
+}
+
 /**
  * @typedef {Object} PlanDay  what the user marked in the popup, for one day (state)
  * @property {string} date
  * @property {string[]} parked                      "Nothing for me today"
- * @property {Record<string, { id: string, at: number }>} doneIn  "Done in another conversation"
  * @property {string[]} [dismissed]                 conversations whose suggestion was closed (✕)
  */
 
@@ -229,7 +268,7 @@ const LIVE_RANK = { waiting: 3, busy: 2, idle: 1 };
  *  - `none`: no conversation at all.
  * A ticket's conversations: its own (see {@link sessionKeys}), its
  * sub-tickets' in the post, and the one marked "Done in another
- * conversation" today (which counts as worked today).
+ * conversation" (marked today: counts as worked today).
  * @param {Object} o
  * @param {PlanItem[]} o.items
  * @param {import('./scanner.js').Session[]} o.sessions
@@ -238,12 +277,14 @@ const LIVE_RANK = { waiting: 3, busy: 2, idle: 1 };
  * @param {(file: string) => string[]|null} [o.branchesOf]
  * @param {(file: string) => string[]|null} [o.cwdsOf]
  * @param {PlanDay|null} [o.day]
+ * @param {Record<string, DoneInMark>} [o.doneIn]  from {@link doneInMarks}
  * @param {number} [o.now]
  */
 export function planStates(o) {
   const now = o.now ?? Date.now();
   const today = localDate(now);
-  const day = o.day && o.day.date === today ? o.day : { date: today, parked: [], doneIn: {} };
+  const day = o.day && o.day.date === today ? o.day : { date: today, parked: [] };
+  const doneIn = o.doneIn || {};
   const finder = keyFinder(o.projectKeys);
   /** @type {Map<string, import('./scanner.js').Session[]>} */
   const byKey = new Map();
@@ -260,7 +301,7 @@ export function planStates(o) {
   const items = o.items.map((it) => {
     const own = new Map();
     for (const k of [it.key, ...(subsOf.get(it.key) || [])]) for (const s of byKey.get(k) || []) own.set(`${s.id}|${s.projectSlug}`, s);
-    const mark = day.doneIn && day.doneIn[it.key];
+    const mark = doneIn[it.key];
     const marked = mark ? byId.get(mark.id) : null;
     if (marked) own.set(`${marked.id}|${marked.projectSlug}`, marked);
     const list = [...own.values()].sort((a, b) => b.mtime - a.mtime);
@@ -270,7 +311,7 @@ export function planStates(o) {
     let last = null;
     if (live.length) { state = 'live'; last = live[0].mtime; }
     else if (workedToday.length) { state = 'today'; last = workedToday[0].mtime; }
-    else if (marked) { state = 'today'; last = mark.at; }
+    else if (marked && localDate(mark.at) === today) { state = 'today'; last = mark.at; }
     else if (list.length) { state = 'old'; last = list[0].mtime; }
     // Resume / Switch goes to: the open one, else the newest whose folder exists.
     const target = live[0] || list.find((s) => s.cwdExists) || null;
@@ -281,6 +322,7 @@ export function planStates(o) {
       last,
       count: list.length,
       via: marked ? marked.title : null,
+      viaAt: marked ? mark.at : null,
       parked: day.parked.includes(it.key),
       target: target ? { id: target.id, slug: target.projectSlug, title: target.title, cwd: target.cwd, live: !!target.live } : null,
       sessions: list.map((s) => s.id),

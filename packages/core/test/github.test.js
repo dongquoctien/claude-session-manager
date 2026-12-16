@@ -159,12 +159,19 @@ test('open PRs: who approved, approvals a push dismissed, and what is still unan
   assert.equal(r.requested, 3);
   assert.deepEqual(r.approvedBy, ['alice']);
   assert.deepEqual(r.dismissed, { by: ['bob'], at: Date.parse(at(2, 1)) });
-  assert.deepEqual(r.toAnswer.map((c) => [c.kind, c.by, c.url]), [['comment', 'frank', 'c2'], ['review', 'carol', 'r5']], 'after my last reply; no bots, no empty or approval bodies');
-  assert.equal(r.toAnswer[1].text, 'Verdict: needs-attention. Severity x');
-  assert.equal(r.lastOtherAt, Date.parse(at(6, 3)));
+  assert.deepEqual(r.toAnswer.map((c) => [c.kind, c.by, c.url]), [['review', 'carol', 'r5']],
+    'after my last reply; no bots, no empty or approval bodies, no Conversation comments (frank c2 holds no merge)');
+  assert.equal(r.toAnswer[0].text, 'Verdict: needs-attention. Severity x');
+  assert.equal(r.lastOtherAt, Date.parse(at(6, 3)), 'a Conversation comment still counts as someone speaking');
+  // A note posted from a person's account ("nothing to fix") is not a review to answer.
+  const note = { createdAt: at(7, 1), url: 'c4', body: 'Automated pre-merge review found nothing to fix in this PR.\n<!-- review-job draft-clean -->', author: { __typename: 'User', login: 'gina' } };
+  assert.deepEqual(reviewInfo({ ...node, comments: { nodes: [...node.comments.nodes, note] } }).toAnswer.map((c) => c.url), ['r5']);
+  // My own reply in the Conversation tab answers the review before it.
+  const reply = { createdAt: at(5, 3), url: 'c5', body: 'Fixed in abc123', author: { __typename: 'User', login: 'Me' } };
+  assert.deepEqual(reviewInfo({ ...node, comments: { nodes: [...node.comments.nodes, reply] } }).toAnswer, []);
   assert.equal(reviewInfo({ ...node, reviewDecision: 'APPROVED' }).dismissed, null, 'still approved: the dismissal does not matter');
   const prs = parsePrs({ data: { search: { nodes: [{ number: 5, title: 't', url: 'u', isDraft: false, state: 'OPEN', headRefName: 'ELS-5-x', baseRefName: 'master', repository: { nameWithOwner: 'o/r' }, ...node }] } } }, ['ELS']);
-  assert.equal(prs[0].toAnswer.length, 2);
+  assert.equal(prs[0].toAnswer.length, 1);
   assert.equal(parsePrs(sample, ['ELS'])[0].toAnswer, undefined, 'closed-search nodes carry none');
 });
 

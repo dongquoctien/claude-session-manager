@@ -1203,8 +1203,24 @@ export function createTasks(ctx) {
     if (it.why === 'sessions') return `has ${it.sessions} session${it.sessions === 1 ? '' : 's'}`;
     if (it.why === 'skipped') return `a ${it.project} ticket (not listed)`;
     if (it.why === 'hidden') return 'hidden until tomorrow';
+    if (it.why === 'doneIn') {
+      const t = String(it.via || '');
+      return `done in “${t.length > 40 ? `${t.slice(0, 39)}…` : t}”`;
+    }
     if (it.why === 'started') return 'started from here';
     return '';
+  }
+
+  /** From Jira's "Not done in …": the "Done in another conversation" mark goes (Today's plan). */
+  async function notDoneIn(it) {
+    try {
+      await api('/api/plan/done-in', { method: 'POST', body: JSON.stringify({ keys: [it.key], id: null }) });
+      toast(`${it.key} is listed again`, 'ok');
+      await load();
+      ctx.rerender();
+    } catch (err) {
+      toast(`Couldn't change it: ${err.message}`, 'err');
+    }
   }
 
   /** New session dialog preset for a ticket (another folder, or no folder known yet). */
@@ -1288,6 +1304,7 @@ export function createTasks(ctx) {
     if (it.why === 'hidden') item('history', 'List it again', () => hideQueue(it, false));
     else if (!it.why) item('clock', 'Hide until tomorrow', () => hideQueue(it, true));
     if (it.why === 'sessions') item('ticket', `Show its session${it.sessions === 1 ? '' : 's'}`, () => ctx.showTask(it.key));
+    if (it.why === 'doneIn') item('unlink', `Not done in “${it.via}” · list it again`, () => notDoneIn(it));
     wrap.append(menu);
     const doc = wrap.ownerDocument;
     const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };

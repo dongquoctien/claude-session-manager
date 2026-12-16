@@ -29,6 +29,8 @@ const CHIPS = [
 const folderBase = (p) => String(p || '').split(/[\\/]+/).filter(Boolean).pop() || String(p || '');
 const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 const dayMonth = (ms) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+/** When a "Done in another conversation" mark was made: "today" or "on 15 Dec". */
+const markedWhen = (ms) => (ms && new Date(ms).toDateString() !== new Date().toDateString() ? `on ${dayMonth(ms)}` : 'today');
 
 /**
  * @param {Object} ctx  helpers from app.js (+ `tasks`)
@@ -97,7 +99,9 @@ export function createPlan(ctx) {
     const b = el('span', `pl-state ${it.state} ${cls}`);
     if (it.state === 'today') {
       b.append(icon('check'), el('span', null, `Worked ${hhmm(it.last)}`));
-      b.title = it.via ? `Marked as done in “${it.via}” today` : `A conversation of ${it.key} was active today at ${hhmm(it.last)}; it is closed now`;
+      b.title = it.via && markedWhen(it.viaAt) === 'today' && it.last === it.viaAt
+        ? `Marked as done in “${it.via}” today`
+        : `A conversation of ${it.key} was active today at ${hhmm(it.last)}; it is closed now`;
     } else if (it.state === 'old') {
       b.append(icon('clock'), el('span', null, `Last ${dayMonth(it.last)}`));
       b.title = `${it.count} conversation${it.count === 1 ? '' : 's'}, the last one active on ${new Date(it.last).toLocaleString()} — nothing today`;
@@ -158,7 +162,7 @@ export function createPlan(ctx) {
     l2.append(stateBadge(it, 'in-l2'));
     if (it.via) {
       const v = el('span', 'via', `in “${it.via}”`);
-      v.title = 'Marked as done in this conversation today';
+      v.title = `Marked as done in this conversation ${markedWhen(it.viaAt)}`;
       l2.append(v);
     }
     if (it.today) {

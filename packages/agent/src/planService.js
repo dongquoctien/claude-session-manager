@@ -13,6 +13,8 @@ import {
   cachedTyped,
   buildFirstCommand,
   parseTaskInput,
+  doneInMarks,
+  capDoneIn,
 } from '@csm/core';
 
 /** Biggest pasted list kept (characters). */
@@ -36,7 +38,8 @@ function shortPath(p) {
 /**
  * "Today's plan" for the agent: the day's list (file from the settings, or
  * the text pasted today), each ticket's state against the conversations, and
- * what the user marked in the popup today (csm-state `planDay`). Read-only
+ * what the user marked in the popup today (csm-state `planDay`) — except
+ * "Done in another conversation", kept across days (`doneIn`). Read-only
  * towards the plan file and Jira.
  * @param {{ taskService: ReturnType<typeof import('./taskService.js').createTaskService>, now?: () => number }} deps
  */
@@ -51,7 +54,6 @@ export function createPlanService(deps) {
     return {
       date: d.date,
       parked: Array.isArray(d.parked) ? d.parked.filter((k) => typeof k === 'string') : [],
-      doneIn: d.doneIn && typeof d.doneIn === 'object' ? d.doneIn : {},
       dismissed: Array.isArray(d.dismissed) ? d.dismissed.filter((k) => typeof k === 'string') : [],
       paste: d.paste && typeof d.paste.text === 'string' ? d.paste : null,
     };
@@ -61,9 +63,12 @@ export function createPlanService(deps) {
   function updateDay(fn) {
     return updateState((st) => {
       const today = localDate(now());
-      if (!st.planDay || st.planDay.date !== today) st.planDay = { date: today, parked: [], doneIn: {}, dismissed: [], paste: null };
+      if (!st.planDay || st.planDay.date !== today) {
+        // Up to 0.9.1 "Done in" lived here and went with the day: keep it.
+        if (st.planDay && st.planDay.doneIn) { st.doneIn = capDoneIn(doneInMarks(st)); }
+        st.planDay = { date: today, parked: [], dismissed: [], paste: null };
+      }
       st.planDay.parked = Array.isArray(st.planDay.parked) ? st.planDay.parked : [];
-      st.planDay.doneIn = st.planDay.doneIn && typeof st.planDay.doneIn === 'object' ? st.planDay.doneIn : {};
       st.planDay.dismissed = Array.isArray(st.planDay.dismissed) ? st.planDay.dismissed : [];
       fn(st.planDay);
     });
@@ -106,6 +111,7 @@ export function createPlanService(deps) {
       branchesOf: cachedBranches,
       cwdsOf: cachedCwds,
       day,
+      doneIn: doneInMarks(readState()),
       now: now(),
     });
     // Conversations where the user typed keys of tickets not started today
@@ -200,13 +206,22 @@ export function createPlanService(deps) {
       d.parked = d.parked.filter((k) => k !== key);
       if (on) d.parked.push(key);
     }),
-    /** "Done in another conversation": that conversation counts for these tickets today (null = undo). */
-    doneIn: (keys, id) => updateDay((d) => {
+    /**
+     * "Done in another conversation": that conversation counts for these
+     * tickets, from now on (null = undo). Kept across days: From Jira and
+     * later days' plans count it too. Today's (0.9.1) marks move along.
+     */
+    doneIn: (keys, id) => updateState((st) => {
+      const marks = doneInMarks(st);
       for (const key of [].concat(keys)) {
-        if (id) d.doneIn[key] = { id, at: now() };
-        else delete d.doneIn[key];
+        if (id) marks[key] = { id, at: now() };
+        else delete marks[key];
       }
+      st.doneIn = capDoneIn(marks);
+      if (st.planDay && typeof st.planDay === 'object') delete st.planDay.doneIn;
     }),
+    /** The marks, ticket key → { id, at }. */
+    doneInMarks: () => doneInMarks(readState()),
     /** ✕ on a suggestion: don't suggest that conversation again today. */
     dismiss: (id) => updateDay((d) => {
       if (!d.dismissed.includes(id)) d.dismissed.push(id);

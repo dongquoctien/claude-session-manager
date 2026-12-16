@@ -206,6 +206,43 @@ test('hide until tomorrow, then list it again', async () => {
   assert.equal((await api('/api/queue/hide', { method: 'POST', body: { key: 'ABC-77' } })).status, 404);
 });
 
+test('"Done in another conversation" (Today\'s plan) keeps a ticket off the queue, across days; undone from here', async () => {
+  const file = path.join(cfg, 'csm-state.json');
+  const saved = readState();
+  try {
+    // ABC-1 marked today; ABC-2 marked on another day by 0.9.1 (planDay).
+    fs.writeFileSync(file, JSON.stringify({
+      ...saved,
+      doneIn: { 'ABC-1': { id: ID.done, at: Date.now() } },
+      planDay: { date: '2000-01-01', parked: [], doneIn: { 'ABC-2': { id: ID.requests, at: Date.now() - 86400_000 } } },
+    }));
+    let q = (await api('/api/tasks')).body.queue;
+    assert.deepEqual(q.items.map((x) => x.key), []);
+    const by = Object.fromEntries(q.others.map((x) => [x.key, x]));
+    assert.equal(by['ABC-1'].why, 'doneIn');
+    assert.equal(by['ABC-1'].via, 'fix it');
+    assert.equal(by['ABC-2'].why, 'doneIn', 'the old day\'s mark still counts');
+    assert.equal(by['ABC-2'].via, 'Requests');
+
+    // Undo from From Jira: the ticket is in no plan, but it is marked.
+    assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-1'], id: null } })).status, 200);
+    assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-9'], id: null } })).status, 404, 'not marked, not in the plan');
+    assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { keys: ['ABC-1'], id: ID.done } })).status, 404, 'marking needs the plan');
+    const st = readState();
+    assert.deepEqual(Object.keys(st.doneIn), ['ABC-2'], 'the 0.9.1 mark moved to doneIn');
+    assert.equal(st.planDay.doneIn, undefined);
+    q = (await api('/api/tasks')).body.queue;
+    assert.deepEqual(q.items.map((x) => x.key), ['ABC-1']);
+
+    // A mark whose conversation is gone counts for nothing.
+    fs.writeFileSync(file, JSON.stringify({ ...readState(), doneIn: { 'ABC-2': { id: 'd0000000-0000-4000-8000-00000000dead', at: Date.now() } } }));
+    q = (await api('/api/tasks')).body.queue;
+    assert.deepEqual(q.items.map((x) => x.key), ['ABC-2', 'ABC-1']);
+  } finally {
+    fs.writeFileSync(file, JSON.stringify(saved));
+  }
+});
+
 test('a filter\'s name from its link (saved site + stored token)', async () => {
   const ok = await api(`/api/jira/filter?id=${encodeURIComponent('https://example.atlassian.net/issues/?filter=200')}`);
   assert.deepEqual(ok.body, { ok: true, id: '200', name: 'Mine overdue' });

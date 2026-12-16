@@ -155,7 +155,7 @@ test('start: only a ticket of today\'s list, the command is built by the agent (
   assert.equal(bad.status, 404);
 });
 
-test('"Nothing for me today" and "Done in another conversation" change the counts for today', async () => {
+test('"Nothing for me today" and "Done in another conversation" change the counts; the mark is kept across days', async () => {
   let r = await api('/api/plan/park', { method: 'POST', body: { key: 'ABC-3', on: true } });
   assert.equal(r.status, 200);
   r = await api('/api/plan/done-in', { method: 'POST', body: { key: 'ABC-5', id: ID.other } });
@@ -170,6 +170,9 @@ test('"Nothing for me today" and "Done in another conversation" change the count
   assert.equal(body.bySession[ID.other], 'ABC-2', 'the marked conversation shows under the top ticket');
   const st = JSON.parse(fs.readFileSync(path.join(cfg, 'csm-state.json'), 'utf8'));
   assert.equal(st.planDay.date, today());
+  assert.deepEqual(st.planDay.parked, ['ABC-3']);
+  assert.equal(st.planDay.doneIn, undefined, 'not a mark of the day');
+  assert.equal(st.doneIn['ABC-5'].id, ID.other, 'kept outside planDay');
   // refused: not in the plan, or not a scanned conversation
   assert.equal((await api('/api/plan/park', { method: 'POST', body: { key: 'ABC-4' } })).status, 404);
   assert.equal((await api('/api/plan/done-in', { method: 'POST', body: { key: 'ABC-1', id: '../../x' } })).status, 404);

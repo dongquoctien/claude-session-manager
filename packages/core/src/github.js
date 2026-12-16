@@ -30,7 +30,8 @@ const PR_FIELDS = 'number title url isDraft state headRefName baseRefName merged
  * Open PRs also bring who reviewed them and when, so the page can say what
  * still needs an answer: GitHub's reviewDecision and unresolved threads miss
  * a review whose findings are only in its summary (a real "needs-attention"
- * review stayed unanswered for days) and comments in the Conversation tab.
+ * review stayed unanswered for days). Conversation comments only tell
+ * whether the user answered and when someone last spoke.
  */
 const OPEN_QUERY = `query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
@@ -177,6 +178,13 @@ function plain(s, max = 240) {
  * on the PR after it (a reply in a thread is a review of theirs too). Bots
  * are left out. An approval's note needs no answer.
  *
+ * To answer = what stands in the way of the merge: reviews that commented or
+ * requested changes with a summary (unresolved threads are counted by the
+ * caller). A Conversation comment never does: GitHub doesn't hold a merge on
+ * one and there is nothing to resolve. A review job's "nothing to fix" note
+ * on a draft is one (posted from a person's account, so not a bot), and in
+ * 100 real PRs the only other one asked for nothing.
+ *
  * The last push = the newest force push, else the head commit's time (a
  * rebase sets it; GitHub has no time for a plain push). An approval GitHub
  * still counts but was given before it is in `approvedBefore`: a repo that
@@ -187,7 +195,7 @@ function plain(s, max = 240) {
  * @returns {{ labels: string[], requested: number, approvedBy: string[],
  *   pushedAt: number|null, approvedBefore: { by: string, at: number }[],
  *   dismissed: { by: string[], at: number|null }|null,
- *   toAnswer: { kind: 'review'|'comment', by: string, at: number, text: string, url: string }[],
+ *   toAnswer: { kind: 'review', by: string, at: number, text: string, url: string }[],
  *   lastOtherAt: number|null }}
  */
 export function reviewInfo(n) {
@@ -226,11 +234,10 @@ export function reviewInfo(n) {
   };
   const dismissedBy = [...decided].filter(([by, s]) => s === 'DISMISSED' && wasApproval(by)).map(([by]) => by);
   const dismissedAt = Math.max(0, ...events.filter((e) => dismissedBy.includes(e.review.author.login)).map((e) => time(e.createdAt) || 0));
-  const toAnswer = [
-    ...reviews.filter((r) => !mine(r) && (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') && r.body.trim() && r.at > myLast)
-      .map((r) => ({ kind: 'review', by: r.by, at: r.at, text: plain(r.body), url: r.url })),
-    ...comments.filter((c) => !mine(c) && c.at > myLast).map((c) => ({ kind: 'comment', by: c.by, at: c.at, text: plain(c.body), url: c.url })),
-  ].sort((a, b) => b.at - a.at).slice(0, 10);
+  const toAnswer = reviews
+    .filter((r) => !mine(r) && (r.state === 'COMMENTED' || r.state === 'CHANGES_REQUESTED') && r.body.trim() && r.at > myLast)
+    .map((r) => ({ kind: 'review', by: r.by, at: r.at, text: plain(r.body), url: r.url }))
+    .sort((a, b) => b.at - a.at).slice(0, 10);
   const others = [...reviews, ...comments].filter((x) => !mine(x)).map((x) => x.at);
   return {
     labels: (n.labels && Array.isArray(n.labels.nodes) ? n.labels.nodes : []).map((l) => l && l.name).filter((x) => typeof x === 'string'),
