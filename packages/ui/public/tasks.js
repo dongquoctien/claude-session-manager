@@ -37,6 +37,8 @@ export function createTasks(ctx) {
   const prRefOf = (p) => `${String(p.repo).toLowerCase()}#${p.number}`;
   /** PR details: the open PRs the user folded (true) or unfolded (false), by URL, until the page reloads. */
   const ppFolded = new Map();
+  /** After a size change inside the PR details: place it again, unless its frame is fixed (`fixPopFrame`). */
+  const refitPop = () => { if (openMenu && !openMenu.menu.dataset.fold) fitMenu(openMenu.menu); };
   /** Routine chips in the Routines row (one less in a narrow list, see CSS). */
   const ROUTINE_CHIPS = 4;
 
@@ -339,17 +341,21 @@ export function createTasks(ctx) {
         all.textContent = any ? 'Expand all' : 'Collapse all';
         all.title = any ? 'Show every PR in full' : 'Fold every PR to one line';
       };
-      const changed = () => { relabel(); if (openMenu) fitMenu(openMenu.menu); };
+      // The popup's frame is fixed while it is open (fixPopFrame): folding
+      // changes what scrolls inside it, never its size or its place.
+      const changed = relabel;
       for (const p of open) {
         const box = ppOpen(p);
         if (all) folds.push(ppFoldable(box, p, changed));
         pop.append(box);
       }
       if (all) {
+        pop.dataset.fold = '1';
         relabel();
         all.addEventListener('click', () => {
           const unfold = folds.some((x) => x.folded());
           for (const x of folds) x.set(!unfold);
+          pop.scrollTop = 0;
           changed();
         });
       }
@@ -372,7 +378,7 @@ export function createTasks(ctx) {
         show.addEventListener('click', () => {
           list.hidden = !list.hidden;
           show.lastChild.textContent = list.hidden ? 'Show' : 'Hide';
-          if (openMenu) fitMenu(openMenu.menu);
+          refitPop();
         });
         fold.append(show);
         pop.append(fold, list);
@@ -428,7 +434,12 @@ export function createTasks(ctx) {
       if (e.target.closest('a')) return;
       const folded = !body.hidden;
       ppFolded.set(key, folded);
+      // The line just clicked stays under the pointer: when it was stuck at
+      // the top of a long PR, folding puts it back in its place, above.
+      const scroller = box.closest('.pr-pop');
+      const y = top.getBoundingClientRect().top;
       set(folded);
+      if (scroller) scroller.scrollTop += top.getBoundingClientRect().top - y;
       onChange();
     });
     return { folded: () => body.hidden, set: (folded) => { ppFolded.set(key, folded); set(folded); } };
@@ -578,7 +589,7 @@ export function createTasks(ctx) {
         b.addEventListener('click', () => {
           for (const card of rest) card.hidden = false;
           b.remove();
-          if (openMenu) fitMenu(openMenu.menu);
+          refitPop();
         });
         box.append(b);
       }
@@ -728,12 +739,47 @@ export function createTasks(ctx) {
     return box;
   }
 
+  /**
+   * A PR details popup whose PRs fold: its height is fixed once, at what it
+   * needs with every PR unfolded and every comment shown (capped by its
+   * max-height), so folding / unfolding / "+N more" never resizes it — and
+   * fitMenu places it once, never flipping it above / below its chip. It
+   * used to follow its content: each fold resized it and fitMenu placed it
+   * again (above the chip it grew upward, and it could jump below it).
+   * The merged / closed list is left out: shown, it scrolls inside.
+   * The height is also kept to the room beside its chip (in the widget,
+   * the card's), or the card cut its bottom off where nothing scrolls to.
+   */
+  function fixPopFrame(pop) {
+    const shown = [...pop.querySelectorAll('[hidden]')].filter((x) => !x.classList.contains('pp-sum') && !x.closest('.pp-closed'));
+    const sums = [...pop.querySelectorAll('.pp-sum:not([hidden])')];
+    for (const x of shown) x.hidden = false;
+    for (const x of sums) x.hidden = true;
+    const cs = pop.ownerDocument.defaultView.getComputedStyle(pop);
+    const h = pop.scrollHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth); // border-box
+    for (const x of shown) x.hidden = true;
+    for (const x of sums) x.hidden = false;
+    const doc = pop.ownerDocument;
+    const win = doc.defaultView;
+    const box = doc.body.classList.contains('widget') ? doc.body.getBoundingClientRect() : { top: 0, bottom: win.innerHeight };
+    const a = pop.parentElement.getBoundingClientRect();
+    const below = box.bottom - 8 - (a.bottom + 6); // fitMenu's PAD and the 6px gap
+    const above = a.top - 6 - (box.top + 8);
+    const want = Math.min(h, parseFloat(cs.maxHeight) || h);
+    // fitMenu then opens it above the chip only when it doesn't fit below.
+    pop.style.height = `${Math.floor(Math.min(want, want > below && above > below ? above : Math.max(below, 0) || want))}px`;
+    // Each PR's top line sticks under the popup's head while its comments scroll.
+    const head = pop.querySelector('.pp-head');
+    if (head) pop.style.setProperty('--pp-head-h', `${head.offsetHeight}px`);
+  }
+
   function togglePrPop(btn, g) {
     const same = openMenu && openMenu.chip === btn;
     closeMenu();
     if (same) return;
     const menu = prPop(g);
     btn.parentElement.append(menu);
+    if (menu.dataset.fold) fixPopFrame(menu);
     btn.classList.add('open');
     btn.setAttribute('aria-expanded', 'true');
     const doc = btn.ownerDocument;

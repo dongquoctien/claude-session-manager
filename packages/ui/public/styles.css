@@ -2209,8 +2209,11 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .pp-pr + .pp-pr { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 0; }
 .pp-pr.closed { padding: 5px 8px; }
 /* Several open PRs (a task in several repos): each folds to its top line + a summary. */
-.pp-pr.fx > .pp-top { cursor: pointer; }
-.pp-pr.fx:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
+/* The frame is fixed while open (tasks.js fixPopFrame): the head and each PR's
+   top line stick, so a long PR folds from anywhere in its comments. */
+.pr-pop[data-fold] > .pp-head { position: sticky; top: -4px; z-index: 2; margin: -4px -4px 0; padding: 10px 12px 7px; background: var(--bg-elev); border-radius: var(--radius) var(--radius) 0 0; }
+.pp-pr.fx > .pp-top { position: sticky; top: calc(var(--pp-head-h, 31px) - 4px); z-index: 1; margin: -7px -8px 0; padding: 7px 8px 3px; background: var(--bg-elev); cursor: pointer; }
+.pp-pr.fx > .pp-top:hover { background: color-mix(in srgb, var(--text) 5%, var(--bg-elev)); }
 .pp-tg { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-right: -3px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--dim-2); cursor: pointer; }
 .pp-tg:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .pp-tg .icon { width: 13px; height: 13px; transition: transform .15s; }
