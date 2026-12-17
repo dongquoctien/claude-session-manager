@@ -116,6 +116,33 @@ export function createTasks(ctx) {
     return p;
   }
 
+  // ------------------------------------------------------------ in master
+  // A conversation whose work is in master: the PR to master of its task (in
+  // the repo it worked in, else every one of the task) is merged. The agent
+  // decides (sure keys only); here it is shown and filtered on.
+
+  /** The release branch's name (Task settings), "master" by default. */
+  const masterName = () => (info && info.prRules && info.prRules.master) || 'master';
+  /** The merged PR that puts this conversation's work in master, or null. */
+  const inMasterOf = (s) => (info && info.inMaster && info.inMaster[s.id]) || null;
+
+  /**
+   * The "in master" badge: outlined, so it never reads as the Jira status
+   * "Merged" (a filled pill, often meaning merged into develop).
+   * @param {{ repo: string, number: number, at: number|null, count: number }} m
+   * @param {'session'|'task'} scope
+   */
+  function inMasterBadge(m, scope) {
+    const b = el('span', 'in-master');
+    b.append(icon('git-merge'), el('span', null, `in ${masterName()}`));
+    const pr = `${m.repo.split('/').pop()} #${m.number}`;
+    const when = m.at ? `, merged ${whenLabel(m.at)}` : '';
+    b.title = scope === 'task'
+      ? `Every PR to ${masterName()} of this task is merged (${m.count === 1 ? pr : `${m.count} PRs, the last ${pr}`}${when})`
+      : `${pr} → ${masterName()}${when}. The work of this conversation is in ${masterName()}.`;
+    return b;
+  }
+
   /** Comments on an open PR not answered yet: unresolved threads + reviews / comments since the user's last reply. */
   const toAnswer = (p) => (p.unresolved || 0) + ((p.toAnswer && p.toAnswer.length) || 0);
   const isApproved = (p) => p.reviewDecision === 'APPROVED' || !!(p.isDraft && p.approvedBy && p.approvedBy.length);
@@ -638,6 +665,8 @@ export function createTasks(ctx) {
       tag.title = `Routine — started with ${s.firstCommand || 'its command'}`;
       wrap.append(tag);
     }
+    const merged = inMasterOf(s);
+    if (merged) wrap.append(inMasterBadge(merged, 'session'));
     if (t && t.source === 'multi') {
       const n = el('span', 'multi-note');
       n.append(icon('layers'), el('span', null, `${t.branchKeys} task branches · not filed`));
@@ -982,6 +1011,7 @@ export function createTasks(ctx) {
       line.append(tag);
     }
     if (issue && issue.status) line.append(pill(issue));
+    if (g.t && g.t.inMaster) line.append(inMasterBadge(g.t.inMaster, 'task'));
     // Without a Jira summary: a PR title, else a conversation title — minus
     // the key itself (a session renamed to just the key says nothing more).
     const strip = (t) => String(t || '').replace(/^[\s[(]*/, '').replace(new RegExp(`^(?:\\w+\\()?${g.rk}\\b[\\])]*[\\s:.,—–-]*`, 'i'), '').trim();
@@ -1152,6 +1182,13 @@ export function createTasks(ctx) {
     grow.append(el('b', null, `${done.length} finished task${done.length === 1 ? '' : 's'}`),
       el('span', null, ` · ${sessions} session${sessions === 1 ? '' : 's'}, ${showFinished ? 'shown below' : 'folded'}${statuses.length ? ` (${statuses.join(', ')})` : ''}`));
     if (worktrees) grow.append(el('span', null, ` · ${worktrees} worktree${worktrees === 1 ? '' : 's'} still on disk`));
+    const merged = done.reduce((n, g) => n + g.items.filter(inMasterOf).length, 0);
+    if (merged) {
+      const b = el('span', 'in-master');
+      b.append(icon('git-merge'), el('span', null, `${merged} in ${masterName()}`));
+      b.title = `${merged} of these sessions have their work in ${masterName()} (the PR to ${masterName()} is merged)`;
+      grow.append(' · ', b);
+    }
     line.append(icon('circle-check'), grow);
     const show = el('button', 'btn btn-ghost', showFinished ? 'Hide' : 'Show');
     show.type = 'button';
@@ -1208,9 +1245,25 @@ export function createTasks(ctx) {
    * the plan's ticket it counts for, not under the task it is filed under.
    * `opts.orphans`: also the groups of open PRs that need the user but have no
    * conversation here (the unfiltered list only).
-   * @param {{ plan?: { groupOf: (s: any) => string|null, order: (key: string) => number }, orphans?: boolean }} [opts]
+   * `opts.inMaster` (the "In master" filter): every group, finished ones too.
+   * @param {{ plan?: { groupOf: (s: any) => string|null, order: (key: string) => number }, orphans?: boolean, inMaster?: boolean }} [opts]
    */
   function render(list, sessions, opts = {}) {
+    if (opts.inMaster) {
+      // The "In master" filter: every group, newest first — finished ones too.
+      const groups = new Map();
+      for (const s of sessions) {
+        const k = s.task && s.task.key;
+        if (!k) continue;
+        const rk = rollupOf(k);
+        if (!groups.has(rk)) groups.set(rk, []);
+        groups.get(rk).push(s);
+      }
+      const all = [...groups.entries()].map(([rk, items]) => ({ rk, items, t: taskInfo(rk), last: Math.max(...items.map((x) => x.mtime)) }))
+        .sort((a, b) => b.last - a.last);
+      for (const g of all) list.append(taskGroup(g));
+      return;
+    }
     if (opts.plan) {
       const groups = new Map();
       for (const s of sessions) {
@@ -2603,6 +2656,11 @@ export function createTasks(ctx) {
     /** A status pill for an issue (`{ status, statusCategory }`). */
     pill,
     jiraUrl,
+    masterName,
+    /** The "In master" filter: the conversation's work is in master. */
+    matchesInMaster: (s) => !!inMasterOf(s),
+    /** Whether the "In master" filter can say anything: GitHub repos are set up. */
+    inMasterOn: () => !!(info && info.configured && info.configured.github && info.inMaster),
     /** The status pill of a task (colour from Task settings), or null. */
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },
     overlays: [$linkOverlay, $setOverlay],

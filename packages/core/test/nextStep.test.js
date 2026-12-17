@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextStep } from '../src/nextStep.js';
+import { nextStep, inMaster } from '../src/nextStep.js';
 import { normalizeSettings } from '../src/settings.js';
 
 const rules = normalizeSettings({ rules: {
@@ -104,4 +104,29 @@ test('PRs with a skipped label (e.g. VOC) get no review request steps, but comme
   assert.equal(nextStep(t({ status: 'Ready for Prod', prs: [pr({ labels: ['voc'] })] }), rules, opts), null);
   const c = { kind: 'comment', by: 'x', at: FRI, text: 'why?', url: 'u' };
   assert.equal(nextStep(t({ prs: [pr({ labels: ['VOC'], toAnswer: [c] })] }), rules, opts).id, 'feedback');
+});
+
+test('inMaster: the PRs to master of the conversation\'s repo, else of the whole task, all merged', () => {
+  const pr = (repo, number, state, base = 'main', closedAt = null) => ({ repo: `o/${repo}`, number, state, base, closedAt, url: `u${number}` });
+  const api = pr('api', 10, 'MERGED', 'main', 200);
+  const web = pr('web', 11, 'OPEN');
+  const dev = pr('api', 9, 'MERGED', 'develop', 100);
+  // The api conversation: its repo's PR is merged; the web one is still open.
+  assert.deepEqual(inMaster([api, web, dev], 'main', 'D:\\Code\\api'), { repo: 'o/api', number: 10, url: 'u10', at: 200, count: 1 });
+  assert.equal(inMaster([api, web, dev], 'main', 'D:\\Code\\web'), null, 'its repo\'s PR is open');
+  // A worktree inside the checkout, or next to it.
+  assert.equal(inMaster([api, web], 'main', 'D:\\Code\\api\\.claude\\worktree\\ABC-1-x').number, 10);
+  assert.equal(inMaster([api, web], 'main', '/home/me/api-ABC-1').number, 10);
+  assert.equal(inMaster([api, web], 'main', 'D:\\Code\\apiserver'), null, 'not the api repo: the whole task, one PR still open');
+  // A folder of no PR's repo, or no folder: the whole task.
+  assert.equal(inMaster([api, web], 'main', 'D:\\Code\\docs'), null);
+  const web2 = pr('web', 12, 'MERGED', 'main', 300);
+  assert.deepEqual(inMaster([api, web2], 'main', 'D:\\Code\\docs'), { repo: 'o/web', number: 12, url: 'u12', at: 300, count: 2 }, 'the newest of them');
+  assert.equal(inMaster([api, web2], 'main', null).count, 2);
+  // Only PRs to master count; one closed without merging is left out.
+  assert.equal(inMaster([dev], 'main', 'D:\\Code\\api'), null, 'merged into develop only');
+  assert.equal(inMaster([api, pr('api', 13, 'CLOSED')], 'main', 'D:\\Code\\api').number, 10);
+  assert.equal(inMaster([pr('api', 13, 'CLOSED')], 'main', null), null);
+  assert.equal(inMaster([], 'main', null), null);
+  assert.equal(inMaster([api], '', null), null, 'no master branch set');
 });

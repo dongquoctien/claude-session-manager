@@ -167,7 +167,7 @@ const fetchSession = (id, slug) => {
 
 let allRows = []; // flat list of session objects in DOM order (for keyboard nav)
 let activeIndex = -1;
-let activeFilter = 'all'; // 'all' | 'running' | 'fav' | 'recent' | 'plan'
+let activeFilter = 'all'; // 'all' | 'running' | 'fav' | 'recent' | 'plan' | 'master'
 let branchesLoaded = false;
 // List layout: 'folder' groups rows under a header per project; 'recent' is
 // one flat newest-first list with the folder shown on each row; 'tasks'
@@ -708,7 +708,10 @@ function render(fetched) {
   // set changes between fetches. So is Today's plan (its states come from
   // /api/plan).
   let sessions = activeFilter === 'running' ? fetched.filter((s) => liveOf(s))
-    : activeFilter === 'plan' ? fetched.filter(plan.matches) : fetched;
+    : activeFilter === 'plan' ? fetched.filter(plan.matches)
+      // So is "In master" (from /api/tasks, which comes after the list).
+      : activeFilter === 'master' ? fetched.filter(tasks.matchesInMaster) : fetched;
+  paintMasterFilter(fetched);
   // The tickets of the plan with no conversation can't show as rows: a strip says them.
   if (activeFilter === 'plan') $list.appendChild(plan.strip());
   // So is the Jira status filter: statuses arrive after the list (/api/tasks).
@@ -724,10 +727,11 @@ function render(fetched) {
     hiddenByJira = before - sessions.length;
   }
   const addHiddenLine = () => { if (hiddenByJira) $list.appendChild(jiraHiddenLine(hiddenByJira)); };
+  if (activeFilter === 'master' && sessions.length) $list.appendChild(masterStrip(sessions.length));
 
   if (sessions.length === 0) {
     // The Tasks layout still shows its "From Jira" block.
-    if (viewMode === 'tasks' && tasks.queue() && activeFilter !== 'plan') tasks.render($list, [], { orphans: showOrphans() });
+    if (viewMode === 'tasks' && tasks.queue() && activeFilter !== 'plan' && activeFilter !== 'master') tasks.render($list, [], { orphans: showOrphans() });
     $list.appendChild(el('div', 'empty', hiddenByJira
       ? 'No conversation in the Jira filters that are on.'
       : status
@@ -736,13 +740,16 @@ function render(fetched) {
           ? 'No conversation is open in a terminal right now.'
           : activeFilter === 'plan'
             ? (plan.hasList() ? 'No conversation of today\'s plan here yet.' : 'Today\'s plan has no list yet: open it to see why.')
-            : 'No conversations found.'));
+            : activeFilter === 'master'
+              ? `No conversation here has its work in ${tasks.masterName()} yet (its PR to ${tasks.masterName()} merged).`
+              : 'No conversations found.'));
     addHiddenLine();
     return;
   }
 
   if (viewMode === 'tasks') {
-    tasks.render($list, sessions, activeFilter === 'plan' ? { plan: { groupOf: plan.groupOf, order: plan.order } } : { orphans: showOrphans() });
+    tasks.render($list, sessions, activeFilter === 'plan' ? { plan: { groupOf: plan.groupOf, order: plan.order } }
+      : activeFilter === 'master' ? { inMaster: true } : { orphans: showOrphans() });
     addHiddenLine();
     updateSelectionBar();
     return;
@@ -808,6 +815,42 @@ function render(fetched) {
 }
 
 /** "N other conversations are hidden by Jira filters: …" + Show all. */
+/**
+ * The "In master" filter's strip: what the list is, and a way to clear it
+ * out — Select all turns on multi-select with these rows ticked; the
+ * selection bar's Move to trash does the rest (csm never deletes by itself).
+ */
+function masterStrip(n) {
+  const m = tasks.masterName();
+  const line = el('div', 'mg-strip');
+  line.appendChild(icon('git-merge'));
+  const g = el('span', 'grow');
+  g.append(el('b', null, `${n} conversation${n === 1 ? '' : 's'}`),
+    n === 1 ? ` whose work is in ${m}: the PR to ${m} of its task is merged. Nothing is moved by itself: select it to clear it out.`
+      : ` whose work is in ${m}: the PRs to ${m} of their tasks are merged. Nothing is moved by itself: select them to clear them out.`);
+  line.appendChild(g);
+  const b = el('button', 'btn btn-ghost', n === 1 ? 'Select it' : `Select all ${n}`);
+  b.type = 'button';
+  b.title = 'Turn on Multi-select with these conversations ticked; then Move to trash (Undo, and csm trash can restore them)';
+  b.addEventListener('click', () => {
+    if (!selectMode) setSelectMode(true);
+    selectRange(0, allRows.length - 1, true);
+    updateSelectionBar();
+  });
+  line.appendChild(b);
+  return line;
+}
+
+/** "In master" shows in the filters only once GitHub repos are set up; its count and branch name. */
+function paintMasterFilter(fetched) {
+  const on = tasks.inMasterOn();
+  for (const node of $filterbar.querySelectorAll('[data-fkey="master"]')) node.classList.toggle('fb-na', !on);
+  const m = tasks.masterName();
+  for (const node of $filterbar.querySelectorAll('.master-lbl')) node.textContent = `In ${m}`;
+  $masterFpN.textContent = on ? String(fetched.filter(tasks.matchesInMaster).length) : '';
+  FILTER_NAMES.master = `In ${m}`;
+}
+
 function jiraHiddenLine(n) {
   const line = el('div', 'hidden-by');
   line.appendChild(icon('sliders-horizontal'));
@@ -1372,11 +1415,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'branch', 'status', 'jira', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'jira', 'orphans', 'select'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
-const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', branch: 'git-branch', status: 'ticket', jira: 'ticket', orphans: 'folder', select: 'check' };
+const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', master: 'In master', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', jira: 'ticket', orphans: 'folder', select: 'check' };
 
 function loadPinned() {
   try {
@@ -1395,6 +1438,7 @@ const $filtersBtn = document.getElementById('filters-btn');
 const $filtersPop = document.getElementById('filters-pop');
 const $filtersCount = document.getElementById('filters-count');
 const $filterActive = document.getElementById('filter-active');
+const $masterFpN = document.getElementById('master-fp-n');
 const $hideOrphansPop = document.getElementById('hide-orphans-pop');
 const $selTogglePop = document.getElementById('select-toggle-pop');
 const $barFilters = [...$filterbar.querySelectorAll(':scope > [data-fkey]')];

@@ -64,7 +64,7 @@ export {
   MULTI_TASK_BRANCHES,
 } from './tasks.js';
 export { cachedBranches, cachedCwds, cachedTyped, typedText, typedKeys, MAX_KEYS_PER_PROMPT, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
-export { nextStep } from './nextStep.js';
+export { nextStep, inMaster } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
 export { fetchIssues, testJira, fetchFilter, searchFilter } from './jira.js';
 export { buildQueue, queueSessionKeys, dueLabel } from './queue.js';

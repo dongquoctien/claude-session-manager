@@ -2158,6 +2158,17 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .st-ready { color: #10261a; background: var(--ok); }               /* white on --ok was 1.97:1 */
 :root[data-theme="light"] .st-ready { color: #fff; background: var(--ok-fg); }
 .st-done { color: var(--dim-2); background: var(--bg-elev); }
+/* A conversation (or task) whose work is in master: its PR to master is merged.
+   Outlined, so it never reads as the Jira status "Merged" (a filled pill). */
+.in-master { display: inline-flex; align-items: center; gap: 3px; padding: 0 7px 0 5px; border-radius: 999px; font: 600 11px/16px -apple-system, "Segoe UI", sans-serif; color: var(--magenta-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--magenta) 65%, transparent); white-space: nowrap; flex: none; }
+.in-master .icon { width: 11px; height: 11px; flex: none; }
+.task-line .in-master { line-height: 18px; }
+.task-folded .in-master { vertical-align: 1px; }
+/* The "In master" filter: a strip on top of the list, with Select all. */
+.mg-strip { display: flex; align-items: center; gap: 9px; margin: 12px 0 6px; padding: 9px 12px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--magenta) 45%, transparent); background: color-mix(in srgb, var(--magenta) 7%, transparent); font-size: 12.5px; }
+.mg-strip > .icon { width: 15px; height: 15px; color: var(--magenta-fg); flex: none; }
+.mg-strip .grow { flex: 1 1 auto; min-width: 0; }
+.mg-strip .btn { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
 
 /* pull request chips */
 .pr-chip {
