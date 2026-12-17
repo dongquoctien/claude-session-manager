@@ -466,6 +466,17 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
     that needs the user (to answer, changes requested, approval dismissed)
     is open, the rest folded; what the user folds / unfolds is kept per PR
     URL (`ppFolded`) until the page reloads. One open PR: as before.
+  - **Its frame is fixed while open (`fixPopFrame`).** It used to follow
+    its content: every fold resized it and `fitMenu` placed it again
+    (opened above the chip it grew upward, and could flip below it) — the
+    popup jumped. Now its height is set once, at what it needs with every
+    PR unfolded, capped by its max-height and by the room beside the chip
+    (the widget card cut a taller one off, with no way to scroll to its
+    bottom); folding, "+N more" and the merged list only change what
+    scrolls inside. The head and each PR's top line are sticky, so a long
+    PR folds from anywhere in its comments, and the line clicked stays
+    under the pointer (`scrollTop` corrected). Measured: 0px frame and
+    line movement, opened above and below the chip.
 - **In master (`inMaster`, nextStep.js):** a conversation whose work
   is in master gets an outlined `in master` badge (outlined: the Jira
   status "Merged" is a filled pill and often means merged into develop),
