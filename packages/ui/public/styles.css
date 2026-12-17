@@ -2915,3 +2915,65 @@ body.widget .topbar .task-tools { flex: 1 1 0; min-width: 0; justify-content: fl
 body.widget .topbar .sync { min-width: 0; flex: 0 1 auto; }
 body.widget .topbar .sync #jira-sync-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .field-note { font-weight: 400; color: var(--dim-2); }
+
+/* ---- GitHub activity: the bell and its popup (activity.js) ---- */
+.gh-bell { position: relative; }
+.gh-bell .cnt { position: absolute; top: -5px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--info); color: #fff; font: 700 10px/16px -apple-system, "Segoe UI", sans-serif; text-align: center; box-shadow: 0 0 0 2px var(--bg); }
+.gh-bell .cnt[hidden] { display: none; }
+.gh-bell.on { background: var(--bg-row-hover); color: var(--text); }
+.topbar .gh-pop { position: absolute; right: 12px; top: calc(100% - 4px); width: 440px; max-width: calc(100% - 24px); z-index: 40; display: flex; flex-direction: column; max-height: calc(100vh - var(--topbar-h) - 16px); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, .35); text-align: left; font-size: 12.5px; line-height: 1.4; color: var(--text); }
+body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; width: auto; max-width: none; }
+.gh-pop .gp-head { display: flex; align-items: center; gap: 8px; padding: 9px 10px 6px 12px; }
+.gh-pop .gp-head > .icon { width: 15px; height: 15px; color: var(--info-fg); flex: none; }
+.gh-pop .gp-head b { font-size: 13px; }
+.gh-pop .grow { flex: 1 1 auto; min-width: 0; }
+.gh-pop .lnk { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-fg); cursor: pointer; white-space: nowrap; }
+.gh-pop .lnk:hover { text-decoration: underline; }
+.gh-pop .icon-btn { width: 26px; height: 26px; border-radius: 6px; flex: none; }
+.gh-pop .icon-btn .icon { width: 13px; height: 13px; }
+.gh-pop .gp-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 12px 8px; border-bottom: 1px solid var(--border); }
+.gh-pop .gp-tab { border: 1px solid var(--border); background: none; color: var(--text-dim); border-radius: 999px; padding: 1px 9px; font: 12px/18px -apple-system, "Segoe UI", sans-serif; cursor: pointer; }
+.gh-pop .gp-tab:hover { color: var(--text); }
+.gh-pop .gp-tab.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.gh-pop .gp-tab .n { opacity: .8; margin-left: 4px; font-weight: 700; }
+.gh-pop .gp-list { overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.gh-pop .gp-sec { padding: 8px 12px 3px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--dim-2); }
+.gh-pop .gp-empty { padding: 14px 12px; color: var(--text-dim); }
+.gh-ev { position: relative; display: flex; align-items: flex-start; gap: 9px; padding: 8px 12px 9px 14px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.gh-ev.unread::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 2px 2px 0; background: var(--info); }
+.gh-ev:not(.unread) .bd > :not(.acts) { opacity: .78; }
+.gh-ev.focus { background: color-mix(in srgb, var(--info) 9%, transparent); }
+.gh-ev .bd { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.gh-ev .ic, .nt-table .tg .ic { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+.gh-ev .ic .icon, .nt-table .tg .ic .icon { width: 13px; height: 13px; }
+.k-comment .ic { color: var(--warn-fg); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+.k-approve .ic { color: var(--ok-fg); background: color-mix(in srgb, var(--ok) 18%, transparent); }
+.k-merge .ic, .k-reviewedMerge .ic { color: var(--magenta-fg); background: color-mix(in srgb, var(--magenta) 18%, transparent); }
+.k-resolve .ic, .k-reply .ic { color: var(--info-fg); background: color-mix(in srgb, var(--info) 18%, transparent); }
+.gh-ev .t { min-width: 0; overflow-wrap: anywhere; }
+.gh-ev .t .pr { font: 11.5px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.gh-ev .t .need { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; line-height: 16px; font-weight: 600; color: var(--err-fg); background: color-mix(in srgb, var(--err) 14%, transparent); vertical-align: 1px; }
+.gh-ev .m { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--dim-2); font-size: 11.5px; }
+.gh-ev .m .key { color: var(--accent-fg); font-weight: 600; flex: none; }
+.gh-ev .m .sm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-ev .m .tm { margin-left: auto; flex: none; padding-left: 4px; }
+.gh-ev .m.sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-ev .m .in-master { margin-left: 2px; }
+.gh-ev .q { margin-top: 3px; padding: 2px 8px; border-left: 2px solid var(--border); color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gh-ev .q .lv { font-weight: 700; color: var(--err-fg); }
+.gh-ev .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 5px; }
+.gh-ev .acts .btn { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; font-size: 11.5px; white-space: nowrap; text-decoration: none; max-width: 100%; }
+.gh-ev .acts .btn span { overflow: hidden; text-overflow: ellipsis; }
+.gh-ev .acts .btn .icon { width: 12px; height: 12px; flex: none; }
+.gh-pop .gp-foot { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 10px; border-top: 1px solid var(--border); color: var(--dim-2); font-size: 11.5px; }
+.gh-pop .gp-foot .err { color: var(--err-fg); }
+.pr-chip .gh-new, .pr-sum .gh-new { width: 7px; height: 7px; border-radius: 50%; background: var(--info); margin-left: 4px; flex: none; }
+/* Task settings › GitHub activity & notifications */
+.nt-table { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 12.5px; }
+.nt-table th { text-align: left; font-weight: 600; font-size: 11px; color: var(--dim-2); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.nt-table th.c, .nt-table td.c { text-align: center; width: 84px; }
+.nt-table td { padding: 6px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); vertical-align: top; }
+.nt-table td .sub { display: block; margin: 2px 0 0 28px; color: var(--dim-2); font-size: 11.5px; }
+.nt-table td .tg { display: inline-flex; align-items: center; gap: 6px; }
+.nt-row2 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 12.5px; }
+.nt-row2 .field-input { width: 60px; }

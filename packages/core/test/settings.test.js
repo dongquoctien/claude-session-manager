@@ -163,3 +163,19 @@ test('review requests: remind after 0–10 working days (default 2); labels to l
   for (const id of ['askReview', 'askAgain', 'reapprove']) assert.equal(build(s, { kind: 'rule', id, key: 'ELS-1' }, 'ELS-1'), '/pr-post ELS-1', id);
   assert.equal(build(s, { kind: 'rule', id: 'constructor', key: 'ELS-1' }, 'ELS-1'), null);
 });
+
+test('activity: interval 1–30 minutes, a flag per kind; anything else keeps the default', () => {
+  const d = defaultSettings().activity;
+  assert.equal(d.every, 2);
+  assert.equal(d.notify.reviewedMerge, false, 'a PR you reviewed merged: listed, no notification');
+  assert.equal(d.notify.comment, true);
+  assert.equal(d.list.reviewedMerge, true);
+  const a = normalizeSettings({ activity: { every: 0.2, notify: { merge: false, comment: 'yes', nope: true }, list: { reply: false } } }).activity;
+  assert.equal(a.every, 1);
+  assert.equal(a.notify.merge, false);
+  assert.equal(a.notify.comment, true);
+  assert.equal('nope' in a.notify, false);
+  assert.equal(a.list.reply, false);
+  assert.equal(normalizeSettings({ activity: { every: 99 } }).activity.every, 30);
+  assert.equal(normalizeSettings({ activity: 'x' }).activity.every, 2);
+});

@@ -183,6 +183,7 @@
       <g id="i-grip-vertical" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></g>
       <g id="i-palette" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></g>
       <g id="i-corner-down-right" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></g>
+      <g id="i-check-check" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></g>
       <g id="i-file-code" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></g>
     </defs>
   </svg>
@@ -224,6 +225,12 @@
       <span class="task-tools">
         <button type="button" id="jira-sync" class="sync" hidden title="Jira statuses — click for Task settings">
           <svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg><span id="jira-sync-text">Jira</span>
+        </button>
+        <!-- GitHub activity on your PRs and the PRs you reviewed (activity.js);
+             hidden until GitHub repositories are set in Task settings. -->
+        <button type="button" id="gh-bell" class="icon-btn gh-bell" hidden aria-haspopup="dialog" aria-expanded="false"
+                title="GitHub activity on your PRs and the PRs you reviewed" aria-label="GitHub activity">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-bell"/></svg><span class="cnt" id="gh-bell-n" hidden>0</span>
         </button>
         <button type="button" id="task-settings" class="icon-btn" title="Task settings: Jira task keys, routines, Jira status, pull requests"
                 aria-label="Task settings">
@@ -859,6 +866,22 @@
         <div class="field-label">PRs that need no review round</div>
         <div class="pill-edit" data-list="skipPrLabels" data-placeholder="add a GitHub label"></div>
         <p class="hint">PRs with one of these labels (e.g. data fixes) get no review reminders, and no group of their own when no conversation is filed under their ticket. Comments on them still count as to answer.</p>
+      </section>
+
+      <section class="set-sec" id="set-activity-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-bell"/></svg> GitHub activity &amp; notifications</h3>
+        <p class="desc">What other people do on your PRs, and on the PRs you reviewed: the bell in the header lists it. Read with gh, as the account in <b>Pull requests of</b>. csm never comments, resolves or approves.</p>
+        <table class="nt-table">
+          <thead><tr><th>Tell me when</th><th class="c">Windows</th><th class="c">In the list</th></tr></thead>
+          <tbody id="set-act-kinds"></tbody>
+        </table>
+        <div class="nt-row2">
+          <label for="set-act-every">Check every</label>
+          <input id="set-act-every" class="field-input" type="number" min="1" max="30" step="1" />
+          <span>minutes</span>
+        </div>
+        <p class="hint">While this list or the floating button is open (nothing is checked otherwise). <b>Windows</b> = a notification from the floating button (the desktop app); several updates in one check make one notification. Always left out: bots, anything you did yourself, and PRs with a label of <b>PRs that need no review round</b> above. GitHub does not record when a thread was resolved: csm compares with its last check, so the time shown is when csm saw it. The first check only takes a snapshot: nothing from before is announced.</p>
+        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>Kept in <code>~/.claude/csm-github-activity.json</code> on this computer (the last 14 days, and what you read). Each check is one small search; the PRs are read again only when it shows a change. Comment text from other people is shown as text, never as HTML.</span></div>
       </section>
 
       <section class="set-sec" id="set-term-sec">

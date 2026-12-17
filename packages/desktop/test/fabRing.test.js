@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 // The page-side ring geometry (served to fab.html from packages/ui/public).
-import { ringArcs, badgeOf, RING_GAP, RING_MAX_SEGMENTS, RING_OFFSET, progressRing } from '../../ui/public/fabRing.js';
+import { ringArcs, badgeOf, badgeParts, RING_GAP, RING_MAX_SEGMENTS, RING_OFFSET, progressRing } from '../../ui/public/fabRing.js';
 
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 
@@ -39,6 +39,15 @@ test('badge: amber count of waiting, else open count, else empty', () => {
   assert.deepEqual(badgeOf({ waiting: 1, open: 10 }), { text: '1', wait: true });
   assert.deepEqual(badgeOf({ waiting: 0, open: 10 }), { text: '10', wait: false });
   assert.deepEqual(badgeOf({ waiting: 0, open: 0 }), { text: '', wait: false });
+});
+
+test('badgeParts: next step (icon), GitHub (bell + count, 9+), then the sessions number at the corner', () => {
+  assert.deepEqual(badgeParts({ waiting: 0, open: 3, gh: 6, next: 2 }), [
+    { kind: 'next', text: '' }, { kind: 'gh', text: '6' }, { kind: 'open', text: '3' },
+  ]);
+  assert.deepEqual(badgeParts({ waiting: 1, open: 4, gh: 12, next: 0 }), [{ kind: 'gh', text: '9+' }, { kind: 'wait', text: '1' }]);
+  assert.deepEqual(badgeParts({ waiting: 0, open: 0, gh: 0, next: 1 }), [{ kind: 'next', text: '' }]);
+  assert.deepEqual(badgeParts({ waiting: 0, open: 0 }), []);
 });
 
 test('progressRing: fills clockwise from 12 o\'clock, clamped; unknown size = empty', () => {

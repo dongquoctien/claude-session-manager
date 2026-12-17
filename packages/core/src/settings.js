@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { configDir } from './paths.js';
+import { ACTIVITY_KINDS } from './ghActivity.js';
 
 /**
  * Task settings, kept on this machine only (`~/.claude/csm-settings.json`).
@@ -71,6 +72,15 @@ const MAX_ROUTINES = 20;
  *           Windows Terminal csm opens: follow csm's theme, always one, or WT's own
  * @property {{ dark: string, light: string }} terminalSchemes  scheme names used
  * @property {PlanSettings} plan  "Today's plan": where the day's list is read from
+ * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
+ */
+
+/**
+ * @typedef {Object} ActivitySettings
+ * @property {number} every   minutes between two checks (1–30), while csm is in use
+ * @property {Record<string, boolean>} notify  per kind (ACTIVITY_KINDS): a Windows
+ *           notification from the floating button
+ * @property {Record<string, boolean>} list    per kind: shown in the GitHub activity list
  */
 
 /**
@@ -131,6 +141,11 @@ export function defaultSettings() {
     terminalColors: 'follow',
     terminalSchemes: { ...CSM_SCHEMES },
     plan: { files: [], remind: false, remindAt: '15:00', showButton: true },
+    activity: {
+      every: 2,
+      notify: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, k !== 'reviewedMerge'])),
+      list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
+    },
   };
 }
 
@@ -278,6 +293,13 @@ export function normalizeSettings(raw) {
   if (typeof pl.remind === 'boolean') out.plan.remind = pl.remind;
   if (typeof pl.remindAt === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(pl.remindAt.trim())) out.plan.remindAt = pl.remindAt.trim();
   if (typeof pl.showButton === 'boolean') out.plan.showButton = pl.showButton;
+  const ac = r.activity && typeof r.activity === 'object' ? r.activity : {};
+  const every = Number(ac.every);
+  if (Number.isFinite(every)) out.activity.every = Math.min(30, Math.max(1, Math.round(every)));
+  for (const part of ['notify', 'list']) {
+    const v = ac[part] && typeof ac[part] === 'object' ? ac[part] : {};
+    for (const k of ACTIVITY_KINDS) if (typeof v[k] === 'boolean') out.activity[part][k] = v[k];
+  }
   return out;
 }
 

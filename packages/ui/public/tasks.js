@@ -32,6 +32,9 @@ export function createTasks(ctx) {
   let loading = null;
   let showFinished = false;
   let openMenu = null;
+  /** PRs (`owner/repo#n`, lower-case) with GitHub activity not read yet (activity.js): a blue dot. */
+  let unreadPrs = new Set();
+  const prRefOf = (p) => `${String(p.repo).toLowerCase()}#${p.number}`;
   /** Routine chips in the Routines row (one less in a narrow list, see CSS). */
   const ROUTINE_CHIPS = 4;
 
@@ -194,7 +197,15 @@ export function createTasks(ctx) {
     if (p.url) { a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; }
     a.title = `${p.repo} #${p.number}: ${p.head} → ${p.base}${p.via ? `\nA PR of ${p.via}, the branch this task's conversation worked on` : ''}`;
     a.append(icon(k.icon), el('span', 'repo', prName(p)), el('span', 'base', `→ ${p.base}`), el('span', 'state', k.label));
+    if (unreadPrs.has(prRefOf(p))) a.append(newDot());
     return a;
+  }
+
+  /** GitHub activity not read yet on a PR (the bell's popup has it). */
+  function newDot() {
+    const d = el('span', 'gh-new');
+    d.title = 'New GitHub activity: see the bell';
+    return d;
   }
 
   /**
@@ -247,6 +258,7 @@ export function createTasks(ctx) {
       a.append(el('span', 'w', `· ${waits.length} wait for review`));
     }
     if (open.length && merged) a.append(el('span', 'd', `· ${merged} merged`));
+    if (prs.some((p) => unreadPrs.has(prRefOf(p)))) a.append(newDot());
     a.append(icon('chevron-down', 'cv'));
     a.title = 'Show the pull requests: state, reviews, review requests, links';
     a.addEventListener('click', (e) => { e.stopPropagation(); togglePrPop(a, g); });
@@ -1108,6 +1120,19 @@ export function createTasks(ctx) {
     } finally {
       b.disabled = false;
     }
+  }
+
+  /**
+   * GitHub activity: a comment on one of the task's PRs → its "Answer the
+   * review" step, when it has one and a conversation to run it in.
+   * @param {string|null} key
+   */
+  function feedbackStep(key) {
+    if (!key) return null;
+    const rk = rollupOf(key);
+    const t = taskInfo(rk);
+    if (!t || !t.next || t.next.id !== 'feedback' || !t.next.command || !t.runIn || !t.runIn.cwd) return null;
+    return { command: t.next.command, title: t.runIn.title, live: !!t.runIn.live, run: (b) => runStep({ t, rk }, t.next, b) };
   }
 
   function removedLine(g) {
@@ -2663,6 +2688,13 @@ export function createTasks(ctx) {
     inMasterOn: () => !!(info && info.configured && info.configured.github && info.inMaster),
     /** The status pill of a task (colour from Task settings), or null. */
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },
+    feedbackStep,
+    /** GitHub activity not read yet on these PRs; true when that changed (re-render). */
+    setUnreadPrs(set) {
+      const same = set.size === unreadPrs.size && [...set].every((r) => unreadPrs.has(r));
+      unreadPrs = set;
+      return !same;
+    },
     overlays: [$linkOverlay, $setOverlay],
     dialogOpen: () => !$linkOverlay.hidden || !$setOverlay.hidden,
     closeMenu,

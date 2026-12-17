@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { liveSessionMap, checkForUpdate, downloadInstaller, progressText, cleanDownloads } from '@csm/core';
+import { GH_KINDS, ghToastText, ghToastXml, ghBreakdown } from './ghToast.js';
 import {
   buttonWindow,
   clampButton,
@@ -145,6 +146,7 @@ export function createWidget(opts) {
       fade: prefs.fade,
       shortcut: shortcutOk ? accelLabel(prefs.shortcut) : null,
       download: downloadState(),
+      gh: ghUnread,
     };
     if (!button.isDestroyed()) button.webContents.send('widget:state', state);
     if (!peek.isDestroyed()) peek.webContents.send('widget:state', state);
@@ -331,6 +333,11 @@ export function createWidget(opts) {
       if (!r.ok) tell("Couldn't open the session", r.body.error || `HTTP ${r.status}`);
     } catch (e) { tell("Couldn't open the session", e.message); }
   }
+  /** Open the list with the GitHub activity popup (at one event), or Task settings at its section. */
+  function openActivity(d) {
+    openPanel();
+    setTimeout(() => panel.webContents.send('widget:activity', d), 120); // after the list has focused itself
+  }
   /** Open the list with Today's plan on top of it. */
   function openPlan() {
     openPanel();
@@ -499,11 +506,12 @@ export function createWidget(opts) {
     hidePeek();
     let live = new Map();
     try { live = liveSessionMap(); } catch (err) { /* registry unreadable: empty */ }
-    const [sessions, summary, settings, plan] = await Promise.all([
+    const [sessions, summary, settings, plan, gh] = await Promise.all([
       runningSessions(),
       agent('/api/tasks?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
       agent('/api/settings').then((r) => (r.ok ? r.body : null)).catch(() => null),
       agent('/api/plan?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
+      agent('/api/activity?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
     ]);
     if (button.isDestroyed()) return;
 
@@ -556,6 +564,18 @@ export function createWidget(opts) {
     } : null;
 
     const notifyOk = Notification.isSupported();
+    // GitHub activity: what other people did on the user's PRs / the PRs they reviewed.
+    const ghOn = !!(gh && gh.configured);
+    const act = settings && settings.settings ? settings.settings.activity : null;
+    const ghNotify = ghOn && act ? [
+      { type: 'separator' },
+      { label: 'GitHub', enabled: false },
+      ...GH_KINDS.map(([k, label]) => ({
+        label, type: 'checkbox', checked: act.notify[k] !== false, enabled: notifyOk, click: (mi) => setGhNotify(k, mi.checked),
+      })),
+      { type: 'separator' },
+      { label: 'Notification settings…', click: () => openActivity({ settings: true }) },
+    ] : [];
     Menu.buildFromTemplate([
       {
         label: open ? 'Close the list' : 'Open the list',
@@ -563,6 +583,7 @@ export function createWidget(opts) {
         registerAccelerator: false,
         click: toggle,
       },
+      ...(ghOn ? [{ label: gh.unread ? `GitHub activity (${gh.unread} new)…` : 'GitHub activity…', click: () => openActivity({ id: null }) }] : []),
       { type: 'separator' },
       { label: 'Switch to', submenu: switchTo },
       { label: 'Routines', enabled: routines.length > 0, submenu: routines.length ? routines : [{ label: 'None', enabled: false }] },
@@ -590,11 +611,18 @@ export function createWidget(opts) {
       { label: 'Fade while nothing needs me', type: 'checkbox', checked: prefs.fade, click: (mi) => { prefs.fade = mi.checked; savePrefs(); tellButton(); } },
       { label: 'Dock to the screen edge', type: 'checkbox', checked: prefs.dock, click: (mi) => { prefs.dock = mi.checked; applyDock(); savePosition(pos()); tellButton(); } },
       {
-        label: notifyOk ? 'Notify me when a session waits' : 'Notify me when a session waits (not supported here)',
-        type: 'checkbox',
-        checked: prefs.notify && notifyOk,
+        label: notifyOk ? 'Notify me' : 'Notify me (not supported here)',
         enabled: notifyOk,
-        click: (mi) => { prefs.notify = mi.checked; savePrefs(); watchLive(); },
+        submenu: [
+          {
+            label: 'When a session waits for me',
+            type: 'checkbox',
+            checked: prefs.notify && notifyOk,
+            enabled: notifyOk,
+            click: (mi) => { prefs.notify = mi.checked; savePrefs(); watchLive(); },
+          },
+          ...ghNotify,
+        ],
       },
       {
         label: prefs.shortcut && !shortcutOk
@@ -739,6 +767,54 @@ export function createWidget(opts) {
   }
   const remindTimer = setInterval(() => { remindTick().catch(() => {}); }, 60_000);
 
+  // --- GitHub activity: notifications + the blue dot ------------------------
+  // The agent checks GitHub when asked (this poll is what keeps it checking
+  // while only the button runs). New events of a kind switched on in Task
+  // settings → a notification each, or one for all when there are more than
+  // 3. The last one told is kept in widget.json: the first run tells nothing
+  // from before.
+  let ghUnread = 0;
+  async function ghTick() {
+    const r = await agent('/api/activity?summary=1').then((x) => (x.ok ? x.body : null)).catch(() => null);
+    if (!r) return;
+    const unread = r.configured ? Number(r.unread) || 0 : 0;
+    if (unread !== ghUnread) { ghUnread = unread; tellButton(); }
+    if (!r.configured || !r.at || !Number.isInteger(r.seq)) return;
+    if (!Number.isInteger(prefs.ghSeq) || prefs.ghSeq > r.seq) {
+      // First run, or the agent's store started over: nothing from before.
+      prefs.ghSeq = r.seq;
+      savePrefs();
+      return;
+    }
+    const fresh = (r.events || []).filter((e) => e.seq > prefs.ghSeq && e.toast && !e.read).sort((a, b) => a.seq - b.seq);
+    if (r.seq !== prefs.ghSeq) { prefs.ghSeq = r.seq; savePrefs(); }
+    if (fresh.length && Notification.isSupported()) notifyGitHub(fresh);
+  }
+  function notifyGitHub(list) {
+    if (list.length > 3) {
+      const n = new Notification({ title: `${list.length} GitHub updates`, body: `${ghBreakdown(list)} — click to see them all`, silent: true });
+      n.on('click', () => openActivity({ id: null }));
+      n.show();
+      return;
+    }
+    for (const e of list) {
+      const t = ghToastText(e);
+      const n = process.platform === 'win32'
+        ? new Notification({ toastXml: ghToastXml(t) })
+        : new Notification({ title: t.title, body: [t.body, t.sub].filter(Boolean).join('\n'), silent: true });
+      n.on('click', () => openActivity({ id: e.id }));
+      n.show();
+    }
+  }
+  async function setGhNotify(kind, on) {
+    try {
+      const r = await agent('/api/settings/activity', { method: 'POST', body: JSON.stringify({ kind, notify: on }) });
+      if (!r.ok) tell("Couldn't change the notifications", r.body.error || `HTTP ${r.status}`);
+    } catch (e) { tell("Couldn't change the notifications", e.message); }
+  }
+  ghTick().catch(() => {});
+  const ghTimer = setInterval(() => { ghTick().catch(() => {}); }, 60_000);
+
   // Where terminals opened from the list or the peek go — in physical pixels,
   // which is what the switch helper works in.
   ipcMain.handle('widget:place-rect', (e) => {
@@ -785,6 +861,7 @@ export function createWidget(opts) {
       clearInterval(watchTimer);
       clearInterval(updateTimer);
       clearInterval(remindTimer);
+      clearInterval(ghTimer);
       if (download) download.ctl.abort();
       clearTimeout(peekTimer);
       if (registered) globalShortcut.unregister(registered);
@@ -826,5 +903,6 @@ function loadPrefs(file) {
   if (['s', 'm', 'l'].includes(saved.size)) p.size = saved.size;
   for (const k of ['fade', 'dock', 'notify', 'closeOnOpen']) if (typeof saved[k] === 'boolean') p[k] = saved[k];
   if (saved.shortcut === '' || SHORTCUTS.includes(saved.shortcut)) p.shortcut = saved.shortcut;
+  if (Number.isInteger(saved.ghSeq) && saved.ghSeq >= 0) p.ghSeq = saved.ghSeq;
   return p;
 }

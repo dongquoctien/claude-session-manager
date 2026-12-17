@@ -9,8 +9,10 @@
     the shadow (PAD = 12px). Live from /api/live:
       - a ring with one segment per session that is working (green) or
         waiting for you (amber); idle ones are not drawn (fabRing.js);
-      - a badge: how many wait for you (amber), else how many are open;
-      - a green dot when a task has a next step (/api/tasks?summary=1).
+      - a badge (fabRing.js badgeParts), one part each, inner side first:
+        a task has a next step (green play icon, /api/tasks?summary=1),
+        unread GitHub activity (blue bell + count, from the app: state.gh),
+        then how many wait for you (amber), else how many are open.
     Options from the app (menu): size S/M/L, fade while nothing needs you,
     docked to a screen edge (a half tab that slides out on hover).
     Click: open / close the list (an X while open). Drag: move. Hover: the
@@ -53,42 +55,45 @@
     .open .icon-chat { opacity: 0; transform: rotate(90deg) scale(0.6); }
     .open .icon-x { opacity: 1; transform: none; }
     .ring { position: absolute; left: -7px; top: -7px; width: calc(100% + 14px); height: calc(100% + 14px); transform: rotate(-90deg); pointer-events: none; overflow: visible; transition: opacity 0.18s ease; }
+    /* One pill at the corner, its parts side by side (the sessions number
+       at the corner end); it grows over the button, never past the margin. */
     .count {
       position: absolute;
       top: -6px;
       right: -6px;
-      min-width: 20px;
+      display: flex;
       height: 20px;
-      padding: 0 5px;
-      box-sizing: border-box;
       border-radius: 10px;
-      background: #fff;
-      color: #b5532f;
+      overflow: hidden;
+      gap: 1px; /* the dividers: the pill's own colour between white parts, whichever way they run */
+      background: #ddd7d1;
       font: 700 11px/20px -apple-system, "Segoe UI", sans-serif;
-      text-align: center;
+      white-space: nowrap;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
       transition: opacity 0.16s ease;
     }
-    .count.wait { background: #f2b24d; color: #3a2604; }
-    .dock-right .count { right: auto; left: -6px; }
+    .count .part { display: inline-flex; align-items: center; justify-content: center; gap: 1px; height: 100%; padding: 0 4px; background: #fff; }
+    .count .part svg { width: 11px; height: 11px; flex: none; }
+    .count .open { min-width: 20px; padding: 0 5px; box-sizing: border-box; color: #b5532f; }
+    .count .wait { min-width: 20px; padding: 0 5px; box-sizing: border-box; background: #f2b24d; color: #3a2604; }
+    .count .gh { color: #2f6fb2; padding-right: 5px; }
+    .count .next { color: #2f8a5b; padding: 0 4px 0 5px; }
+    .count .next svg { width: 10px; height: 10px; }
+    /* Docked right: the corner is on the left, the sessions number with it. */
+    .dock-right .count { right: auto; left: -6px; flex-direction: row-reverse; }
+    /* The small button: a smaller pill, so all three parts fit its window. */
+    .fab.small .count { height: 18px; top: -5px; right: -8px; font-size: 10px; line-height: 18px; }
+    .fab.small.dock-right .count { right: auto; left: -8px; }
+    /* Docked, only the half tab shows: the pill starts in it and runs out
+       over the screen, away from the edge (else the edge cuts it off). */
+    .fab.docked.dock-right:not(:hover):not(.open) .count { left: auto; right: calc(100% - var(--size) / 2 + 2px); flex-direction: row; }
+    .fab.docked.dock-left:not(:hover):not(.open) .count { right: auto; left: calc(100% - var(--size) / 2 + 2px); flex-direction: row-reverse; }
+    .fab.small .count .part { padding: 0 2.5px; }
+    .fab.small .count .open, .fab.small .count .wait { min-width: 18px; padding: 0 3px; }
+    .fab.small .count .part svg { width: 9px; height: 9px; }
     .count:empty, .open .count { opacity: 0; }
-    .gdot {
-      position: absolute;
-      bottom: 0;
-      left: 0;
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-      background: #7fc8a0;
-      box-shadow: 0 0 0 2px #d97757;
-      opacity: 0;
-      transition: opacity 0.16s ease;
-    }
-    .dock-left .gdot { left: auto; right: 0; }
-    .actionable .gdot { opacity: 1; }
-    .open .gdot { opacity: 0; }
     @media (prefers-reduced-motion: reduce) {
-      .fab, .icon, .count, .gdot, .ring { transition: none; }
+      .fab, .icon, .count, .ring { transition: none; }
     }
   </style>
 </head>
@@ -103,11 +108,10 @@
     <svg class="icon icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
     </svg>
-    <span class="count" id="count"></span>
-    <span class="gdot"></span>
+    <span class="count" id="count" aria-hidden="true"></span>
   </div>
   <script type="module">
-    import { ringArcs, progressRing, badgeOf, RING_STROKE } from './fabRing.js';
+    import { ringArcs, progressRing, badgeParts, RING_STROKE } from './fabRing.js';
 
     const TOKEN = '%%CSM_TOKEN%%';
     const SVG = 'http://www.w3.org/2000/svg';
@@ -121,6 +125,7 @@
     let size = 56;
     let fade = false;
     let actionable = 0;
+    let gh = 0; // unread GitHub activity (from the app)
     let last = {};
     let dl = null; // an update downloading: { version, pct, text } from the app
 
@@ -164,6 +169,41 @@
       ringEl.replaceChildren(...nodes);
     }
 
+    // Lucide "play" (a task's next step) and "bell" (GitHub activity), as in the list.
+    const PART_ICON = {
+      next: ['M6 3 20 12 6 21 6 3z'],
+      gh: ['M10.268 21a2 2 0 0 0 3.464 0', 'M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326'],
+    };
+    function partIcon(kind) {
+      const svg = document.createElementNS(SVG, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', kind === 'next' ? 'currentColor' : 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2.6');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.replaceChildren(...PART_ICON[kind].map((d) => {
+        const p = document.createElementNS(SVG, 'path');
+        p.setAttribute('d', d);
+        return p;
+      }));
+      return svg;
+    }
+    /** Rebuilt only when what it shows changes (it is repainted on every live push). */
+    let badgeKey = '';
+    function paintBadge(parts) {
+      const key = JSON.stringify(parts);
+      if (key === badgeKey) return;
+      badgeKey = key;
+      count.replaceChildren(...parts.map((p) => {
+        const el = document.createElement('span');
+        el.className = `part ${p.kind}`;
+        if (PART_ICON[p.kind]) el.append(partIcon(p.kind));
+        if (p.text) el.append(p.text);
+        return el;
+      }));
+    }
+
     function paint() {
       const all = Object.values(last || {});
       const waiting = all.filter((s) => s && s.status === 'waiting').length;
@@ -171,15 +211,14 @@
       if (dl) drawProgress(dl.pct);
       else drawRing({ waiting, busy });
       fab.classList.toggle('downloading', !!dl);
-      const b = badgeOf({ waiting, open: all.length });
-      count.textContent = b.text;
-      count.classList.toggle('wait', b.wait);
-      fab.classList.toggle('actionable', actionable > 0);
-      fab.classList.toggle('faded', fade && !waiting && !actionable && !dl);
+      paintBadge(badgeParts({ waiting, open: all.length, gh, next: actionable }));
+      fab.classList.toggle('small', size < 50);
+      fab.classList.toggle('faded', fade && !waiting && !actionable && !gh && !dl);
       const parts = [`${all.length} open`];
       if (waiting) parts.push(`${waiting} waiting for you`);
       if (busy) parts.push(`${busy} working`);
       if (actionable) parts.push(`${actionable} task${actionable === 1 ? '' : 's'} with a next step`);
+      if (gh) parts.push(`${gh} new on GitHub`);
       const tip = open ? 'Close the list' : `${parts.join(' · ')} — click to open, drag to move, right-click for more`;
       fab.title = dl ? `Downloading version ${dl.version}: ${dl.text}\n${tip}` : tip;
     }
@@ -212,6 +251,7 @@
         }
         fade = !!s.fade;
         dl = s.download || null;
+        gh = Number(s.gh) || 0;
         fab.classList.toggle('open', open);
         fab.classList.toggle('docked', !!s.docked);
         fab.classList.toggle('dock-left', s.docked === 'left');
