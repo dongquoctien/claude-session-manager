@@ -1,6 +1,6 @@
 {
   "name": "@csm/agent",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "private": true,
   "description": "csm local agent — serves the web UI and bridges browser -> filesystem/terminal.",
   "type": "module",
@@ -12,7 +12,7 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@csm/core": "0.9.3",
-    "@csm/ui": "0.9.3"
+    "@csm/core": "0.9.4",
+    "@csm/ui": "0.9.4"
   }
 }
