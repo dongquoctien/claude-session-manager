@@ -57,6 +57,24 @@ export function badgeOf(n) {
 }
 
 /**
+ * The badge's parts, inner side first (the sessions number sits at the
+ * button's corner): a task with a next step (icon only — the count is in the
+ * tooltip), unread GitHub activity (bell + count, 9+ above 9), then the
+ * sessions number of `badgeOf`. They used to be two loose dots on the
+ * button, which said nothing about what they meant.
+ * @param {{ waiting: number, open: number, gh?: number, next?: number }} n
+ * @returns {{ kind: 'next'|'gh'|'wait'|'open', text: string }[]}
+ */
+export function badgeParts(n) {
+  const out = [];
+  if (n.next > 0) out.push({ kind: 'next', text: '' });
+  if (n.gh > 0) out.push({ kind: 'gh', text: n.gh > 9 ? '9+' : String(n.gh) });
+  const b = badgeOf(n);
+  if (b.text) out.push({ kind: b.wait ? 'wait' : 'open', text: b.text });
+  return out;
+}
+
+/**
  * The ring while an update downloads: one arc from 12 o'clock that fills up
  * clockwise (same circle as the status ring, which it replaces meanwhile).
  * @param {number|null} pct  0..1, null = size unknown (no arc, just the track)

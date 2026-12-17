@@ -141,8 +141,11 @@ export function createTaskService(deps = {}) {
     return jira.running;
   }
 
-  /** @param {import('@csm/core').Settings} settings */
-  function refreshPrs(settings) {
+  /**
+   * @param {import('@csm/core').Settings} settings
+   * @param {number} [first]  open PRs to ask for (default 100: the search's cost grows with it)
+   */
+  function refreshPrs(settings, first) {
     if (prs.running) return prs.running;
     prs.running = (async () => {
       try {
@@ -150,7 +153,7 @@ export function createTaskService(deps = {}) {
         // A failed fetch keeps the last list (none would invent "no PR yet"
         // steps); the page says how old it is.
         const login = settings.githubLogin || null;
-        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login });
+        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login, ...(first ? { first } : {}) });
         if (r.ok) { prs.list = r.prs; prs.error = null; prs.okAt = now(); prs.login = login; } else prs.error = r.error || 'gh failed';
         prs.at = now();
         prs.openAt = now();
@@ -167,8 +170,9 @@ export function createTaskService(deps = {}) {
    * instead of up to `refreshMinutes` later. A PR that is no longer open was
    * merged or closed: then everything is read again.
    * @param {import('@csm/core').Settings} settings
+   * @param {number} [first]  open PRs to ask for (default 100)
    */
-  function refreshOpenPrs(settings) {
+  function refreshOpenPrs(settings, first) {
     if (prs.running) return prs.running;
     if (!settings.githubRepos.length || !prs.okAt || now() - prs.openAt < OPEN_PR_REFRESH_MS) return null;
     prs.openAt = now();
@@ -176,7 +180,7 @@ export function createTaskService(deps = {}) {
       try {
         const login = settings.githubLogin || null;
         if ((prs.login || null) !== login) return true;
-        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login, openOnly: true });
+        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login, openOnly: true, ...(first ? { first } : {}) });
         if (!r.ok) return false;
         const nowOpen = new Set(r.prs.map((p) => prRef(p.repo, p.number)));
         const wereOpen = prs.list.filter((p) => p.state === 'OPEN');
@@ -190,9 +194,27 @@ export function createTaskService(deps = {}) {
     })();
     prs.running = open.then((full) => {
       prs.running = null;
-      return full ? refreshPrs(settings) : undefined;
+      return full ? refreshPrs(settings, first) : undefined;
     });
     return prs.running;
+  }
+
+  /**
+   * GitHub activity (activityService.js) after its cheap probe: `full` = one
+   * of the user's open PRs is no longer open (merged or closed): everything
+   * again; `open` = something changed on the open ones: those again. Both
+   * ask for `first` open PRs (what the user has + a few) instead of 100:
+   * 56 rate-limit points instead of 208. The list as held otherwise.
+   * @param {import('@csm/core').Settings} settings
+   * @param {{ full?: boolean, open?: boolean, first?: number }} [opts]
+   * @returns {Promise<{ list: any[], okAt: number, error: string|null, login: string|null }>}
+   */
+  async function prsForActivity(settings, opts = {}) {
+    if (settings.githubRepos.length) {
+      if (opts.full || !prs.okAt) await refreshPrs(settings, opts.first);
+      else if (opts.open) await refreshOpenPrs(settings, opts.first);
+    }
+    return { list: prs.list, okAt: prs.okAt, error: prs.error, login: prs.login };
   }
 
   /** The user's open PR `repo#number` as last read (null when not open / not theirs). */
@@ -670,6 +692,7 @@ export function createTaskService(deps = {}) {
     statusOf,
     githubStatus,
     openPr,
+    prsForActivity,
     queueTicket,
     resumeTarget,
     startFolder,

@@ -57,9 +57,11 @@ import {
   appendReviewLog,
   reviewLogStats,
   prRef,
+  ACTIVITY_KINDS,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
 import { createPlanService } from './planService.js';
+import { createActivityService } from './activityService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 
@@ -105,6 +107,11 @@ const MIME = {
  *  - /api/terminal/tabbar takes only `follow` (true / false): it edits the
  *    `theme` of Windows Terminal's own settings.json files, found here —
  *    no path comes from the request
+ *  - GitHub activity: GET only toward GitHub (gh api graphql searches, the
+ *    same account and token rules as the PRs); /api/activity/read only marks
+ *    events already in the list (by id) or all of them;
+ *    /api/settings/activity changes one kind's flags or the interval.
+ *    Comment text from other people goes to the page as text only
  *
  * @param {Object} [opts]
  * @param {string} [opts.token]  override token (testing)
@@ -120,6 +127,7 @@ export function createServer(opts = {}) {
   const liveHub = createLiveHub(opts.live);
   const taskService = opts.taskService || createTaskService(opts.taskDeps);
   const planService = createPlanService({ taskService, now: opts.planNow });
+  const activity = createActivityService({ taskService, ...(opts.activityDeps || {}) });
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
@@ -318,6 +326,28 @@ export function createServer(opts = {}) {
           return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
         return send(res, 200, data);
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/activity') {
+        // GitHub activity (bell, floating button). Asking is what keeps it
+        // checked: a check runs when the last one is older than the interval.
+        const settings = readSettings();
+        activity.maybeCheck(settings);
+        return send(res, 200, activity.view(settings, { summary: url.searchParams.get('summary') === '1' }));
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/activity/check') {
+        // "Check now" (the popup's footer): at most every 15 seconds.
+        const settings = readSettings();
+        await activity.checkSoon(settings);
+        return send(res, 200, activity.view(settings));
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/activity/read') {
+        const body = (await readJson(req)) || {};
+        await activity.markRead({ ids: Array.isArray(body.ids) ? body.ids : [], all: body.all === true });
+        const v = activity.view(readSettings(), { summary: true });
+        return send(res, 200, { ok: true, unread: v.unread });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/pr/asked') {
@@ -698,6 +728,24 @@ export function createServer(opts = {}) {
         if (!TERMINAL_COLORS.includes(body.terminalColors)) return send(res, 400, { error: `terminalColors must be ${TERMINAL_COLORS.join(', ')}` });
         const saved = await writeSettings({ ...readSettings(), terminalColors: body.terminalColors });
         return send(res, 200, { ok: true, terminalColors: saved.terminalColors });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/settings/activity') {
+        // The floating button's Notify me menu: one kind's flags, or the interval.
+        const body = (await readJson(req)) || {};
+        const cur = readSettings();
+        const a = JSON.parse(JSON.stringify(cur.activity));
+        if (body.kind !== undefined) {
+          if (!ACTIVITY_KINDS.includes(body.kind)) return send(res, 400, { error: `kind must be ${ACTIVITY_KINDS.join(', ')}` });
+          for (const part of ['notify', 'list']) if (typeof body[part] === 'boolean') a[part][body.kind] = body[part];
+        }
+        if (body.every !== undefined) {
+          const n = Number(body.every);
+          if (!Number.isInteger(n) || n < 1 || n > 30) return send(res, 400, { error: 'every must be a whole number of minutes from 1 to 30' });
+          a.every = n;
+        }
+        const saved = await writeSettings({ ...cur, activity: a });
+        return send(res, 200, { ok: true, activity: saved.activity });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/settings/jira-token') {

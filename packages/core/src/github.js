@@ -24,7 +24,7 @@ import { keyFinder, findKey } from './tasks.js';
  * token stays in memory for the searches; never written, logged or returned.
  */
 
-const PR_FIELDS = 'number title url isDraft state headRefName baseRefName mergedAt closedAt repository { nameWithOwner }';
+const PR_FIELDS = 'number title url isDraft state headRefName baseRefName mergedAt closedAt mergedBy { login } repository { nameWithOwner }';
 
 /**
  * Open PRs also bring who reviewed them and when, so the page can say what
@@ -35,8 +35,8 @@ const PR_FIELDS = 'number title url isDraft state headRefName baseRefName merged
  * first comment (the finding, and the review it came with) and its last one
  * (the reply).
  */
-const OPEN_QUERY = `query($q: String!) {
-  search(query: $q, type: ISSUE, first: 100) {
+const OPEN_QUERY = `query($q: String!, $n: Int!) {
+  search(query: $q, type: ISSUE, first: $n) {
     nodes { ... on PullRequest { ${PR_FIELDS} reviewDecision
       author { login }
       labels(first: 20) { nodes { name } }
@@ -58,6 +58,46 @@ const CLOSED_QUERY = `query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { ${PR_FIELDS} } }
   }
+}`;
+
+/**
+ * Other people's PRs the user reviewed (GitHub activity): every review
+ * thread with its comments (who wrote what, so a reply after the user's
+ * comment and a thread of theirs resolved by someone else can be told), the
+ * commit of the user's last review (for "Changes since your review").
+ */
+const REVIEWED_QUERY = `query($q: String!, $n: Int!) {
+  viewer { login }
+  search(query: $q, type: ISSUE, first: $n) {
+    nodes { ... on PullRequest { ${PR_FIELDS} headRefOid
+      author { login }
+      labels(first: 20) { nodes { name } }
+      reviews(last: 30) { nodes { submittedAt author { login } commit { oid } } }
+      reviewThreads(first: 100) { nodes { isResolved path line originalLine resolvedBy { login }
+        comments(first: 30) { nodes { createdAt url body author { __typename login } } } } }
+    } }
+  }
+}`;
+
+/**
+ * GitHub activity, polled every few minutes: has anything changed on the
+ * user's open PRs or the ones they reviewed? GitHub's rate limit is 5,000
+ * points an hour per account, and OPEN_QUERY costs 208 (100 PRs × 100
+ * threads × 2 comment lists, measured with rateLimit(dryRun)): every 2
+ * minutes it alone would be 6,240. This one costs ~4: per PR only counts and
+ * the head commit (a reply in a thread is a review of its own, so it moves
+ * the review count; a resolved thread moves the resolved count). The full
+ * queries run only for what changed.
+ */
+const PROBE_QUERY = `query($mine: String!, $rev: String!, $revMerged: String!) {
+  viewer { login }
+  mine: search(query: $mine, type: ISSUE, first: 100) { issueCount nodes { ...Fp } }
+  rev: search(query: $rev, type: ISSUE, first: 50) { issueCount nodes { ...Fp } }
+  revMerged: search(query: $revMerged, type: ISSUE, first: 50) { nodes { ... on PullRequest { number state repository { nameWithOwner } } } }
+}
+fragment Fp on PullRequest { number state isDraft headRefOid reviewDecision repository { nameWithOwner }
+  reviews(last: 1) { totalCount } comments(last: 1) { totalCount }
+  reviewThreads(first: 100) { totalCount nodes { isResolved } }
 }`;
 
 /** GitHub search stops at 1,000 results = 10 pages of 100 (per repo here). */
@@ -159,6 +199,7 @@ export function parsePrs(data, projectKeys) {
       unresolved: threads.filter((t) => t && t.isResolved === false).length,
       key: findKey(n.headRefName, finder) || findKey(n.title, finder),
       ...(n.mergedAt || n.closedAt ? { closedAt: time(n.mergedAt) || time(n.closedAt) } : {}),
+      ...(n.state === 'MERGED' ? { mergedBy: (n.mergedBy && n.mergedBy.login) || null } : {}),
       ...(n.reviews || n.comments ? reviewInfo(n) : {}),
     });
   }
@@ -197,6 +238,7 @@ function plain(s, max = 240) {
  * whatever changed.
  * @param {*} n  a PullRequest node of OPEN_QUERY
  * @returns {{ labels: string[], requested: number, approvedBy: string[],
+ *   approvals: { by: string, at: number, url: string }[],
  *   pushedAt: number|null, approvedBefore: { by: string, at: number }[],
  *   dismissed: { by: string[], at: number|null }|null,
  *   toAnswer: { kind: 'review', by: string, at: number, text: string, url: string }[],
@@ -222,6 +264,8 @@ export function reviewInfo(n) {
     if (!mine(r) && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) { decided.set(r.by, r.state); decidedAt.set(r.by, r.at); }
   }
   const approvedBy = [...decided].filter(([, s]) => s === 'APPROVED').map(([by]) => by);
+  // Every approval given (GitHub activity: who approved when), oldest first.
+  const approvals = reviews.filter((r) => !mine(r) && r.state === 'APPROVED').map((r) => ({ by: r.by, at: r.at, url: r.url }));
   const nodes = (x) => (x && Array.isArray(x.nodes) ? x.nodes : []);
   const pushTimes = [
     ...nodes(n.pushes).map((e) => e && time(e.createdAt)),
@@ -247,6 +291,7 @@ export function reviewInfo(n) {
     labels: (n.labels && Array.isArray(n.labels.nodes) ? n.labels.nodes : []).map((l) => l && l.name).filter((x) => typeof x === 'string'),
     requested: (n.reviewRequests && Number(n.reviewRequests.totalCount)) || 0,
     approvedBy,
+    approvals,
     pushedAt,
     approvedBefore,
     dismissed: dismissedBy.length && n.reviewDecision !== 'APPROVED' ? { by: dismissedBy, at: dismissedAt || null } : null,
@@ -349,9 +394,10 @@ function discussionOf(n, o) {
       reply: count > 1 && last && last.url !== first.url ? { by: (last.author && last.author.login) || 'ghost', at: time(last.createdAt), url: last.url || '' } : null,
       replies: Math.max(0, count - 1),
     };
-    const parent = !isBot(first.author) && first.pullRequestReview && byReview.get(first.pullRequestReview.url);
+    const bot = isBot(first.author);
+    const parent = !bot && first.pullRequestReview && byReview.get(first.pullRequestReview.url);
     if (parent) parent.threads.push(thread);
-    else items.push({ ...thread, threads: undefined });
+    else items.push({ ...thread, threads: undefined, ...(bot ? { bot: true } : {}) });
   }
   for (const it of items) {
     if (it.threads) it.threads.sort((a, b) => a.at - b.at);
@@ -362,41 +408,67 @@ function discussionOf(n, o) {
   return items.sort((a, b) => b.at - a.at).filter((it) => it.blocking || rest++ < MAX_DISCUSSION);
 }
 
+/** A repo as `owner/name` (nothing that could be read as another search qualifier). */
+const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** `owner/name#number`, lower-case: the same as reviewLog.js `prRef`. */
+const refOf = (repo, number) => `${String(repo).toLowerCase()}#${Number(number)}`;
+/** A search's page size: a whole number from 1 to 100. */
+const pageSize = (v, dflt) => (Number.isInteger(v) ? Math.min(100, Math.max(1, v)) : dflt);
+
+/**
+ * What every search needs: the repos (checked), the account to run as and
+ * its environment (GH_TOKEN of `login`; null = gh's active account), and
+ * `ask` = one `gh api graphql` call. `error` when gh has no sign-in for
+ * `login`. Text variables go as `-f` (never parsed), numbers as `-F`.
+ * @param {{ repos?: string[], login?: string|null }} opts
+ */
+async function ghSession(opts, deps) {
+  const repos = (opts.repos || []).filter((r) => REPO_NAME_RE.test(r));
+  const login = opts.login && GH_LOGIN_RE.test(opts.login) ? opts.login : null;
+  let env = null;
+  if (repos.length && login) {
+    env = await envFor(login, deps);
+    if (!env) return { repos, login, env: null, ask: null, scope: '', error: `gh is not signed in as ${login}: run gh auth login and sign in as ${login}` };
+  }
+  /** @param {string} query @param {Record<string, string|number|null|undefined>} vars */
+  const ask = async (query, vars) => {
+    const args = ['api', 'graphql', '-f', `query=${query}`];
+    for (const [k, v] of Object.entries(vars)) {
+      if (v == null) continue;
+      args.push(typeof v === 'number' ? '-F' : '-f', `${k}=${v}`);
+    }
+    const r = await runGh(args, deps, env);
+    if (!r.ok) throw new Error(r.error || 'gh failed');
+    try { return JSON.parse(r.stdout); } catch { throw new Error('gh returned something unexpected'); }
+  };
+  return { repos, login, env, ask, scope: repos.map((r) => `repo:${r}`).join(' '), error: null };
+}
+
 /**
  * The user's PRs in these repos: every open one, plus the closed / merged
  * ones updated in the last `days` days. All or nothing: if a page fails the
  * caller keeps what it had (a partial list would invent "no PR yet" steps).
  * With `login`, the PRs of that gh account whatever the active one is
  * (signedOut when gh has no sign-in for it). `openOnly`: just the open ones
- * (one search: what changes right after a PR command ran).
- * @param {{ repos: string[], projectKeys: string[], days?: number, login?: string|null, openOnly?: boolean }} opts
+ * (one search: what changes right after a PR command ran). `first`: how
+ * many open PRs to ask for (default 100; the cost of the open search grows
+ * with it — GitHub activity asks for what the user has + a few).
+ * @param {{ repos: string[], projectKeys: string[], days?: number, login?: string|null, openOnly?: boolean, first?: number }} opts
  * @returns {Promise<{ ok: boolean, prs: ReturnType<typeof parsePrs>, login?: string, signedOut?: boolean, error?: string }>}
  */
 export async function fetchMyPrs(opts, deps = {}) {
-  const repos = (opts.repos || []).filter((r) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r));
-  if (!repos.length) return { ok: true, prs: [] };
-  const login = opts.login && GH_LOGIN_RE.test(opts.login) ? opts.login : null;
-  let env = null;
-  if (login) {
-    env = await envFor(login, deps);
-    if (!env) return { ok: false, prs: [], login, signedOut: true, error: `gh is not signed in as ${login}: run gh auth login and sign in as ${login}` };
-  }
+  const s = await ghSession(opts, deps);
+  if (!s.repos.length) return { ok: true, prs: [] };
+  const login = s.login;
+  if (s.error) return { ok: false, prs: [], login, signedOut: true, error: s.error };
   const keys = opts.projectKeys || [];
-  const scope = repos.map((r) => `repo:${r}`).join(' ');
   const since = new Date(Date.now() - (opts.days || 60) * 86400_000).toISOString().slice(0, 10);
-  const ask = async (query, q, after) => {
-    const args = ['api', 'graphql', '-f', `query=${query}`, '-f', `q=${q}`];
-    if (after) args.push('-f', `after=${after}`);
-    const r = await runGh(args, deps, env);
-    if (!r.ok) throw new Error(r.error || 'gh failed');
-    try { return JSON.parse(r.stdout); } catch { throw new Error('gh returned something unexpected'); }
-  };
   try {
     const closedIn = async (repo) => {
       const out = [];
       let after = null;
       for (let page = 0; page < MAX_PAGES; page++) {
-        const data = await ask(CLOSED_QUERY, `is:pr is:closed author:@me updated:>=${since} sort:updated-desc repo:${repo}`, after);
+        const data = await s.ask(CLOSED_QUERY, { q: `is:pr is:closed author:@me updated:>=${since} sort:updated-desc repo:${repo}`, after });
         out.push(...parsePrs(data, keys));
         const info = data && data.data && data.data.search && data.data.search.pageInfo;
         if (!info || !info.hasNextPage || !info.endCursor) break;
@@ -405,11 +477,179 @@ export async function fetchMyPrs(opts, deps = {}) {
       return out;
     };
     const [open, ...closed] = await Promise.all([
-      ask(OPEN_QUERY, `is:pr is:open author:@me ${scope}`).then((d) => parsePrs(d, keys)),
-      ...(opts.openOnly ? [] : repos.map(closedIn)),
+      s.ask(OPEN_QUERY, { q: `is:pr is:open author:@me ${s.scope}`, n: pageSize(opts.first, 100) }).then((d) => parsePrs(d, keys)),
+      ...(opts.openOnly ? [] : s.repos.map(closedIn)),
     ]);
     return { ok: true, prs: open.concat(...closed), ...(login ? { login } : {}) };
   } catch (err) {
     return { ok: false, prs: [], ...(login ? { login } : {}), error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * @typedef {Object} ReviewedThread  a review thread of a PR the user reviewed
+ * @property {string} id         its first comment's URL (stable, unique)
+ * @property {string} url
+ * @property {string} path
+ * @property {string} loc        "File.java:155"
+ * @property {boolean} resolved
+ * @property {string|null} resolvedBy
+ * @property {{ by: string, bot: boolean, at: number, url: string, text: string }[]} comments  oldest first
+ */
+
+/**
+ * @typedef {Object} ReviewedPr  another person's PR the user reviewed
+ * @property {string} repo
+ * @property {number} number
+ * @property {string} title
+ * @property {string} url
+ * @property {string} base
+ * @property {string} head
+ * @property {boolean} isDraft
+ * @property {string} state       OPEN | MERGED
+ * @property {string|null} key
+ * @property {string|null} author
+ * @property {string[]} labels
+ * @property {number} [closedAt]
+ * @property {string|null} [mergedBy]
+ * @property {string|null} headSha
+ * @property {string|null} myReviewSha  the commit the user's last review was on
+ * @property {ReviewedThread[]} threads
+ */
+
+/**
+ * Parse REVIEWED_QUERY's answer. `me` = the account it ran as (viewer).
+ * @param {*} data
+ * @param {string[]} projectKeys
+ * @returns {{ me: string|null, prs: ReviewedPr[] }}
+ */
+export function parseReviewedPrs(data, projectKeys) {
+  const finder = keyFinder(projectKeys);
+  const root = (data && data.data) || {};
+  const me = root.viewer && typeof root.viewer.login === 'string' ? root.viewer.login : null;
+  const lcMe = String(me || '').toLowerCase();
+  const nodes = (x) => (x && Array.isArray(x.nodes) ? x.nodes : []);
+  const time = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? t : null; };
+  const isBot = (a) => !a || a.__typename === 'Bot' || /\[bot\]$/i.test(a.login || '');
+  const prs = [];
+  for (const n of nodes(root.search)) {
+    if (!n || typeof n.number !== 'number' || !n.repository) continue;
+    const myReviews = nodes(n.reviews)
+      .filter((r) => r && r.author && String(r.author.login).toLowerCase() === lcMe && r.commit && r.commit.oid && time(r.submittedAt) != null)
+      .sort((a, b) => time(a.submittedAt) - time(b.submittedAt));
+    const threads = [];
+    for (const t of nodes(n.reviewThreads)) {
+      const comments = nodes(t && t.comments)
+        .filter((c) => c && time(c.createdAt) != null)
+        .map((c) => ({ by: (c.author && c.author.login) || 'ghost', bot: isBot(c.author), at: time(c.createdAt), url: c.url || '', text: plain(c.body) }));
+      if (!comments.length || !comments[0].url) continue;
+      const path = String(t.path || '');
+      const line = t.line ?? t.originalLine;
+      threads.push({
+        id: comments[0].url,
+        url: comments[0].url,
+        path,
+        loc: `${path.split('/').pop()}${line ? `:${line}` : ''}`,
+        resolved: !!t.isResolved,
+        resolvedBy: (t.resolvedBy && t.resolvedBy.login) || null,
+        comments,
+      });
+    }
+    prs.push({
+      repo: n.repository.nameWithOwner,
+      number: n.number,
+      title: n.title || '',
+      url: n.url || '',
+      base: n.baseRefName || '',
+      head: n.headRefName || '',
+      isDraft: !!n.isDraft,
+      state: n.state || 'OPEN',
+      key: findKey(n.headRefName, finder) || findKey(n.title, finder),
+      author: (n.author && n.author.login) || null,
+      labels: nodes(n.labels).map((l) => l && l.name).filter((x) => typeof x === 'string'),
+      ...(n.mergedAt || n.closedAt ? { closedAt: time(n.mergedAt) || time(n.closedAt) } : {}),
+      ...(n.state === 'MERGED' ? { mergedBy: (n.mergedBy && n.mergedBy.login) || null } : {}),
+      headSha: n.headRefOid || null,
+      myReviewSha: myReviews.length ? myReviews[myReviews.length - 1].commit.oid : null,
+      threads,
+    });
+  }
+  return { me, prs };
+}
+
+/**
+ * Other people's PRs the user reviewed in these repos (GitHub activity): the
+ * open ones, and the ones merged in the last `mergedDays` days (a thread of
+ * the user's is often resolved right before the merge). Same account rules
+ * as fetchMyPrs.
+ * @param {{ repos: string[], projectKeys: string[], login?: string|null, mergedDays?: number, first?: number }} opts
+ * @returns {Promise<{ ok: boolean, me: string|null, prs: ReviewedPr[], signedOut?: boolean, error?: string }>}
+ */
+export async function fetchReviewedPrs(opts, deps = {}) {
+  const s = await ghSession(opts, deps);
+  if (!s.repos.length) return { ok: true, me: null, prs: [] };
+  if (s.error) return { ok: false, me: null, prs: [], signedOut: true, error: s.error };
+  const keys = opts.projectKeys || [];
+  const since = new Date(Date.now() - (opts.mergedDays || 3) * 86400_000).toISOString().slice(0, 10);
+  try {
+    const [open, merged] = await Promise.all([
+      s.ask(REVIEWED_QUERY, { q: `is:pr is:open reviewed-by:@me -author:@me sort:updated-desc ${s.scope}`, n: pageSize(opts.first, 30) }),
+      s.ask(REVIEWED_QUERY, { q: `is:pr is:merged reviewed-by:@me -author:@me merged:>=${since} sort:updated-desc ${s.scope}`, n: 30 }),
+    ]);
+    const a = parseReviewedPrs(open, keys);
+    const b = parseReviewedPrs(merged, keys);
+    return { ok: true, me: a.me || b.me, prs: a.prs.concat(b.prs) };
+  } catch (err) {
+    return { ok: false, me: null, prs: [], error: String(err && err.message ? err.message : err) };
+  }
+}
+
+/**
+ * PROBE_QUERY's answer: per PR a fingerprint that changes when something
+ * happens on it (state, draft, head commit, review decision, number of
+ * reviews / comments / threads / resolved threads).
+ * @param {*} data
+ * @returns {{ me: string|null, mine: Record<string, string>, mineCount: number,
+ *   rev: Record<string, string>, revCount: number, revMerged: string[] }}
+ */
+export function parseProbe(data) {
+  const root = (data && data.data) || {};
+  const nodes = (x) => (x && Array.isArray(x.nodes) ? x.nodes : []);
+  const count = (x) => (x && Number(x.totalCount)) || 0;
+  const ok = (n) => n && typeof n.number === 'number' && n.repository && typeof n.repository.nameWithOwner === 'string';
+  const fp = (n) => [n.state, n.isDraft ? 'draft' : '', n.headRefOid || '', n.reviewDecision || '',
+    count(n.reviews), count(n.comments), count(n.reviewThreads), nodes(n.reviewThreads).filter((t) => t && t.isResolved).length].join('|');
+  const map = (s) => Object.fromEntries(nodes(s).filter(ok).map((n) => [refOf(n.repository.nameWithOwner, n.number), fp(n)]));
+  return {
+    me: root.viewer && typeof root.viewer.login === 'string' ? root.viewer.login : null,
+    mine: map(root.mine),
+    mineCount: (root.mine && Number(root.mine.issueCount)) || 0,
+    rev: map(root.rev),
+    revCount: (root.rev && Number(root.rev.issueCount)) || 0,
+    revMerged: nodes(root.revMerged).filter(ok).map((n) => refOf(n.repository.nameWithOwner, n.number)),
+  };
+}
+
+/**
+ * Has anything changed on the user's open PRs or the ones they reviewed?
+ * One cheap search (PROBE_QUERY, ~4 points). Same account rules as
+ * fetchMyPrs.
+ * @param {{ repos: string[], login?: string|null, mergedDays?: number }} opts
+ * @returns {Promise<({ ok: true } & ReturnType<typeof parseProbe>) | { ok: false, signedOut?: boolean, error: string }>}
+ */
+export async function probeActivity(opts, deps = {}) {
+  const s = await ghSession(opts, deps);
+  if (!s.repos.length) return { ok: true, me: null, mine: {}, mineCount: 0, rev: {}, revCount: 0, revMerged: [] };
+  if (s.error) return { ok: false, signedOut: true, error: s.error };
+  const since = new Date(Date.now() - (opts.mergedDays || 3) * 86400_000).toISOString().slice(0, 10);
+  try {
+    const d = await s.ask(PROBE_QUERY, {
+      mine: `is:pr is:open author:@me ${s.scope}`,
+      rev: `is:pr is:open reviewed-by:@me -author:@me sort:updated-desc ${s.scope}`,
+      revMerged: `is:pr is:merged reviewed-by:@me -author:@me merged:>=${since} ${s.scope}`,
+    });
+    return { ok: true, ...parseProbe(d) };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err) };
   }
 }

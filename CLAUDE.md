@@ -22,6 +22,7 @@ packages/
                          folderPicker.js), Jira tasks (settings.js,
                          tasks.js, branchHistory.js, jira.js, secrets.js,
                          github.js, nextStep.js, reviewLog.js),
+                         GitHub activity (ghActivity.js),
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
@@ -31,9 +32,11 @@ packages/
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
                          tasks.js = Tasks layout, task chips, Link + Task
                          settings dialogs (ES module imported by app.js);
-                         plan.js = Today's plan popup + filter
+                         plan.js = Today's plan popup + filter;
+                         activity.js = GitHub activity bell + popup
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
-                         agent, shows its pages (widget.js, widgetLayout.js)
+                         agent, shows its pages (widget.js, widgetLayout.js,
+                         ghToast.js = GitHub notification text)
 ```
 
 `cli`, `agent`, `desktop` all `import` from `core`. The desktop app reuses the
@@ -319,6 +322,12 @@ it is written: a bad value once overwrote it with the default).
 user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
+GitHub activity: `/api/activity/read` only marks ids already in the store
+(≤ 200); `/api/settings/activity` takes one known kind + a boolean, or a
+whole number of minutes 1–30. Other people's comment text is stored and
+shown as text only (≤ 300 chars, `textContent`, XML-escaped in toasts);
+links are GitHub's own URLs from the search, and a toast button only ever
+opens an https://github.com/ URL.
 
 ## Jira tasks (`core/tasks.js` + friends, `agent/src/taskService.js`, `ui/public/tasks.js`)
 
@@ -641,6 +650,68 @@ posts the list. Verified on a real 20-ticket list:
   default menu ("Invalid menu" error dialog on screen). Stub
   `Notification.prototype.show` so no real toast appears.
 
+## GitHub activity (`core/ghActivity.js`, `agent/src/activityService.js`, `ui/public/activity.js`)
+
+What other people did on the user's PRs, and on the PRs they reviewed: a
+bell in the header (count = unread), its popup (All / My PRs / PRs I
+reviewed), a blue dot on the PR chips with something unread, and Windows
+notifications from the desktop app. Kinds (`ACTIVITY_KINDS`): comment,
+approve (+ dismissed), merge (into `masterBranch` → notification; other
+bases only listed), resolve (a thread of mine on a PR I reviewed, or a
+thread on my PR), reply (to my comment on a PR I reviewed), reviewedMerge
+(off for notifications by default: most of them are). Per kind
+**Windows** / **In the list** in Task settings (`settings.activity`, also
+the widget's Notify me submenu). Always left out: bots, the user's own
+actions, PRs with a `skipPrLabels` label. Verified on real data:
+- **Rate limit (measured, `rateLimit(dryRun: true)`, 5,000 points/hour
+  shared with every other gh tool):** the open search at `first: 100` costs
+  208 points, at 27 → 56; reviewed PRs at 30 → 31; the probe 5. Re-reading
+  everything every 2 minutes would have eaten the budget, so:
+  - **Demand-driven:** a check runs only when `GET /api/activity` is asked
+    (the page every 60s while visible, the widget every 60s) and the last try
+    is older than `activity.every` minutes (default 2). Nobody asks → no gh.
+  - **Probe first** (`probeActivity`, one query): per open PR a fingerprint
+    `state|draft|head|decision|reviews|comments|threads|resolved` (a thread
+    reply is a review of its own, so it moves the count), my reviewed open
+    PRs the same, and the reviewed ones merged in 3 days. Only a changed part
+    is read again: my open PRs (`first` = count + 10; one that left the open
+    set → the full list, `taskService.prsForActivity`), reviewed PRs
+    (`fetchReviewedPrs`, open + merged ≤ 3 days, with threads). A part
+    that failed keeps its old fingerprint, so it is read next time.
+  - PR `updatedAt` is NOT bumped by every activity (seen going backwards
+    relative to comments) — the probe uses counts, not `updated:>=`.
+- **Diff, not timestamps** (`diffActivity`, pure): GitHub records no time
+  for "resolved", so each check keeps a snapshot (per PR: fact ids seen,
+  threads resolved 0/1) and announces what is new. **The first check only
+  takes the snapshot** (nothing from before is announced); a PR not seen
+  before announces only facts newer than the last check; resolutions are
+  announced when a thread was 0 before (or unknown and active since). A
+  merged PR without labels in the data keeps its skip mark. Snapshot
+  entries live 14 days after the PR leaves the data. Replay on real data:
+  first check 0 events, same data again 0, the last 14 days 56 grouped,
+  none by the user or a bot.
+- **Store:** `~/.claude/csm-github-activity.json` (`{me, at, seq, fp,
+  snap, events}`, tmp + rename), events ≤ 14 days / 200, numbered (`seq`).
+  Another gh account (`me` changed) starts over. Events are grouped per
+  kind + PR + person ("lena reviewed #12 · 2 comments with it").
+- **Popup actions:** a comment on my PR → the task's feedback step
+  (`tasks.feedbackStep`, same as the step button); merged into master →
+  Filters › In master; a resolve on a PR I reviewed → **Changes since your
+  review** (`/files/<my last review commit>..<head>`, only when they
+  differ); else On GitHub. Opening an item marks it read.
+- **Widget notifications** (`ghTick`, every 60s): events with
+  `seq > widget.json ghSeq`, notify on and unread; the first run (or an
+  agent store that started over) only records the seq. > 3 at once → one
+  notification ("1 review to answer, 2 approvals…"). On Windows each is a
+  `toastXml` toast with a **protocol button** (Open on GitHub / Changes
+  since your review — Windows opens the URL itself; verified accepted, shown
+  in 14ms); a click on the body opens the list at that event
+  (`widget:activity`). The summary also carries kinds switched off in the
+  list but on for Windows (`listed: false`). On the button: a bell + the
+  unread count in its badge (state `gh`, 9+ above 9); menu **GitHub
+  activity (N new)…** and **Notify me** › session waits + the 6 kinds +
+  Notification settings….
+
 ## Terminal colours (`core/terminalTheme.js`)
 
 - **CSM Dark / CSM Light** (csm's palette) go to Windows Terminal as a
@@ -732,9 +803,16 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
     segment per session working (green) or waiting (amber) — idle ones are
     NOT drawn (10 open terminals a day would otherwise be 10 grey
     segments); over 8 → one arc per colour (`ui/public/fabRing.js`, pure,
-    tested from the desktop package). Badge = waiting count (amber), else
-    open count. Green dot = a task has a next step (`/api/tasks?summary=1`,
-    every 60s). Options: fade while nothing needs you; **dock** — released
+    tested from the desktop package). **Badge = one pill of parts**
+    (`badgeParts`), each with its icon: a task has a next step (green play,
+    `/api/tasks?summary=1`, every 60s), unread GitHub activity (blue bell
+    + count), then the waiting count (amber), else the open count, at the
+    corner. These were loose dots on the button (green bottom-left, blue
+    top-left): ugly, and they said nothing about what they meant. The pill
+    grows over the button and must stay inside the window: S gets a smaller
+    pill (worst case 12 open + 9+ + next fits its 68px window), and docked
+    (half tab) it starts in the visible half and runs out over the screen,
+    away from the edge. Options: fade while nothing needs you; **dock** — released
     within 24px of a side edge, the window sits flush with that edge (still
     entirely on that monitor) and the page slides the circle half out of it,
     so a half tab shows; hover slides it back. Drag = the main process

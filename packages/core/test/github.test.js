@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePrs, fetchMyPrs, ghStatus, ghAccounts } from '../src/github.js';
+import { parsePrs, fetchMyPrs, ghStatus, ghAccounts, reviewInfo as reviewInfoOf, parseReviewedPrs, fetchReviewedPrs, parseProbe, probeActivity } from '../src/github.js';
 
 const sample = { data: { search: { nodes: [
   { number: 1890, title: 'ELS-5120 fix', url: 'u1', isDraft: true, state: 'OPEN', headRefName: 'ELS-5120-cancel-fee', baseRefName: 'master', reviewDecision: null, repository: { nameWithOwner: 'o/oh-api' }, reviewThreads: { nodes: [{ isResolved: true }] } },
@@ -282,4 +282,128 @@ test('fetchMyPrs openOnly: just the open search', async () => {
   assert.equal(r.ok, true);
   assert.equal(calls.length, 1);
   assert.match(calls[0], /is:open/);
+});
+
+test('fetchMyPrs: the open search asks for `first` PRs (a number, -F), 100 by default', async () => {
+  const ns = [];
+  const execFile = (cmd, args, opts, cb) => {
+    const i = args.indexOf('-F');
+    if (args.some((x) => /is:open/.test(x))) ns.push(i > 0 ? args[i + 1] : null);
+    cb(null, JSON.stringify(sample), '');
+  };
+  await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ABC'], openOnly: true }, { execFile });
+  await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ABC'], openOnly: true, first: 27 }, { execFile });
+  await fetchMyPrs({ repos: ['o/r'], projectKeys: ['ABC'], openOnly: true, first: 5000 }, { execFile });
+  assert.deepEqual(ns, ['n=100', 'n=27', 'n=100']);
+});
+
+test('parsePrs: who merged a merged PR; reviewInfo: every approval; a bot\'s thread is marked', () => {
+  const merged = parsePrs({ data: { search: { nodes: [
+    { number: 3, title: 't', url: 'u', state: 'MERGED', headRefName: 'ABC-3', baseRefName: 'master', mergedAt: '2026-12-16T08:00:00Z', mergedBy: { login: 'lead' }, repository: { nameWithOwner: 'o/r' } },
+    { number: 4, title: 't', url: 'u', state: 'CLOSED', headRefName: 'ABC-4', baseRefName: 'master', closedAt: '2026-12-16T08:00:00Z', mergedBy: null, repository: { nameWithOwner: 'o/r' } },
+  ] } } }, ['ABC']);
+  assert.equal(merged[0].mergedBy, 'lead');
+  assert.equal('mergedBy' in merged[1], false);
+  const at = (h) => `2026-12-16T${String(h).padStart(2, '0')}:00:00Z`;
+  const info = reviewInfoOf({
+    author: { login: 'me' },
+    reviews: { nodes: [
+      { state: 'APPROVED', submittedAt: at(1), url: 'r1', body: '', author: { login: 'alice' } },
+      { state: 'APPROVED', submittedAt: at(2), url: 'r2', body: '', author: { login: 'alice' } },
+      { state: 'APPROVED', submittedAt: at(3), url: 'r3', body: '', author: { __typename: 'Bot', login: 'ci' } },
+    ] },
+    reviewThreads: { nodes: [{ isResolved: false, path: 'a/B.java', line: 3, start: { nodes: [{ createdAt: at(4), url: 't1', body: 'lint', author: { __typename: 'Bot', login: 'lint' } }] }, last: { totalCount: 1, nodes: [] } }] },
+  });
+  assert.deepEqual(info.approvals.map((a) => [a.by, a.url]), [['alice', 'r1'], ['alice', 'r2']]);
+  assert.equal(info.discussion.find((d) => d.kind === 'thread').bot, true);
+});
+
+const reviewedSample = { data: {
+  viewer: { login: 'Me' },
+  search: { nodes: [{
+    number: 30, title: 'ABC-9 their change', url: 'https://github.com/o/r/pull/30', isDraft: false, state: 'OPEN',
+    headRefName: 'ABC-9-x', baseRefName: 'master', headRefOid: 'bbb', repository: { nameWithOwner: 'o/r' },
+    author: { login: 'carol' }, labels: { nodes: [{ name: 'backend' }] },
+    reviews: { nodes: [
+      { submittedAt: '2026-12-15T01:00:00Z', author: { login: 'me' }, commit: { oid: 'aaa0' } },
+      { submittedAt: '2026-12-15T03:00:00Z', author: { login: 'me' }, commit: { oid: 'aaa' } },
+      { submittedAt: '2026-12-15T04:00:00Z', author: { login: 'dan' }, commit: { oid: 'ccc' } },
+    ] },
+    reviewThreads: { nodes: [
+      { isResolved: true, path: 'src/a/B.java', line: null, originalLine: 9, resolvedBy: { login: 'carol' }, comments: { nodes: [
+        { createdAt: '2026-12-15T03:00:00Z', url: 'c1', body: '**[HIGH]** Fix the <b>lock</b>', author: { login: 'me' } },
+        { createdAt: '2026-12-15T05:00:00Z', url: 'c2', body: 'Done', author: { __typename: 'User', login: 'carol' } },
+        { createdAt: '2026-12-15T05:01:00Z', url: 'c3', body: 'bot note', author: { __typename: 'Bot', login: 'ci' } },
+      ] } },
+      { isResolved: false, path: 'x', comments: { nodes: [] } },
+    ] },
+  }, {}] },
+} };
+
+test('parseReviewedPrs: threads with their comments, the user\'s last review commit, the viewer', () => {
+  const { me, prs } = parseReviewedPrs(reviewedSample, ['ABC']);
+  assert.equal(me, 'Me');
+  assert.equal(prs.length, 1);
+  const p = prs[0];
+  assert.equal(p.key, 'ABC-9');
+  assert.equal(p.author, 'carol');
+  assert.deepEqual(p.labels, ['backend']);
+  assert.equal(p.headSha, 'bbb');
+  assert.equal(p.myReviewSha, 'aaa', 'the newest review of the user, case-insensitive login');
+  assert.equal(p.threads.length, 1, 'a thread with no comment is dropped');
+  const t = p.threads[0];
+  assert.equal(t.id, 'c1');
+  assert.equal(t.loc, 'B.java:9');
+  assert.equal(t.resolvedBy, 'carol');
+  assert.equal(t.comments[0].text, '[HIGH] Fix the lock');
+  assert.deepEqual(t.comments.map((c) => c.bot), [false, false, true]);
+});
+
+test('fetchReviewedPrs: the open and the recently merged PRs the user reviewed, not their own; as the chosen account', async () => {
+  const TOKEN = 'gho_FAKE_for_reviewed';
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => {
+    calls.push({ args, env: opts.env || null });
+    if (args[0] === 'auth') return cb(null, TOKEN, '');
+    cb(null, JSON.stringify(/is:open/.test(args.join(' ')) ? reviewedSample : { data: { viewer: { login: 'Me' }, search: { nodes: [] } } }), '');
+  };
+  const r = await fetchReviewedPrs({ repos: ['o/r', 'bad; repo'], projectKeys: ['ABC'], login: 'work-me' }, { execFile });
+  assert.equal(r.ok, true);
+  assert.equal(r.me, 'Me');
+  assert.equal(r.prs.length, 1);
+  const qs = calls.filter((c) => c.args[0] === 'api').map((c) => c.args.find((x) => x.startsWith('q=')));
+  assert.equal(qs.length, 2);
+  assert.ok(qs.every((q) => /reviewed-by:@me -author:@me/.test(q) && / repo:o\/r$/.test(q)));
+  assert.ok(qs.some((q) => /is:merged .*merged:>=\d{4}-\d{2}-\d{2}/.test(q)));
+  assert.ok(calls.filter((c) => c.args[0] === 'api').every((c) => c.env && c.env.GH_TOKEN === TOKEN && !c.args.some((a) => a.includes(TOKEN))));
+  assert.ok(!JSON.stringify(r).includes(TOKEN));
+  assert.ok(!calls.some((c) => c.args.some((a) => /mutation/.test(a))));
+});
+
+test('parseProbe / probeActivity: one cheap search, a fingerprint per PR', async () => {
+  const fpNode = (n, o = {}) => ({ number: n, state: 'OPEN', isDraft: false, headRefOid: 'h', reviewDecision: null, repository: { nameWithOwner: 'O/R' },
+    reviews: { totalCount: 1 }, comments: { totalCount: 0 }, reviewThreads: { totalCount: 2, nodes: [{ isResolved: true }, { isResolved: false }] }, ...o });
+  const data = { data: { viewer: { login: 'me' },
+    mine: { issueCount: 2, nodes: [fpNode(1), fpNode(2, { isDraft: true })] },
+    rev: { issueCount: 1, nodes: [fpNode(30)] },
+    revMerged: { nodes: [{ number: 31, state: 'MERGED', repository: { nameWithOwner: 'o/r' } }] } } };
+  const p = parseProbe(data);
+  assert.equal(p.me, 'me');
+  assert.equal(p.mineCount, 2);
+  assert.deepEqual(Object.keys(p.mine), ['o/r#1', 'o/r#2']);
+  assert.equal(p.mine['o/r#1'], 'OPEN||h||1|0|2|1');
+  assert.notEqual(p.mine['o/r#1'], p.mine['o/r#2']);
+  assert.deepEqual(p.revMerged, ['o/r#31']);
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => { calls.push(args); cb(null, JSON.stringify(data), ''); };
+  const r = await probeActivity({ repos: ['o/r'] }, { execFile });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+  const vars = calls[0].filter((a) => /^(mine|rev|revMerged)=/.test(a));
+  assert.deepEqual(vars.map((v) => v.split('=')[0]), ['mine', 'rev', 'revMerged']);
+  assert.match(vars[0], /^mine=is:pr is:open author:@me repo:o\/r$/);
+  const failing = (cmd, args, opts, cb) => cb(new Error('x'), '', 'API rate limit exceeded');
+  const bad = await probeActivity({ repos: ['o/r'] }, { execFile: failing });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /rate limit/);
 });

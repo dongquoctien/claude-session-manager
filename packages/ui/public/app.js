@@ -1,5 +1,6 @@
 import { createTasks } from './tasks.js';
 import { createPlan } from './plan.js';
+import { createActivity } from './activity.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -81,6 +82,12 @@ if (isWidget) {
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
   // The button's menu: Today's plan…
   if (desktop.widget.onPlan) desktop.widget.onPlan(() => plan.open());
+  // A GitHub notification was clicked: the bell's popup, at that item.
+  // Or its menu: GitHub activity… / Notify me › Notification settings…
+  if (desktop.widget.onActivity) desktop.widget.onActivity((d) => {
+    if (d && d.settings) activity.openSettings();
+    else activity.show(d && typeof d.id === 'string' ? d.id : null);
+  });
   // The button's menu: New session…, or a routine that has no session yet.
   // Only a routine id crosses over; the agent builds its command.
   // Or a "From Jira" ticket with no folder to start in yet (filter id + key).
@@ -686,7 +693,17 @@ const plan = createPlan({
     if (activeFilter === 'plan' && selected.size === 0) render(lastSessions);
   },
 });
-Object.assign(taskHooks, plan.hooks);
+// GitHub activity: the bell and its popup (activity.js).
+const activity = createActivity({
+  api, el, icon, toast, tasks,
+  rerenderIfTasks: () => { if (viewMode === 'tasks' && selected.size === 0 && !tasks.menuOpen()) render(lastSessions); },
+  showInMaster: () => setFilter('master'),
+});
+// Task settings sections owned by other modules: Today's plan, GitHub activity.
+for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
+  const fns = [plan.hooks, activity.hooks].map((h) => h[name]).filter(Boolean);
+  taskHooks[name] = (s) => { for (const fn of fns) fn(s); };
+}
 
 /**
  * Tasks layout: the groups of open PRs that need the user but have no
@@ -4833,6 +4850,7 @@ async function pinSessions() {
   pipMove(document.getElementById('plan-btn'), opts);
   pipMove($skipperms.closest('label'), opts);
   pipMove($fork.closest('label'), opts);
+  pipMove(document.getElementById('gh-bell'), btns); // GitHub activity (its popup opens in this header)
   pipMove($refresh, btns);
   const unpin = doc.createElement('button');
   unpin.className = 'icon-btn';
