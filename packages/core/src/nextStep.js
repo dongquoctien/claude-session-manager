@@ -248,3 +248,32 @@ export function nextStep(t, rules, o = {}) {
   }
   return null;
 }
+
+/**
+ * Is a conversation's work in master? Its task's PRs to `master` (closed
+ * unmerged ones left out) — those of the repo the conversation worked in,
+ * when it has any, else all of them — are merged, at least one. The repo of
+ * a conversation = a segment of its folder named after the repo, or starting
+ * with that name and a dash (a worktree folder next to the checkout).
+ * Without `cwd`: the whole task.
+ * @param {TaskPr[]} prs
+ * @param {string} master   base branch of the release PR
+ * @param {string|null} [cwd]
+ * @returns {{ repo: string, number: number, url: string, at: number|null, count: number }|null}
+ *   the newest of those PRs, and how many there are
+ */
+export function inMaster(prs, master, cwd) {
+  if (!master) return null;
+  const toMaster = (prs || []).filter((p) => p && p.base === master && p.state !== 'CLOSED');
+  if (!toMaster.length) return null;
+  const segs = String(cwd || '').toLowerCase().split(/[\\/]+/).filter(Boolean);
+  const inRepo = (p) => {
+    const name = String(p.repo || '').split('/').pop().toLowerCase();
+    return !!name && segs.some((x) => x === name || x.startsWith(`${name}-`));
+  };
+  const own = segs.length ? toMaster.filter(inRepo) : [];
+  const use = own.length ? own : toMaster;
+  if (use.some((p) => p.state !== 'MERGED')) return null;
+  const last = use.reduce((a, b) => ((b.closedAt || 0) > (a.closedAt || 0) ? b : a));
+  return { repo: last.repo, number: last.number, url: last.url || '', at: last.closedAt || null, count: use.length };
+}

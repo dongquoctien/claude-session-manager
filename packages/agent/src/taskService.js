@@ -8,6 +8,7 @@ import {
   ghStatus as coreGhStatus,
   loadJiraToken as coreLoadJiraToken,
   nextStep,
+  inMaster,
   removedOf,
   recordTaskHistory,
   readState,
@@ -478,6 +479,10 @@ export function createTaskService(deps = {}) {
     const trashed = trashedIds();
     const history = readState().taskHistory || {};
     const tasks = {};
+    // Conversations whose work is in master (the PR to master of their repo,
+    // else of their task, merged), by session id. Only sure keys: a guessed
+    // one may be the wrong task, and this list is offered for the trash.
+    const inMasterBy = {};
     let actionable = 0;
     for (const [rk, g] of groups) {
       const own = jira.issues.get(rk);
@@ -558,11 +563,18 @@ export function createTaskService(deps = {}) {
         .map((x) => x.s)[0] || null;
       const removed = [];
       for (const k of g.keys) removed.push(...removedOf(history[k], present, trashed));
+      const master = settings.rules.masterBranch;
+      for (const s of g.sessions) {
+        if (!s.task || !s.task.sure) continue;
+        const m = inMaster(taskPrs, master, s.cwd);
+        if (m) inMasterBy[s.id] = m;
+      }
       tasks[rk] = {
         key: rk,
         keys: [...g.keys],
         issue,
         finished,
+        inMaster: inMaster(taskPrs, master, null),
         prs: taskPrs.map(({ key, ...p }) => p),
         next,
         runIn: runIn ? { id: runIn.id, slug: runIn.projectSlug, cwd: runIn.cwd, title: runIn.title, live: !!runIn.live } : null,
@@ -598,6 +610,7 @@ export function createTaskService(deps = {}) {
       jira: { at: jira.at || null, error: jira.error, refreshing: !!jira.running },
       github: { at: prs.at || null, okAt: prs.okAt || null, error: prs.error, login: settings.githubLogin || null },
       tasks,
+      inMaster: inMasterBy,
       rollup,
       routines,
       finishedStatuses: settings.finishedStatuses,

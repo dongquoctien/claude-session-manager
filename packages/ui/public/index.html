@@ -279,6 +279,11 @@
       <button class="chip" data-filter="plan" data-fkey="plan" title="Only the conversations of today's plan">
         <svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg> <span class="lbl-t">Today's plan</span>
       </button>
+      <!-- Conversations whose work is in master (their task's PR to master is
+           merged): to see them, and to clear them out. Needs GitHub repos. -->
+      <button class="chip" data-filter="master" data-fkey="master" title="Conversations whose work is in master: the PR to master is merged">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-git-merge"/></svg> <span class="lbl-t master-lbl">In master</span>
+      </button>
       <div id="branch-dd" class="dropdown" data-fkey="branch">
         <button type="button" class="chip dropdown-trigger" id="branch-dd-trigger"
                 aria-haspopup="listbox" aria-expanded="false">
@@ -343,6 +348,9 @@
           </div>
           <div class="fp-row" data-fkey="plan">
             <button type="button" class="fp-main" data-filter="plan"><span class="radio"></span><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg>Today's plan<span class="fp-n" id="plan-fp-n"></span></button><button type="button" class="pin-btn" data-pin="plan" aria-pressed="false" title="Show Today's plan in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="master">
+            <button type="button" class="fp-main" data-filter="master"><span class="radio"></span><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-merge"/></svg><span class="master-lbl">In master</span><span class="fp-n" id="master-fp-n"></span></button><button type="button" class="pin-btn" data-pin="master" aria-pressed="false" title="Show In master in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-h">Narrow down</div>
           <div class="fp-row" data-fkey="branch">

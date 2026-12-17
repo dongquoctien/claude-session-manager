@@ -448,6 +448,26 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
     after it. GitHub records no "reply to" for those.
   - The open search brings each thread's first and last comment: 9 real
     open PRs read in 1.7s warm (3.9s cold).
+- **In master (`inMaster`, nextStep.js):** a conversation whose work
+  is in master gets an outlined `in master` badge (outlined: the Jira
+  status "Merged" is a filled pill and often means merged into develop),
+  in every layout. Rule: the task's PRs to `masterBranch` (closed unmerged
+  ones left out) **of the repo the conversation worked in** — a segment of
+  its cwd named after the repo, or `<repo>-…` (a worktree beside the
+  checkout) — all merged; its repo has none → every PR to master of the
+  task, ≥ 1. So a task in two repos, api PR merged and web PR still open:
+  its api conversation is in master, its web one is not.
+  Only **sure** keys (a guessed key may be the wrong task, and this list is
+  offered for the trash). `/api/tasks` sends `inMaster` (session id →
+  the newest of those PRs) and per task `inMaster` (all of its PRs to
+  master merged → badge on the group head; the folded finished tasks say
+  "N in master"). Filters › **In master** (count, pinnable; hidden until
+  GitHub repos are set) shows them all, finished tasks unfolded, with a
+  strip whose **Select all N** turns Multi-select on with those rows
+  ticked — the selection bar's Move to trash does the rest. csm never
+  moves them by itself. Real data: 5 of 42 conversations got it (all sure
+  keys); Jira still said Ready for Prod on one of them (Jira lags the
+  merge), which is why the badge reads GitHub, not the Jira status.
 - **Whose PRs (`settings.githubLogin`):** `author:@me` = gh's ACTIVE
   account, so switching gh to another account (to push to a personal repo)
   gave 0 PRs and every task said "no PR to master yet" until switched back
