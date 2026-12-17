@@ -35,6 +35,8 @@ export function createTasks(ctx) {
   /** PRs (`owner/repo#n`, lower-case) with GitHub activity not read yet (activity.js): a blue dot. */
   let unreadPrs = new Set();
   const prRefOf = (p) => `${String(p.repo).toLowerCase()}#${p.number}`;
+  /** PR details: the open PRs the user folded (true) or unfolded (false), by URL, until the page reloads. */
+  const ppFolded = new Map();
   /** Routine chips in the Routines row (one less in a narrow list, see CSS). */
   const ROUTINE_CHIPS = 4;
 
@@ -298,8 +300,16 @@ export function createTasks(ctx) {
     pop.setAttribute('role', 'dialog');
     pop.setAttribute('aria-label', `Pull requests of ${g.rk}`);
     pop.addEventListener('click', (e) => e.stopPropagation());
+    const open = prs.filter((p) => p.state === 'OPEN');
+    const closed = prs.filter((p) => p.state !== 'OPEN').sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
     const head = el('div', 'pp-head');
-    head.append(icon('git-pull-request'), el('b', null, `${prs.length} PR${prs.length === 1 ? '' : 's'}`));
+    if (open.length > 1) {
+      // Several repos, each with its comments: every open PR folds (below).
+      const repos = new Set(open.map((p) => String(p.repo).toLowerCase())).size;
+      head.append(icon('git-pull-request'), el('b', null, `${open.length} open PRs`), el('span', null, `· ${repos} repo${repos === 1 ? '' : 's'}`));
+    } else {
+      head.append(icon('git-pull-request'), el('b', null, `${prs.length} PR${prs.length === 1 ? '' : 's'}`));
+    }
     const via = (prs.find((p) => p.via) || {}).via;
     if (via) {
       const v = el('span', 'pp-via', `· via ${via}`);
@@ -307,19 +317,42 @@ export function createTasks(ctx) {
       head.append(v);
     }
     head.append(el('span', 'grow'));
+    const all = open.length > 1 ? el('button', 'pp-all') : null;
+    if (all) {
+      all.type = 'button';
+      head.append(all);
+    }
     const okAt = info && info.github && info.github.okAt;
     if (okAt) {
       const r = el('span', null, `read ${hhmm(okAt)}`);
       r.title = `Read from GitHub at ${hhmm(okAt)}; again every few minutes, and when a conversation of the task goes idle`;
+      if (all) head.append(el('span', null, '·'));
       head.append(r);
     }
     pop.append(head);
 
-    const open = prs.filter((p) => p.state === 'OPEN');
-    const closed = prs.filter((p) => p.state !== 'OPEN').sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0));
     if (open.length) {
       pop.append(el('div', 'pp-sec', `Open · ${open.length}`));
-      for (const p of open) pop.append(ppOpen(p));
+      const folds = [];
+      const relabel = () => {
+        const any = folds.some((x) => x.folded());
+        all.textContent = any ? 'Expand all' : 'Collapse all';
+        all.title = any ? 'Show every PR in full' : 'Fold every PR to one line';
+      };
+      const changed = () => { relabel(); if (openMenu) fitMenu(openMenu.menu); };
+      for (const p of open) {
+        const box = ppOpen(p);
+        if (all) folds.push(ppFoldable(box, p, changed));
+        pop.append(box);
+      }
+      if (all) {
+        relabel();
+        all.addEventListener('click', () => {
+          const unfold = folds.some((x) => x.folded());
+          for (const x of folds) x.set(!unfold);
+          changed();
+        });
+      }
     }
     if (closed.length) {
       const list = el('div', 'pp-closed');
@@ -356,6 +389,92 @@ export function createTasks(ctx) {
     foot.append(l, el('span', 'grow'), el('span', null, 'Esc to close'));
     pop.append(foot);
     return pop;
+  }
+
+  /** An open PR that needs the user: comments to answer, changes asked for, an approval dismissed. */
+  function needsYou(p) {
+    return toAnswer(p) > 0 || p.reviewDecision === 'CHANGES_REQUESTED'
+      || !!(!isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length);
+  }
+
+  /**
+   * Several open PRs (a task in several repos, each with its comments): each
+   * one folds to its top line + a summary. Folded at first unless it needs
+   * the user; what the user folds / unfolds is kept (`ppFolded`).
+   * @returns {{ folded: () => boolean, set: (folded: boolean) => void }}
+   */
+  function ppFoldable(box, p, onChange) {
+    box.classList.add('fx');
+    const top = box.firstChild;
+    const body = el('div', 'pp-body');
+    while (top.nextSibling) body.append(top.nextSibling);
+    const sum = ppSummary(p);
+    box.append(sum, body);
+    const tg = el('button', 'pp-tg');
+    tg.type = 'button';
+    tg.append(icon('chevron-down'));
+    top.append(tg);
+    const key = p.url || prRefOf(p);
+    const set = (folded) => {
+      body.hidden = folded;
+      sum.hidden = !folded;
+      box.classList.toggle('folded', folded);
+      tg.setAttribute('aria-expanded', String(!folded));
+      tg.title = folded ? 'Show its reviews, comments and requests' : 'Fold it to one line';
+    };
+    set(ppFolded.has(key) ? ppFolded.get(key) : !needsYou(p));
+    // The whole top line toggles; its links (the PR's name, ↗) still open GitHub.
+    top.addEventListener('click', (e) => {
+      if (e.target.closest('a')) return;
+      const folded = !body.hidden;
+      ppFolded.set(key, folded);
+      set(folded);
+      onChange();
+    });
+    return { folded: () => body.hidden, set: (folded) => { ppFolded.set(key, folded); set(folded); } };
+  }
+
+  /** A folded PR's one line: approvals, comments (what is to answer), review requests. */
+  function ppSummary(p) {
+    const n = toAnswer(p);
+    const list = Array.isArray(p.discussion) ? p.discussion : [];
+    const plural = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+    const approvedBy = p.approvedBy || [];
+    const dismissed = !isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length;
+    const span = el('span');
+    let cls = '';
+    let ic = 'user-check';
+    if (n) {
+      cls = 'blk';
+      ic = 'circle-alert';
+      const other = list.filter((c) => !c.blocking).length;
+      span.append(el('span', 'x', `${n} to answer`), other ? ` · ${plural(other, 'other comment')}` : '');
+    } else {
+      if (p.reviewDecision === 'CHANGES_REQUESTED') {
+        cls = 'blk';
+        ic = 'circle-alert';
+        span.append(el('span', 'x', 'Changes requested'));
+      } else if (dismissed) {
+        cls = 'warn';
+        ic = 'circle-alert';
+        span.append(el('span', 'w', 'Approval dismissed'));
+      } else if (isApproved(p)) {
+        cls = 'ok';
+        const a = el('span', 'a', approvedBy.length ? 'Approved by ' : 'Approved');
+        a.append(...names(approvedBy));
+        span.append(a);
+      } else {
+        span.append(list.length ? 'No approval yet' : 'No review yet');
+      }
+      const calm = !cls || cls === 'ok';
+      span.append(list.length ? ` · ${plural(list.length, 'comment')}${calm ? ', nothing to answer' : ''}` : ' · no comments');
+    }
+    const asks = (p.asks || []).length;
+    if (asks) span.append(` · asked ${asks}×`);
+    const line = el('div', `pp-sum${cls ? ` ${cls}` : ''}`);
+    line.append(icon(ic), span);
+    line.title = span.textContent;
+    return line;
   }
 
   function ppTop(p, states) {
