@@ -2208,6 +2208,26 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .pp-pr { padding: 7px 8px 8px; border-radius: 8px; }
 .pp-pr + .pp-pr { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: 0; }
 .pp-pr.closed { padding: 5px 8px; }
+/* Several open PRs (a task in several repos): each folds to its top line + a summary. */
+.pp-pr.fx > .pp-top { cursor: pointer; }
+.pp-pr.fx:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.pp-tg { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-right: -3px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--dim-2); cursor: pointer; }
+.pp-tg:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.pp-tg .icon { width: 13px; height: 13px; transition: transform .15s; }
+.pp-tg[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.pp-sum { display: flex; align-items: center; gap: 5px; margin-top: 4px; padding-left: 19px; color: var(--dim-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.pp-sum[hidden] { display: none; }
+.pp-sum > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pp-sum > .icon { width: 12px; height: 12px; flex: none; }
+.pp-sum b { color: var(--text); font-weight: 600; }
+.pp-sum .x { color: var(--err-fg); font-weight: 600; }
+.pp-sum .w { color: var(--warn-fg); font-weight: 600; }
+.pp-sum .a { color: var(--ok-fg); }
+.pp-sum.blk > .icon { color: var(--err); }
+.pp-sum.warn > .icon { color: var(--warn); }
+.pp-sum.ok > .icon { color: var(--ok); }
+.pp-head .pp-all { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-fg); cursor: pointer; white-space: nowrap; }
+.pp-head .pp-all:hover { text-decoration: underline; }
 .pp-top { display: flex; align-items: center; gap: 6px; }
 .pp-top > .icon { width: 13px; height: 13px; flex: none; color: var(--text-dim); }
 .pp-top .pp-name { font: 600 12px ui-monospace, Consolas, monospace; color: var(--text); text-decoration: none; white-space: nowrap; }

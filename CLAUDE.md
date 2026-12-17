@@ -457,6 +457,15 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
     after it. GitHub records no "reply to" for those.
   - The open search brings each thread's first and last comment: 9 real
     open PRs read in 1.7s warm (3.9s cold).
+  - **Several open PRs fold** (a task in several repos, each with its
+    comments: one expanded PR filled the whole popup and hid the others).
+    With 2+ open PRs every PR folds to its top line + a summary
+    (`ppSummary`: approvals, "N to answer" in red, comments, asked N×);
+    the top line toggles (its links still open GitHub), the head says
+    "N open PRs · M repos" with **Expand all / Collapse all**. At first a PR
+    that needs the user (to answer, changes requested, approval dismissed)
+    is open, the rest folded; what the user folds / unfolds is kept per PR
+    URL (`ppFolded`) until the page reloads. One open PR: as before.
 - **In master (`inMaster`, nextStep.js):** a conversation whose work
   is in master gets an outlined `in master` badge (outlined: the Jira
   status "Merged" is a filled pill and often means merged into develop),
