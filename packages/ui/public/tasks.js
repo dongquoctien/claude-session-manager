@@ -58,8 +58,9 @@ export function createTasks(ctx) {
    */
   let soonAgain = 0;
   function load(opts = {}) {
-    if (loading && !opts.force && !opts.key && !opts.queue) return loading;
-    const qs = opts.force ? '?force=1' : opts.key ? `?refresh=${encodeURIComponent(opts.key)}` : opts.queue ? '?queue=1' : '';
+    if (loading && !opts.force && !opts.key && !opts.queue && !opts.now) return loading;
+    // now: what the agent has read so far, without waiting for the rest
+    const qs = opts.now ? '?now=1' : opts.force ? '?force=1' : opts.key ? `?refresh=${encodeURIComponent(opts.key)}` : opts.queue ? '?queue=1' : '';
     const p = api(`/api/tasks${qs}`)
       .then((d) => {
         info = d;
@@ -258,24 +259,28 @@ export function createTasks(ctx) {
     const dismissed = open.filter((p) => !isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length).length;
     const waits = open.map(reviewWait).filter((w) => w && !w.answered);
     const merged = prs.filter((p) => p.state === 'MERGED').length;
-    a.append(icon('git-pull-request'), el('span', null, open.length
+    // What matters most comes first: in a narrow list the parts that don't fit
+    // are left out whole, from the end (styles.css .pts).
+    const pts = el('span', 'pts');
+    a.append(icon('git-pull-request'), pts);
+    pts.append(el('span', null, open.length
       ? `${open.length} open PR${open.length === 1 ? '' : 's'}`
       : `${merged || prs.length} ${merged ? 'merged' : 'closed'} PR${(merged || prs.length) === 1 ? '' : 's'}`));
-    if (drafts) a.append(el('span', 'd', `· ${drafts} draft`));
-    if (answer) a.append(el('span', 'x', `· ${answer} to answer`));
-    else if (changes) a.append(el('span', 'x', '· changes requested'));
-    if (dismissed) a.append(el('span', 'w', `· ${open.length === 1 ? 'approval dismissed' : `${dismissed} approval dismissed`}`));
-    if (approved) a.append(el('span', 'a', open.length === 1 ? `· ${approvedText(open[0]).toLowerCase()}` : `· ${approved} approved`));
+    if (answer) pts.append(el('span', 'x', `· ${answer} to answer`));
+    else if (changes) pts.append(el('span', 'x', '· changes requested'));
+    if (dismissed) pts.append(el('span', 'w', `· ${open.length === 1 ? 'approval dismissed' : `${dismissed} approval dismissed`}`));
+    if (approved) pts.append(el('span', 'a', open.length === 1 ? `· ${approvedText(open[0]).toLowerCase()}` : `· ${approved} approved`));
     if (!answer && !dismissed && waits.length === 1) {
       const w = waits[0];
-      a.append(el('span', 'w', w.n ? `· asked ${w.n}×, no review` : '· not asked'));
+      pts.append(el('span', 'w', w.n ? `· asked ${w.n}×, no review` : '· not asked'));
     } else if (!answer && !dismissed && waits.length > 1) {
-      a.append(el('span', 'w', `· ${waits.length} wait for review`));
+      pts.append(el('span', 'w', `· ${waits.length} wait for review`));
     }
-    if (open.length && merged) a.append(el('span', 'd', `· ${merged} merged`));
+    if (drafts) pts.append(el('span', 'd', `· ${drafts} draft`));
+    if (open.length && merged) pts.append(el('span', 'd', `· ${merged} merged`));
     if (prs.some((p) => unreadPrs.has(prRefOf(p)))) a.append(newDot());
     a.append(icon('chevron-down', 'cv'));
-    a.title = 'Show the pull requests: state, reviews, review requests, links';
+    a.title = `${[...pts.children].map((x) => x.textContent).join(' ')}\nShow the pull requests: state, reviews, review requests, links`;
     a.addEventListener('click', (e) => { e.stopPropagation(); togglePop(a, () => prPop(g)); });
     return a;
   }
@@ -1362,14 +1367,17 @@ export function createTasks(ctx) {
         more.title = rest.map((p) => `${p.repo.split('/').pop()} #${p.number} → ${p.base}: ${prKind(p).label}`).join('\n');
         full.append(more);
       }
+      // Narrow lists: the two chips share one line, always.
       const sum = el('div', 'task-prs sum');
-      if (prs.length) sum.append(prSummary(g));
+      const line = el('div', 'sum-line');
+      if (prs.length) line.append(prSummary(g));
+      sum.append(line);
       if (via) sum.append(viaNote());
       // Its rows in the staging sheet: both lists have the chip, CSS shows one.
       for (const into of [full, sum]) {
         const c = staging.chip(g);
         if (!c) continue;
-        if (into === sum) { sum.append(c); continue; }
+        if (into === sum) { line.append(c); continue; }
         const wrap = el('span', 'stg-wrap'); // its popup opens under the chip
         wrap.append(c);
         full.append(wrap);

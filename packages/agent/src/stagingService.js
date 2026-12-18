@@ -168,12 +168,29 @@ export function createStagingService(deps) {
     return running;
   }
 
+  /** The last try is older than the interval. */
+  function due(settings) {
+    const c = current(settings);
+    const last = Math.max(c ? c.at : 0, tried.id === idOf(settings) ? tried.at : 0);
+    return now() - last > settings.staging.every * 60_000;
+  }
+
   /** The page asked for its tasks: read in the background when it is time. */
   function maybeRead(settings) {
     if (!on(settings) || running) return;
-    const c = current(settings);
-    const last = Math.max(c ? c.at : 0, tried.id === idOf(settings) ? tried.at : 0);
-    if (now() - last > settings.staging.every * 60_000) read(settings).catch(() => {});
+    if (due(settings)) read(settings).catch(() => {});
+  }
+
+  /** The desktop app starts (startupService.js): read it if it is time, and say how that went. */
+  function startRead(settings) {
+    if (!on(settings)) return null;
+    return (async () => {
+      if (running || due(settings)) await read(settings);
+      const saved = readSettings(); // a sharing link was replaced by the file's address
+      const c = current(saved);
+      const error = tried.id === idOf(saved) ? tried.error : null;
+      return error ? { state: 'bad', at: c ? c.at : null, error } : { state: 'ok', n: c ? c.mine.filter((r) => ACTIVE.includes(r.kind)).length : 0 };
+    })();
   }
 
   /** A folder here of `repo`: one a conversation of the task worked in, else any conversation's. */
@@ -473,5 +490,5 @@ export function createStagingService(deps) {
     };
   }
 
-  return { on, read, maybeRead, attach, plan, write, addInfo, add, skip, test };
+  return { on, read, maybeRead, startRead, attach, plan, write, addInfo, add, skip, test };
 }

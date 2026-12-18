@@ -1,6 +1,7 @@
 import { createTasks } from './tasks.js';
 import { createPlan } from './plan.js';
 import { createActivity } from './activity.js';
+import { createStartup } from './startup.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -81,10 +82,11 @@ if (isWidget) {
   // The theme button is hidden in the widget; the button's menu switches it.
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
   // The button's menu: Today's plan…
-  if (desktop.widget.onPlan) desktop.widget.onPlan(() => plan.open());
+  if (desktop.widget.onPlan) desktop.widget.onPlan(() => { skipStartup(); plan.open(); });
   // A GitHub notification was clicked: the bell's popup, at that item.
   // Or its menu: GitHub activity… / Notify me › Notification settings…
   if (desktop.widget.onActivity) desktop.widget.onActivity((d) => {
+    skipStartup();
     if (d && d.settings) activity.openSettings();
     else activity.show(d && typeof d.id === 'string' ? d.id : null);
   });
@@ -92,6 +94,7 @@ if (isWidget) {
   // Only a routine id crosses over; the agent builds its command.
   // Or a "From Jira" ticket with no folder to start in yet (filter id + key).
   if (desktop.widget.onNewSession) desktop.widget.onNewSession((preset) => {
+    skipStartup();
     const fc = preset && preset.firstCommand;
     if (fc && fc.kind === 'filter' && typeof fc.id === 'string' && typeof fc.key === 'string') {
       openNewDialog({
@@ -4923,7 +4926,49 @@ if ('documentPictureInPicture' in window && !desktop) {
 
 // --- boot -----------------------------------------------------------------
 
-refresh();
+// uPlot (Monitor's charts, ~40KB, from a CDN). Not a <script> in the page:
+// app.js waited for it, so a slow or missing internet connection held the
+// whole page back — the widget too, which has no Monitor and doesn't load it.
+if (!isWidget) {
+  const CDN = 'https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/';
+  const css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = `${CDN}uPlot.min.css`;
+  const js = document.createElement('script');
+  js.src = `${CDN}uPlot.iife.min.js`;
+  js.addEventListener('load', () => window.dispatchEvent(new Event('resize'))); // Monitor draws its chart on resize
+  document.head.append(css, js);
+}
+
+/** Everything the list shows, then painted once (the start screen is in front meanwhile). */
+async function loadAll() {
+  await Promise.all([tasks.load(), plan.load()]);
+  await refresh();
+}
+
+/** The list with what has been read so far; what is still being read follows. */
+async function loadNow() {
+  await tasks.load({ now: true });
+  await refresh();
+}
+
+/** The desktop app has just started: its start screen, until the list is complete. */
+let startup = null;
+function skipStartup() { if (startup) startup.skip(); }
+const startVersion = isWidget ? new URLSearchParams(location.search).get('start') : null;
+if (startVersion && /^\d+\.\d+\.\d+$/.test(startVersion)) {
+  // Once: a reload of the page shows the list straight away.
+  const u = new URL(location.href);
+  u.searchParams.delete('start');
+  history.replaceState(null, '', u);
+  startup = createStartup({
+    api, el, icon, toast, version: startVersion, loadAll, loadNow, refresh,
+    onOpen: () => { if (document.body.classList.contains('widget-open')) $search.focus(); },
+  });
+  startup.run();
+} else {
+  refresh();
+}
 connectLive(); // cheap registry feed (not the metrics stream) — stays on
 paintPill();
 // Light auto-refresh so new conversations show up without a manual reload.

@@ -177,6 +177,10 @@ npm run desktop:dist        # build a Windows installer (.exe) into
                             # packages/desktop/release/
 ```
 
+When the app starts, the list opens with a short start screen while your
+conversations, Jira, GitHub and the staging sheet are read (whichever you set
+up), then shows everything at once. **Open now** skips the wait.
+
 The desktop app is a **round floating button** that stays on top of
 everything, like a chat widget. It shows how many sessions are running, with
 an orange dot when one is waiting for you.

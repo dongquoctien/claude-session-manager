@@ -51,10 +51,9 @@ export function createStaging(h) {
     b.setAttribute('aria-expanded', 'false');
     b.setAttribute('aria-haspopup', 'dialog');
     b.append(el('span', 'lb', 'STG'), pill(c.kind, c.label));
-    const rest = [c.of > 1 ? (c.n < c.of ? `${c.n} of ${c.of} repos` : `${c.of} repos`) : '', c.n === c.of ? c.tester : ''].filter(Boolean);
-    if (rest.length) b.append(el('span', 'd', `· ${rest.join(' · ')}`));
+    if (c.of > 1) b.append(el('span', 'd', `· ${c.n < c.of ? `${c.n}/${c.of}` : c.of} repos`));
     b.append(icon('chevron-down', 'cv'));
-    b.title = 'Its rows in the staging sheet';
+    b.title = `Staging sheet: ${c.label}${c.of > 1 ? ` in ${c.n} of ${c.of} repos` : ''}${c.tester ? ` · Tester: ${c.tester}` : ''}\nShow its rows`;
     b.addEventListener('click', (e) => { e.stopPropagation(); h.openPop(b, () => pop(g)); });
     return b;
   }
