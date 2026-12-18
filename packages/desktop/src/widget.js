@@ -91,7 +91,9 @@ export function createWidget(opts) {
     title: 'Claude Session Manager',
   });
   panel.setAlwaysOnTop(true, 'floating');
-  panel.loadURL(`${opts.base}/?token=${token}&view=widget`);
+  // `start`: the app has just started, so the page shows its start screen
+  // (with this version on it) until the list is complete (ui startup.js).
+  panel.loadURL(`${opts.base}/?token=${token}&view=widget${opts.openOnStart ? `&start=${encodeURIComponent(app.getVersion())}` : ''}`);
 
   const peek = new BrowserWindow({
     ...common,

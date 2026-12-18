@@ -63,6 +63,7 @@ import { createTaskService } from './taskService.js';
 import { createPlanService } from './planService.js';
 import { createActivityService } from './activityService.js';
 import { createStagingService } from './stagingService.js';
+import { createStartupService } from './startupService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 
@@ -164,19 +165,28 @@ export function createServer(opts = {}) {
 
   /** @type {{ at: number, data: import('@csm/core').Session[] }|null} */
   let cache = null;
+  /** The scan that is running: shared by everyone who asks meanwhile (a page asks for three things at once). */
+  let scanning = null;
+  /** Something changed: the next request scans again, not the scan that started before it. */
+  function dropCache() { cache = null; scanning = null; }
   async function getSessions() {
     const now = Date.now();
     if (cache && now - cache.at < cacheMs) return cache.data;
-    const data = await scanSessions();
-    cache = { at: now, data };
-    kickBranchHistory(data);
-    return data;
+    if (scanning) return scanning;
+    const mine = scanSessions().then((data) => {
+      if (scanning === mine) cache = { at: now, data };
+      kickBranchHistory(data);
+      return data;
+    }).finally(() => { if (scanning === mine) scanning = null; });
+    scanning = mine;
+    return mine;
   }
 
   // Every branch of a conversation (for "3+ task branches = not filed") is
   // read in the background after the list is on screen, cached by byte
   // offset; when it learns something new the next request rescans.
   let branchRunning = false;
+  let branchRun = Promise.resolve();
   let branchAt = 0;
   // Also every conversation active today or open: the keys typed in its
   // prompts are Today's plan's suggestions (planSuggestions).
@@ -189,11 +199,25 @@ export function createServer(opts = {}) {
       .map((s) => ({ file: s.file, size: s.size }));
     if (!files.length) return;
     branchRunning = true;
-    updateBranchHistory(files)
-      .then((changed) => { if (changed) cache = null; })
+    branchRun = updateBranchHistory(files)
+      .then((changed) => { if (changed) dropCache(); })
       .catch(() => {})
       .finally(() => { branchRunning = false; branchAt = Date.now(); });
   }
+
+  // The desktop app's start screen: everything the list shows, read at once.
+  const startup = createStartupService({
+    getSessions,
+    branchesRead: () => branchRun,
+    taskService,
+    staging,
+    extraKeys: planService.keys,
+    // "Is this branch pushed?" of the sheet's rows (git, ~0.7s), kept for the list.
+    prepare: async (settings) => {
+      const all = await getSessions();
+      await staging.attach(taskService.info(all, settings), all, settings);
+    },
+  });
 
   /**
    * Find a session for an action (Open) without a full rescan when the last
@@ -344,20 +368,29 @@ export function createServer(opts = {}) {
         return send(res, 200, { sessions, count: sessions.length, branches, branchPending: branchRunning });
       }
 
+      if (url.pathname === '/api/startup' && (req.method === 'POST' || req.method === 'GET')) {
+        // The desktop app's start screen. POST reads what is due (the same
+        // sources and intervals as /api/tasks); GET says how far it is.
+        if (req.method === 'POST') startup.begin(readSettings());
+        return send(res, 200, startup.view());
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/tasks') {
         const all = await getSessions();
         const settings = readSettings();
         const key = url.searchParams.get('refresh');
+        // The sheet is read while a page shows its tasks, not for the
+        // floating button's own polling (it would start Excel all day). Not
+        // after GitHub (~4s): beside it.
+        if (url.searchParams.get('summary') !== '1') staging.maybeRead(settings);
         await taskService.ensureFresh(settings, all, {
           force: url.searchParams.get('force') === '1',
           key: key && TASK_KEY_RE.test(key) ? key : undefined,
           queue: url.searchParams.get('queue') === '1',
+          wait: url.searchParams.get('now') !== '1',
           extraKeys: planService.keys(settings),
         });
         const data = taskService.info(all, settings);
-        // The sheet is read while a page shows its tasks, not for the
-        // floating button's own polling (it would start Excel all day).
-        if (url.searchParams.get('summary') !== '1') staging.maybeRead(settings);
         await staging.attach(data, all, settings, { fresh: !!key });
         if (url.searchParams.get('summary') === '1') {
           // The floating button's menu: "Start from Jira (N)" lists a few.
@@ -443,7 +476,7 @@ export function createServer(opts = {}) {
           const target = taskService.resumeTarget(f, all);
           if (target) {
             const r = await handleOpen(res, { ...body, id: target.id, slug: target.projectSlug, fork: false }, findForAction, pipFree, { prompt: command, colors: colors(body) });
-            if (r && !r.dryRun) { await started('resume', target.id); cache = null; }
+            if (r && !r.dryRun) { await started('resume', target.id); dropCache(); }
             return;
           }
         }
@@ -459,7 +492,7 @@ export function createServer(opts = {}) {
         if (r && !r.dryRun) {
           if (r.linkTo) await updateState((st) => { st.links[r.id] = r.linkTo; });
           await started('new', r.id);
-          cache = null;
+          dropCache();
         }
         return;
       }
@@ -533,7 +566,7 @@ export function createServer(opts = {}) {
         const r = await handleNew(res, { ...body, cwd, name, taskKey: linkable ? key : undefined, firstCommand: { kind: 'todo' } }, pipFree, colors(body));
         if (r && !r.dryRun) {
           if (r.linkTo) await updateState((st) => { st.links[r.id] = r.linkTo; });
-          cache = null;
+          dropCache();
         }
         return;
       }
@@ -736,7 +769,7 @@ export function createServer(opts = {}) {
           }
           result = { ok: true, id: match.id, key: t.key };
         }
-        cache = null; // the task of a row changed
+        dropCache(); // the task of a row changed
         return send(res, 200, result);
       }
 
@@ -765,7 +798,7 @@ export function createServer(opts = {}) {
         const body = await readJson(req);
         if (!body || typeof body.settings !== 'object') return send(res, 400, { error: 'missing settings' });
         const saved = await writeSettings(body.settings);
-        cache = null;
+        dropCache();
         taskService.reset();
         return send(res, 200, { ok: true, settings: saved });
       }
@@ -877,7 +910,7 @@ export function createServer(opts = {}) {
         const r = await handleNew(res, body, pipFree, colors(body));
         if (r && r.linkTo) {
           await updateState((st) => { st.links[r.id] = r.linkTo; });
-          cache = null;
+          dropCache();
         }
         // A "From Jira" ticket started from the dialog leaves the queue now,
         // before its transcript exists.
@@ -908,7 +941,7 @@ export function createServer(opts = {}) {
           return send(res, 400, { error: 'missing id' });
         }
         const favorited = await toggleFavorite(body.id);
-        cache = null; // favorites changed -> invalidate scan cache
+        dropCache(); // favorites changed -> invalidate scan cache
         return send(res, 200, { id: body.id, favorited });
       }
 
@@ -925,7 +958,7 @@ export function createServer(opts = {}) {
         const { match } = findSession(sessions, id, { slug });
         if (!match) return send(res, 404, { error: 'unknown id' });
         const r = await deleteSession(match);
-        cache = null; // list changed
+        dropCache(); // list changed
         return send(res, 200, { ok: true, id: match.id, title: match.title, hadDir: r.hadDir });
       }
 
@@ -954,7 +987,7 @@ export function createServer(opts = {}) {
             results.push({ id, ok: false, error: String(err && err.message ? err.message : err) });
           }
         }
-        cache = null; // list changed
+        dropCache(); // list changed
         const deleted = results.filter((r) => r.ok).length;
         return send(res, 200, { ok: true, results, deleted, failed: results.length - deleted });
       }
@@ -974,7 +1007,7 @@ export function createServer(opts = {}) {
             results.push({ id, ok: false, error: String(err && err.message ? err.message : err) });
           }
         }
-        cache = null;
+        dropCache();
         const restored = results.filter((r) => r.ok).length;
         return send(res, 200, { ok: true, results, restored, failed: results.length - restored });
       }
@@ -984,7 +1017,7 @@ export function createServer(opts = {}) {
         const id = body && typeof body.id === 'string' ? body.id : null;
         if (!id) return send(res, 400, { error: 'missing id' });
         const r = await restoreSession(id);
-        cache = null;
+        dropCache();
         return send(res, 200, { ok: true, id: r.id });
       }
 

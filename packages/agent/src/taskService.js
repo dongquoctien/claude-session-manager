@@ -32,6 +32,8 @@ import {
 
 /** Next steps a PR with no conversation of its task still shows (it needs the user). */
 const PR_ONLY_STEPS = new Set(['feedback', 'reapprove', 'askReview', 'askAgain']);
+/** Steps that say a task has no PR: only once the PRs were read. */
+const NO_PR_STEPS = new Set(['openPrMaster', 'openPrDevelop']);
 /** After a PR command ran (its conversation went idle), the open PRs are read again — at most this often. */
 const OPEN_PR_REFRESH_MS = 20_000;
 
@@ -267,7 +269,7 @@ export function createTaskService(deps = {}) {
    * run in the background and the page sees them on its next poll.
    * @param {import('@csm/core').Settings} settings
    * @param {import('@csm/core').Session[]} sessions
-   * @param {{ force?: boolean, key?: string }} [opts]
+   * @param {{ force?: boolean, key?: string, wait?: boolean }} [opts]  wait: false = answer with what is there (the start screen was left early)
    */
   async function ensureFresh(settings, sessions, opts = {}) {
     const ttl = settings.refreshMinutes * 60_000;
@@ -291,9 +293,42 @@ export function createTaskService(deps = {}) {
       const p = refreshQueue(settings);
       if (!queue.at || opts.force || opts.queue) waits.push(p);
     }
-    if (waits.length) {
+    if (waits.length && opts.wait !== false) {
       await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, deps.firstWaitMs ?? 4000))]);
     }
+  }
+
+  /**
+   * The desktop app starts (startupService.js): read what is due, each source
+   * on its own promise (null = not set up). GitHub does not wait for the
+   * conversations to be scanned: it is the slowest one.
+   * `rest`: tickets only the open PRs name, once both are in.
+   * @param {import('@csm/core').Settings} settings
+   * @param {Promise<import('@csm/core').Session[]>} sessions
+   * @param {() => string[]} extraKeys
+   */
+  function startRead(settings, sessions, extraKeys) {
+    const due = (at) => now() - at > settings.refreshMinutes * 60_000;
+    const unseen = (k) => !jira.issues.has(k) && !jira.keysAt.has(k);
+    const github = !settings.githubRepos.length ? null : (async () => {
+      if (prs.running || due(prs.at)) await refreshPrs(settings);
+      return prs.error ? { state: 'bad', at: prs.okAt || null, error: prs.error } : { state: 'ok', n: prs.list.length };
+    })();
+    const tickets = !settings.jiraSite ? null : (async () => {
+      if (!await credentials(settings)) return { state: 'off' };
+      const keys = wantedKeys(await sessions, extraKeys());
+      const filters = settings.jiraFilters.length && (queue.running || due(queue.at)) ? refreshQueue(settings) : null;
+      if (jira.running || due(jira.at) || keys.some(unseen)) await refreshJira(settings, keys);
+      await filters;
+      return jira.error ? { state: 'bad', at: jira.at || null, error: jira.error } : { state: 'ok', n: keys.filter((k) => jira.issues.has(k)).length };
+    })();
+    const rest = Promise.all([github, tickets]).then(async ([, t]) => {
+      if (!t || t.state !== 'ok') return;
+      const more = wantedKeys(await sessions, extraKeys()).filter(unseen);
+      if (more.length) await refreshJira(settings, more);
+    });
+    rest.catch(() => {}); // told by the source it came from
+    return { jira: tickets, github, rest };
   }
 
   /** Jira status of a session's task (for search). */
@@ -467,6 +502,9 @@ export function createTaskService(deps = {}) {
    * @param {import('@csm/core').Settings} settings
    */
   function info(sessions, settings) {
+    // GitHub is set up but was never read yet (still starting, or gh fails):
+    // "no PR yet" is not known.
+    const prsUnread = settings.githubRepos.length > 0 && !prs.okAt;
     recordHistory(sessions);
     const finishedList = settings.finishedStatuses.map((x) => x.toLowerCase());
     const isFinished = (status) => !!status && finishedList.includes(status.toLowerCase());
@@ -545,7 +583,8 @@ export function createTaskService(deps = {}) {
       }
       const onBranch = (s) => !!s.taskBranch || (!!s.branch && [...g.keys].some((k) => s.branch.toUpperCase().includes(k)));
       const hasBranch = g.sessions.some(onBranch);
-      const next = nextStep({ key: rk, status, prs: taskPrs, finished, worktrees, hasBranch }, settings.rules, stepOpts);
+      let next = nextStep({ key: rk, status, prs: taskPrs, finished, worktrees, hasBranch }, settings.rules, stepOpts);
+      if (next && prsUnread && NO_PR_STEPS.has(next.id)) next = null;
       if (g.orphan && !(next && PR_ONLY_STEPS.has(next.id))) continue;
       // Counted: something to do (or to ask again) on an unfinished task, and
       // comments to answer on an open PR of a finished one.
@@ -700,6 +739,7 @@ export function createTaskService(deps = {}) {
 
   return {
     ensureFresh,
+    startRead,
     info,
     rollupOf,
     /** A key's Jira issue as last read (null when not read). */

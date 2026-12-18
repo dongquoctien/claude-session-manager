@@ -37,7 +37,8 @@ packages/
                          plan.js = Today's plan popup + filter;
                          activity.js = GitHub activity bell + popup;
                          staging.js = staging sheet chip, popup, dialogs;
-                         settingsTabs.js = the tabs of Task settings
+                         settingsTabs.js = the tabs of Task settings;
+                         startup.js = the desktop app's start screen
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js,
                          ghToast.js = GitHub notification text)
@@ -326,6 +327,7 @@ it is written: a bad value once overwrote it with the default).
 user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
+`/api/startup` takes nothing from the request: it reads what is due.
 `/api/staging/*`: the workbook opened is the one in the settings file
 (`/api/staging/test` opens the one being typed, read-only). A change names
 one of the user's **own rows as last read** + `set: selected | batch |
@@ -444,6 +446,13 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
 - **PRs after a PR command:** when a task's conversation goes busy → idle
   (`?refresh=KEY`), the open PRs alone are read again (≤ every 20s); one no
   longer open (merged / closed) → everything. Was: up to `refreshMinutes`.
+- **The PR chip and the STG chip share one line (≤ 600px, `.sum-line`).**
+  The STG chip keeps its size (no tester on it: tooltip and popup have it);
+  the PR chip gives way. Its parts sit in `.pts`, a wrapping box one line
+  high: a part that doesn't fit wraps out of sight **whole**, from the end,
+  so they are ordered by what matters (to answer, dismissed, approved,
+  waits, then draft, merged) and the tooltip has them all. Measured with the
+  longest texts: one line at 464 (the widget), 480, 400 and 320px.
 - **PR details (≤ 600px):** the one PR chip of a narrow list (widget card,
   pinned window) is a button → a popup (`togglePrPop`, the menu pattern +
   `fitMenu`): per open PR its state, approvers (those from before the last
@@ -786,7 +795,8 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
   again: the toast says so when it could not be checked. Two rows of the
   user's that say the same are never changed.
 - **Read on demand:** when a page shows its tasks and the last read is older
-  than `staging.every` minutes (15). The floating button's
+  than `staging.every` minutes (15), **beside** GitHub (it used to wait for
+  it: chips ~9s after a start). The floating button's
   `/api/tasks?summary=1` never starts Excel. Kept in
   `~/.claude/csm-staging.json`: the user's rows and which repos of a ticket
   are listed — nothing else of other people's rows is kept or sent.
@@ -999,6 +1009,33 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
 - Geometry is pure and tested (`widgetLayout.js`): the card goes on the
   button's side of the screen, above it (full height) when it is in the
   lower half, else below.
+- **Start screen (`ui/public/startup.js`, `agent/src/startupService.js`,
+  `/api/startup`)**, in the list's own card, once per app start (the panel's
+  URL has `&start=<version>`, taken off at once). Measured before it: the list
+  at 0.3s, filed again when GitHub came (4.3s), STG chips at 8.8s. Now the
+  list is painted once, complete, ~5s after the start (GitHub is most of it).
+  - POST starts every source that is **due** side by side, GET says how far
+    it is. Sources not set up are not listed. `done` includes what the list
+    needs after that: tickets only the open PRs name, git's "pushed?" of the
+    sheet's rows (`prepare`: 0.7s, run while GitHub is read).
+  - The page is `display: none` behind it (`body.starting`), so nothing can be
+    clicked; the button's menu (Today's plan…, New session…, activity) skips
+    it. A fixed overlay was no option: the card is scaled while it opens,
+    and a fixed box then follows the card, not the window.
+  - Opens without the rest after 10s or on **Open now** (`/api/tasks?now=1`:
+    what has been read, no waiting), a toast says what is missing, and the list
+    is painted again when it is in. A failed source: amber + since when its data
+    is, 1.5s to read it.
+  - While the PRs were never read, no step says "no PR yet" (`NO_PR_STEPS`).
+  - `getSessions` shares a running scan (the page asks for three things at
+    once: three scans of ~240ms); a change drops it (`dropCache`).
+  - uPlot (Monitor) is no `<script>` in the page any more: app.js waited for
+    the CDN, the widget too, which has no Monitor.
+  - Testing the whole app unseen: import `desktop/src/main.js` from a script
+    that stubs `BrowserWindow.prototype.show / showInactive / focus`,
+    `globalShortcut.register` and `Notification.prototype.show`, with its own
+    `--user-data-dir` and `CLAUDE_CONFIG_DIR`. A copied config folder has other
+    paths, so the branch cache misses and every transcript is read again.
 - Single instance (`requestSingleInstanceLock`): a second launch opens the
   running app's list. The app runs until Quit (button menu).
 - Dev: `npm run desktop`. The Electron binary may need
