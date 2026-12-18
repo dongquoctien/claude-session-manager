@@ -19,6 +19,8 @@ import {
   worktreeName,
   fetchFilter as coreFetchFilter,
   searchFilter as coreSearchFilter,
+  fetchPersonFields as coreFetchPersonFields,
+  fetchTicketFacts as coreFetchTicketFacts,
   buildQueue,
   queueSessionKeys,
   doneInMarks,
@@ -49,6 +51,8 @@ export function createTaskService(deps = {}) {
   const loadJiraToken = deps.loadJiraToken || coreLoadJiraToken;
   const fetchFilter = deps.fetchFilter || coreFetchFilter;
   const searchFilter = deps.searchFilter || coreSearchFilter;
+  const fetchPersonFields = deps.fetchPersonFields || coreFetchPersonFields;
+  const fetchTicketFacts = deps.fetchTicketFacts || coreFetchTicketFacts;
   const now = deps.now || Date.now;
   const cachePath = () => path.join(configDir(), 'csm-jira-cache.json');
   /** "From Jira": filter id -> { name, issues, error, at } (last good issues kept on error). */
@@ -645,6 +649,20 @@ export function createTaskService(deps = {}) {
     };
   }
 
+  /** Ids of Jira's people fields (Coworkers, Tester…), read once. */
+  let personFields = null;
+  /**
+   * Due date, priority and people of these tickets, now from Jira, for the
+   * staging sheet. Empty without Jira; throws when it can't be read.
+   * @param {import('@csm/core').Settings} settings @param {string[]} keys
+   */
+  async function ticketFacts(settings, keys) {
+    const c = keys.length ? await credentials(settings) : null;
+    if (!c) return new Map();
+    if (!personFields) personFields = await fetchPersonFields(c).catch(() => null);
+    return fetchTicketFacts(c, keys, personFields || []);
+  }
+
   /** One issue for the Link dialog preview (cache first, else one fetch). */
   async function preview(settings, key) {
     if (jira.issues.has(key)) return jira.issues.get(key);
@@ -697,9 +715,11 @@ export function createTaskService(deps = {}) {
     resumeTarget,
     startFolder,
     filterName,
+    ticketFacts,
     /** Settings or token changed: re-read the token, refetch on next request. */
     reset() {
       cred = undefined;
+      personFields = null;
       jira.at = 0;
       jira.error = null;
       jira.keysAt.clear();

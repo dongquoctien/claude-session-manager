@@ -649,6 +649,11 @@
     <div class="modal modal-pick" role="dialog" aria-modal="true" aria-label="Done in another conversation"></div>
   </div>
 
+  <!-- Staging sheet (staging.js): add rows / confirm changed cells. -->
+  <div id="stg-overlay" class="modal-overlay" hidden>
+    <form class="modal modal-stg" role="dialog" aria-modal="true" aria-label="Staging sheet" autocomplete="off" novalidate></form>
+  </div>
+
   <div id="link-overlay" class="modal-overlay" hidden>
     <form id="link-form" class="modal modal-link" role="dialog" aria-modal="true"
           aria-labelledby="link-title" autocomplete="off" novalidate>
@@ -681,13 +686,25 @@
   <!-- Task settings: kept on this machine only (~/.claude/csm-settings.json;
        the Jira token is encrypted apart and never shown again). -->
   <div id="settings-overlay" class="modal-overlay" hidden>
-    <form id="settings-form" class="modal modal-settings" role="dialog" aria-modal="true"
+    <form id="settings-form" class="modal modal-settings modal-tabs" role="dialog" aria-modal="true"
           aria-labelledby="settings-title" autocomplete="off" novalidate>
       <div class="modal-head">
         <svg class="icon modal-icon modal-icon-accent" viewBox="0 0 24 24"><use href="#i-settings"/></svg>
         <h2 id="settings-title">Task settings</h2>
       </div>
 
+      <div class="st-tabs" role="tablist" aria-label="Task settings">
+        <button type="button" role="tab" id="st-tab-tasks" class="st-tab" data-tab="tasks" aria-controls="st-panel-tasks" aria-selected="true" tabindex="0"><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg><span>Tasks</span></button>
+        <button type="button" role="tab" id="st-tab-jira" class="st-tab" data-tab="jira" aria-controls="st-panel-jira" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-link"/></svg><span>Jira</span></button>
+        <button type="button" role="tab" id="st-tab-today" class="st-tab" data-tab="today" aria-controls="st-panel-today" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg><span>Today</span></button>
+        <button type="button" role="tab" id="st-tab-github" class="st-tab" data-tab="github" aria-controls="st-panel-github" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-pull-request"/></svg><span>GitHub</span></button>
+        <button type="button" role="tab" id="st-tab-next" class="st-tab" data-tab="next" aria-controls="st-panel-next" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-play"/></svg><span>Next step</span></button>
+        <button type="button" role="tab" id="st-tab-notify" class="st-tab" data-tab="notify" aria-controls="st-panel-notify" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-bell"/></svg><span>Notify</span></button>
+        <button type="button" role="tab" id="st-tab-staging" class="st-tab" data-tab="staging" aria-controls="st-panel-staging" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>Staging</span></button>
+        <button type="button" role="tab" id="st-tab-app" class="st-tab" data-tab="app" aria-controls="st-panel-app" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg><span>App</span></button>
+      </div>
+      <div class="st-body">
+      <div class="st-panel" role="tabpanel" id="st-panel-tasks" data-panel="tasks" aria-labelledby="st-tab-tasks">
       <section class="set-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg> Task keys</h3>
         <p class="desc">How a conversation is tied to a Jira task. Nothing here leaves your computer.</p>
@@ -724,10 +741,11 @@
         </table>
         <button type="button" id="set-routine-add" class="btn btn-ghost btn-add"><svg class="icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg> add a routine</button>
       </section>
-
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-jira" data-panel="jira" aria-labelledby="st-tab-jira" hidden>
       <section class="set-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg> Jira status</h3>
-        <p class="desc">Read-only: csm only reads summary, status, type, parent and links. It never changes a ticket.</p>
+        <p class="desc">Read-only: csm only reads summary, status, type, parent and links (and due date, priority, reporter and co-workers for the staging sheet). It never changes a ticket.</p>
         <div class="set-grid">
           <div>
             <label class="field-label" for="set-email">Email</label>
@@ -762,28 +780,6 @@
         <p class="hint">Roll-up: a sub-task counts as its parent task. Epics are never merged, and linked issues (relates / blocks / clones) only show as “related”.</p>
       </section>
 
-      <section class="set-sec" id="set-plan-sec">
-        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg> Today's plan</h3>
-        <p class="desc">The tickets you planned for the day, checked against your conversations: which have none, which are open, which you worked on today. csm only <b>reads</b> the file; it never writes or posts anything.</p>
-        <div class="field-label">Read the list from <span class="field-note">— the first file that exists; <code>{date}</code> = today, <span id="set-plan-date"></span></span></div>
-        <div class="pf-list" id="set-plan-files"></div>
-        <div><button type="button" id="set-plan-add" class="btn btn-ghost btn-add"><svg class="icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg> Add a file</button></div>
-        <p class="hint">A full path to a <code>.md</code> or <code>.txt</code> file; <code>~</code> = your home folder. No file for today → the popup offers <b>Paste today's list</b> instead (kept until midnight).</p>
-        <div class="field-label">What counts as a planned ticket</div>
-        <div class="pf-rule" id="set-plan-preview" hidden></div>
-        <p class="hint">A line that <b>starts</b> with a task key (<code>1.</code> / <code>01/</code> / <code>-</code> / <code>*</code>, then the key) is a ticket; a <code>- KEY</code> under a numbered one is its sub-ticket. Keys further in a line are not. The list ends at the first heading line ending in <code>:</code> (e.g. <i>Off my list:</i>). The text after <code>Today:</code> is shown under the ticket. Only the task keys above count.</p>
-        <div class="field-label">Started today</div>
-        <p class="hint">= a conversation of the ticket was active today: its own, its sub-ticket's, or one whose branch / worktree folder names it. <b>Nothing for me today</b> and <b>Done in another conversation</b> (the popup's ▾) count too, for today only. <b>Start</b> runs the task command above in a new session.</p>
-        <div class="field-label">Suggestions</div>
-        <p class="hint">The popup suggests counting the tickets you <b>typed</b> in a conversation active today; nothing is counted until you click. Never suggested: conversations started with a routine, and the ones you closed with <b>Never suggest this conversation</b>.</p>
-        <div class="pf-never" id="set-plan-never" hidden></div>
-        <div class="checks">
-          <label class="toggle"><input type="checkbox" id="set-plan-remind" /> Remind me at <input id="set-plan-at" class="field-input pf-time" type="time" value="15:00" /> if a ticket still has no conversation (notification from the floating button)</label>
-          <label class="toggle"><input type="checkbox" id="set-plan-button" /> Show <b>Today</b> with the count of tickets not started in the header and the button's menu</label>
-        </div>
-        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>The file paths are kept in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. The agent reads only those files (<code>.md</code> / <code>.txt</code>), and the page gets the tickets of the list and their state.</span></div>
-      </section>
-
       <section class="set-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg> Start from Jira filters</h3>
         <p class="desc">Tickets in these saved filters that have no session yet are listed on top of the Tasks layout, with a button to start them. Read-only: csm only runs the filters.</p>
@@ -806,9 +802,33 @@
         </div>
         <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>Filter numbers are kept in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. The agent only sends <code>GET …/search/jql?jql=filter = &lt;number&gt;</code> to your saved Jira site; the page never sends a command, only which filter and which ticket.</span></div>
       </section>
-
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-today" data-panel="today" aria-labelledby="st-tab-today" hidden>
+      <section class="set-sec" id="set-plan-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg> Today's plan</h3>
+        <p class="desc">The tickets you planned for the day, checked against your conversations: which have none, which are open, which you worked on today. csm only <b>reads</b> the file; it never writes or posts anything.</p>
+        <div class="field-label">Read the list from <span class="field-note">— the first file that exists; <code>{date}</code> = today, <span id="set-plan-date"></span></span></div>
+        <div class="pf-list" id="set-plan-files"></div>
+        <div><button type="button" id="set-plan-add" class="btn btn-ghost btn-add"><svg class="icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg> Add a file</button></div>
+        <p class="hint">A full path to a <code>.md</code> or <code>.txt</code> file; <code>~</code> = your home folder. No file for today → the popup offers <b>Paste today's list</b> instead (kept until midnight).</p>
+        <div class="field-label">What counts as a planned ticket</div>
+        <div class="pf-rule" id="set-plan-preview" hidden></div>
+        <p class="hint">A line that <b>starts</b> with a task key (<code>1.</code> / <code>01/</code> / <code>-</code> / <code>*</code>, then the key) is a ticket; a <code>- KEY</code> under a numbered one is its sub-ticket. Keys further in a line are not. The list ends at the first heading line ending in <code>:</code> (e.g. <i>Off my list:</i>). The text after <code>Today:</code> is shown under the ticket. Only the task keys in the Tasks tab count.</p>
+        <div class="field-label">Started today</div>
+        <p class="hint">= a conversation of the ticket was active today: its own, its sub-ticket's, or one whose branch / worktree folder names it. <b>Nothing for me today</b> and <b>Done in another conversation</b> (the popup's ▾) count too, for today only. <b>Start</b> runs the task command (Tasks tab) in a new session.</p>
+        <div class="field-label">Suggestions</div>
+        <p class="hint">The popup suggests counting the tickets you <b>typed</b> in a conversation active today; nothing is counted until you click. Never suggested: conversations started with a routine, and the ones you closed with <b>Never suggest this conversation</b>.</p>
+        <div class="pf-never" id="set-plan-never" hidden></div>
+        <div class="checks">
+          <label class="toggle"><input type="checkbox" id="set-plan-remind" /> Remind me at <input id="set-plan-at" class="field-input pf-time" type="time" value="15:00" /> if a ticket still has no conversation (notification from the floating button)</label>
+          <label class="toggle"><input type="checkbox" id="set-plan-button" /> Show <b>Today</b> with the count of tickets not started in the header and the button's menu</label>
+        </div>
+        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>The file paths are kept in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. The agent reads only those files (<code>.md</code> / <code>.txt</code>), and the page gets the tickets of the list and their state.</span></div>
+      </section>
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-github" data-panel="github" aria-labelledby="st-tab-github" hidden>
       <section class="set-sec">
-        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-pull-request"/></svg> Pull requests &amp; next step</h3>
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-pull-request"/></svg> Pull requests</h3>
         <p class="desc">Uses the GitHub CLI you are already signed in to (gh). Read-only.</p>
         <div id="set-gh" class="hint"></div>
         <label class="field-label" for="set-gh-login">Pull requests of</label>
@@ -827,29 +847,6 @@
             <input id="set-master" class="field-input mono" type="text" spellcheck="false" placeholder="main" />
           </div>
         </div>
-        <div class="field-label">Statuses</div>
-        <div class="status-grid">
-          <span>In progress</span><div class="pill-edit" data-list="rules.inProgress" data-placeholder="add"></div>
-          <span>Merged or later</span><div class="pill-edit" data-list="rules.merged" data-placeholder="add"></div>
-          <span>QA testing</span><div class="pill-edit" data-list="rules.inReview" data-placeholder="add"></div>
-          <span>Ready to release</span><div class="pill-edit" data-list="rules.ready" data-placeholder="add"></div>
-        </div>
-        <div class="field-label">Next-step rules</div>
-        <table class="rules">
-          <thead><tr><th>When</th><th>Show</th><th>Button runs (new session)</th></tr></thead>
-          <tbody>
-            <tr><td><b>In progress</b>, on a task branch, no PR to the first branch</td><td>Open the PR</td><td><input class="field-input mono" data-rule="openPrDevelop" spellcheck="false" placeholder="none" /></td></tr>
-            <tr><td><b>Merged</b> or later, no release PR yet</td><td>Open the release PR (draft until ready)</td><td><input class="field-input mono" data-rule="openPrMaster" spellcheck="false" placeholder="none" /></td></tr>
-            <tr><td><b>Ready to release</b> and the release PR is a draft</td><td>Take it out of draft and ask for review</td><td><input class="field-input mono" data-rule="prPost" spellcheck="false" placeholder="none" /></td></tr>
-            <tr><td><b>Ready to release</b>, the release PR is out of draft, and no review request is recorded</td><td>Ask for review</td><td class="dim">the command above</td></tr>
-            <tr><td>A push dismissed the approval of a release PR</td><td>Ask for a review again</td><td class="dim">the command above</td></tr>
-            <tr><td>Asked for a review, and nobody reviewed it for the days below</td><td>Ask again (a reminder)</td><td class="dim">the command above</td></tr>
-            <tr><td>A PR has changes requested, unresolved threads, or a review / comment you have not answered</td><td>Answer the review</td><td><input class="field-input mono" data-rule="feedback" spellcheck="false" placeholder="none" /></td></tr>
-            <tr><td><b>QA testing</b> and the release PR is a draft</td><td>QA is testing: keep it a draft</td><td class="dim">none</td></tr>
-            <tr><td>Finished, and its worktree folder is still on disk</td><td>Clean up the worktree</td><td><input class="field-input mono" data-rule="cleanWorktree" spellcheck="false" placeholder="none" /></td></tr>
-          </tbody>
-        </table>
-        <p class="hint">A command starts with <code>/</code>; <code>{key}</code> becomes the task key. The button only opens a new claude session in the task's folder with that command. csm itself never posts, comments or changes a PR.</p>
         <div class="field-label">Review requests</div>
         <div class="rq-days">
           <label class="toggle"><input type="checkbox" id="set-rq-on" /> Remind me to ask again after</label>
@@ -867,10 +864,45 @@
         <div class="pill-edit" data-list="skipPrLabels" data-placeholder="add a GitHub label"></div>
         <p class="hint">PRs with one of these labels (e.g. data fixes) get no review reminders, and no group of their own when no conversation is filed under their ticket. Comments on them still count as to answer.</p>
       </section>
-
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-next" data-panel="next" aria-labelledby="st-tab-next" hidden>
+      <section class="set-sec nx" id="set-next-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-play"/></svg> Next step</h3>
+        <p class="desc">What each task shows as its next step, and the command its button runs.</p>
+        <div class="field-label">Statuses</div>
+        <div class="status-grid">
+          <span>In progress</span><div class="pill-edit" data-list="rules.inProgress" data-placeholder="add"></div>
+          <span>Merged or later</span><div class="pill-edit" data-list="rules.merged" data-placeholder="add"></div>
+          <span>QA testing</span><div class="pill-edit" data-list="rules.inReview" data-placeholder="add"></div>
+          <span>Ready to release</span><div class="pill-edit" data-list="rules.ready" data-placeholder="add"></div>
+        </div>
+        <div class="field-label">Next-step rules</div>
+        <table class="rules">
+          <thead><tr><th>When</th><th>Show</th><th>Button runs</th></tr></thead>
+          <tbody>
+            <tr><td><b>In progress</b>, on a task branch, no PR to the first branch</td><td>Open the PR</td><td><input class="field-input mono" data-rule="openPrDevelop" spellcheck="false" placeholder="none" /></td></tr>
+            <tr><td><b>Merged</b> or later, no release PR yet</td><td>Open the release PR (draft until ready)</td><td><input class="field-input mono" data-rule="openPrMaster" spellcheck="false" placeholder="none" /></td></tr>
+            <tr><td><b>Ready to release</b> and the release PR is a draft</td><td>Take it out of draft and ask for review</td><td><input class="field-input mono" data-rule="prPost" spellcheck="false" placeholder="none" /></td></tr>
+            <tr><td>A PR has changes requested, unresolved threads, or a review / comment you have not answered</td><td>Answer the review</td><td><input class="field-input mono" data-rule="feedback" spellcheck="false" placeholder="none" /></td></tr>
+            <tr><td>Finished, and its worktree folder is still on disk</td><td>Clean up the worktree</td><td><input class="field-input mono" data-rule="cleanWorktree" spellcheck="false" placeholder="none" /></td></tr>
+          </tbody>
+        </table>
+        <details class="nx-more">
+          <summary>4 more steps with no command of their own</summary>
+          <table class="rules"><tbody>
+            <tr><td><b>Ready to release</b>, the release PR is out of draft, and no review request is recorded</td><td>Ask for review</td><td class="dim">the “out of draft” command</td></tr>
+            <tr><td>A push dismissed the approval of a release PR</td><td>Ask for a review again</td><td class="dim">the “out of draft” command</td></tr>
+            <tr><td>Asked for a review, and nobody reviewed it for the days set in the GitHub tab</td><td>Ask again (a reminder)</td><td class="dim">the “out of draft” command</td></tr>
+            <tr><td><b>QA testing</b> and the release PR is a draft</td><td>QA is testing: keep it a draft</td><td class="dim">none</td></tr>
+          </tbody></table>
+        </details>
+        <p class="hint">A command starts with <code>/</code>; <code>{key}</code> becomes the task key. The button runs it in the conversation that did the task's work. csm itself never posts, comments or changes a PR.</p>
+      </section>
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-notify" data-panel="notify" aria-labelledby="st-tab-notify" hidden>
       <section class="set-sec" id="set-activity-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-bell"/></svg> GitHub activity &amp; notifications</h3>
-        <p class="desc">What other people do on your PRs, and on the PRs you reviewed: the bell in the header lists it. Read with gh, as the account in <b>Pull requests of</b>. csm never comments, resolves or approves.</p>
+        <p class="desc">What other people do on your PRs, and on the PRs you reviewed: the bell in the header lists it. Read with gh, as the account in <b>Pull requests of</b> (GitHub tab). csm never comments, resolves or approves.</p>
         <table class="nt-table">
           <thead><tr><th>Tell me when</th><th class="c">Windows</th><th class="c">In the list</th></tr></thead>
           <tbody id="set-act-kinds"></tbody>
@@ -880,10 +912,43 @@
           <input id="set-act-every" class="field-input" type="number" min="1" max="30" step="1" />
           <span>minutes</span>
         </div>
-        <p class="hint">While this list or the floating button is open (nothing is checked otherwise). <b>Windows</b> = a notification from the floating button (the desktop app); several updates in one check make one notification. Always left out: bots, anything you did yourself, and PRs with a label of <b>PRs that need no review round</b> above. GitHub does not record when a thread was resolved: csm compares with its last check, so the time shown is when csm saw it. The first check only takes a snapshot: nothing from before is announced.</p>
+        <p class="hint">While this list or the floating button is open (nothing is checked otherwise). <b>Windows</b> = a notification from the floating button (the desktop app); several updates in one check make one notification. Always left out: bots, anything you did yourself, and PRs with a label of <b>PRs that need no review round</b> (GitHub tab). GitHub does not record when a thread was resolved: csm compares with its last check, so the time shown is when csm saw it. The first check only takes a snapshot: nothing from before is announced.</p>
         <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>Kept in <code>~/.claude/csm-github-activity.json</code> on this computer (the last 14 days, and what you read). Each check is one small search; the PRs are read again only when it shows a change. Comment text from other people is shown as text, never as HTML.</span></div>
       </section>
-
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-staging" data-panel="staging" aria-labelledby="st-tab-staging" hidden>
+      <section class="set-sec" id="set-staging-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg> Staging sheet</h3>
+        <p class="desc">An Excel workbook your team shares on OneDrive or SharePoint, where branches queue for a staging deploy. csm shows on each task where its rows stand, and changes your own rows after you confirm. Empty = not used.</p>
+        <label class="field-label" for="set-stg-book">Workbook</label>
+        <div class="inline-row">
+          <input id="set-stg-book" class="field-input mono" type="text" spellcheck="false" placeholder="https://….sharepoint.com/… (Share › Copy link), or a full path to an .xlsx file" />
+          <button type="button" id="set-stg-test" class="btn btn-ghost">Test</button>
+        </div>
+        <div id="set-stg-state" class="hint"></div>
+        <p class="hint">With a sharing link, open the file once in the Excel desktop app first: csm then finds the file's own address by itself.</p>
+        <div class="set-grid">
+          <div>
+            <label class="field-label" for="set-stg-name">My name in its Assignee column</label>
+            <input id="set-stg-name" class="field-input" type="text" spellcheck="false" maxlength="60" />
+          </div>
+          <div>
+            <div class="field-label">Testers</div>
+            <div class="pill-edit" data-list="stagingTesters" data-placeholder="add a name"></div>
+          </div>
+        </div>
+        <p class="hint">Tester is filled in when the ticket's Reporter or a co-worker in Jira (a field called Coworkers, Tester or QA) is one of these, else it stays blank. Due date and priority come from Jira too.</p>
+        <p class="hint">Columns are found by their titles: Repo, Branch, Ticket ID, Assignee, Tester, Due Date, Priority, Status, Note. Statuses: Waiting, Selected, In Batch, QA Passed, QA Failed, Removed.</p>
+        <div class="rq-days">
+          <label for="set-stg-every">Read it again every</label>
+          <input id="set-stg-every" class="field-input" type="number" min="5" max="120" step="5" />
+          <span>minutes while this list is open</span>
+        </div>
+        <p class="hint">Read with Excel on this computer, hidden: it is signed in already. It takes a few seconds and closes again.</p>
+        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>The address stays in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. csm writes only after you confirm, only to rows with your name, and nothing at all if a cell changed since you saw it.</span></div>
+      </section>
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-app" data-panel="app" aria-labelledby="st-tab-app" hidden>
       <section class="set-sec" id="set-term-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-palette"/></svg> Terminal colours</h3>
         <p class="desc">Colours of the Windows Terminal tab csm opens or resumes a conversation in. csm's own schemes are added to Windows Terminal as a fragment: your settings.json is changed only by the Tab bar button below.</p>
@@ -922,9 +987,11 @@
         <p class="desc">Conversations deleted in csm go to its own trash (<code>~/.claude/.csm-trash</code>) and can be restored from there (<code>csm trash</code>, <code>csm restore</code>).</p>
         <div class="inline-row set-trash"><span id="set-trash-text" class="grow"></span><button type="button" id="set-trash-empty" class="btn btn-ghost btn-text-danger" hidden>Delete those for good…</button></div>
       </section>
-
+      </div>
+      </div>
       <div id="settings-error" class="new-error" role="alert" hidden></div>
       <div class="modal-actions">
+        <span id="settings-changed" class="st-chg" hidden></span>
         <button type="button" id="settings-cancel" class="btn btn-ghost">Cancel</button>
         <button type="submit" id="settings-save" class="btn btn-primary"><svg class="icon" viewBox="0 0 24 24"><use href="#i-check"/></svg> Save</button>
       </div>

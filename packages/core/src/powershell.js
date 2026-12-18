@@ -39,10 +39,15 @@ const BOOTSTRAP = encodeCommand(
   + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__csm.Trim()))))',
 );
 
+/** How long a helper whose answer is complete may take to exit before it is ended. */
+const END_GRACE_MS = 5000;
+
 /**
  * Run a PowerShell script hidden and collect its stdout. Never throws.
  * @param {string} script
- * @param {{ timeoutMs?: number }} [opts]
+ * @param {{ timeoutMs?: number, endLine?: string }} [opts]  endLine: a line the
+ *   script prints last (letters only); seen → resolved at once, without
+ *   waiting for the process to exit (one that used COM can hang there)
  * @returns {Promise<{ ok: boolean, stdout: string, error?: string }>}
  */
 export function runPowerShell(script, opts = {}) {
@@ -62,10 +67,22 @@ export function runPowerShell(script, opts = {}) {
     }
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
+    let ended = false; // opts.endLine was seen: the answer is complete
+    const endLine = opts.endLine ? new RegExp(`^${opts.endLine}\\r?$`, 'm') : null;
     child.stdin.on('error', () => {}); // the helper may exit before reading it all
     child.stdin.end(Buffer.from(script, 'utf8').toString('base64'));
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (c) => { stdout += c; });
+    child.stdout.on('data', (c) => {
+      stdout += c;
+      if (!endLine || ended || !endLine.test(stdout)) return;
+      ended = true;
+      clearTimeout(timer);
+      // It should exit by itself now; one that hangs is ended a little later.
+      const late = setTimeout(() => child.kill(), END_GRACE_MS);
+      late.unref();
+      child.once('close', () => clearTimeout(late));
+      resolve({ ok: true, stdout });
+    });
     child.on('error', (err) => {
       clearTimeout(timer);
       resolve({ ok: false, stdout, error: String(err && err.message || err) });

@@ -44,6 +44,7 @@ export {
   cleanCommand,
   cleanFilterId,
   cleanSchemeName,
+  cleanWorkbook,
   settingsPath,
   KEY_SOURCES,
   RULE_COMMANDS,
@@ -66,7 +67,15 @@ export {
 export { cachedBranches, cachedCwds, cachedTyped, typedText, typedKeys, MAX_KEYS_PER_PROMPT, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
 export { nextStep, inMaster } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
-export { fetchIssues, testJira, fetchFilter, searchFilter } from './jira.js';
+export { fetchIssues, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from './jira.js';
+export { readSheet, writeSheet } from './excel.js';
+export { branchPushState } from './gitPushed.js';
+export { isShareLink, shareRoot, recentWorkbooks, resolveShareLink } from './workbookLink.js';
+export {
+  myStagingRows, listedRepos, stagingDiffs, stagingChip, stagingStep, stagingChange, stagingMissing, taskRepos, repoInMaster,
+  testerOf, sheetPriority, stagingKind, cellDate, dateCell, shortDate, cellKey, repoName, notPushed,
+  STAGING_STATUS, STAGING_MOVES, SHEET_LABELS,
+} from './stagingSheet.js';
 export { buildQueue, queueSessionKeys, dueLabel } from './queue.js';
 export { parsePlan, planPreviewLines, planStates, planSuggestions, planFilePath, readPlanFile, localDate, sessionKeys, doneInMarks, capDoneIn, DONE_IN_MAX, PLAN_MAX_BYTES, PLAN_EXTENSIONS } from './plan.js';
 export {

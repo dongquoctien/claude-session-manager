@@ -23,6 +23,8 @@ packages/
                          tasks.js, branchHistory.js, jira.js, secrets.js,
                          github.js, nextStep.js, reviewLog.js),
                          GitHub activity (ghActivity.js),
+                         staging sheet (excel.js, stagingSheet.js,
+                         workbookLink.js, gitPushed.js),
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
@@ -33,7 +35,9 @@ packages/
                          tasks.js = Tasks layout, task chips, Link + Task
                          settings dialogs (ES module imported by app.js);
                          plan.js = Today's plan popup + filter;
-                         activity.js = GitHub activity bell + popup
+                         activity.js = GitHub activity bell + popup;
+                         staging.js = staging sheet chip, popup, dialogs;
+                         settingsTabs.js = the tabs of Task settings
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js,
                          ghToast.js = GitHub notification text)
@@ -322,6 +326,12 @@ it is written: a bad value once overwrote it with the default).
 user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
+`/api/staging/*`: the workbook opened is the one in the settings file
+(`/api/staging/test` opens the one being typed, read-only). A change names
+one of the user's **own rows as last read** + `set: selected | batch |
+passed` or `take: due | priority | tester`, with the `tok` of what was
+shown; a new row names a repo of one of their tasks and a tester of the
+settings. Cell text, branches and row numbers in a request are ignored.
 GitHub activity: `/api/activity/read` only marks ids already in the store
 (≤ 200); `/api/settings/activity` takes one known kind + a boolean, or a
 whole number of minutes 1–30. Other people's comment text is stored and
@@ -732,6 +742,74 @@ actions, PRs with a `skipPrLabels` label. Verified on real data:
   activity (N new)…** and **Notify me** › session waits + the 6 kinds +
   Notification settings….
 
+## Staging sheet (`core/stagingSheet.js`, `core/excel.js`, `agent/src/stagingService.js`, `ui/public/staging.js`)
+
+An Excel workbook a team shares on OneDrive / SharePoint, where branches
+queue for a staging deploy: one row per repo of a ticket. csm shows each
+task's rows (STG chip + popup), says what to do next, and changes the user's
+own rows after they confirm. Off until Task settings › Staging has a workbook
+and a name. **Its address, its sheet name and people's names are never in the
+repo.** Verified on a real shared workbook (~350 rows, many editors):
+- **Through a hidden Excel of its own** (`New-Object -ComObject
+  Excel.Application`: always a new process, the user's Excel window is never
+  touched). It is signed in already, so no app registration (needs an
+  admin's consent in most companies) and no password. A read takes 1.5–3s
+  (~6s with Jira's dates on the real one), a write + the read that checks it
+  ~4s on a local file; ~200–260 MB that go away within a
+  minute of Quit. Windows + Excel only.
+  - `Workbooks.Open` needs the **file's own address** (spaces as %20). A
+    sharing link (`https://….sharepoint.com/:x:/g/…`), with any query,
+    opens without an error but as the sign-in **web page** (one empty cell,
+    `FileFormat` 44 → code `link`); with `?download=1` it is the real
+    table, but a downloaded copy: saving it never reaches the shared file.
+    `writeSheet` refuses both. So `resolveShareLink` (workbookLink.js)
+    looks the address up in `%APPDATA%\Microsoft\Office\Recent\*.url`
+    (written when a file is opened in the desktop app), same host + same
+    owner / site, and takes it only when its rows equal the link's
+    download. Test puts it in the box; a saved link is replaced in the
+    settings at the first read. ~9s, once.
+  - **PowerShell does not always exit after COM** (2 of 12 reads hung after
+    Quit, the answer long printed; a refresh took 60s): the script ends with
+    an `END` line and `runPowerShell({ endLine })` resolves on it.
+  - `Value2` is set with `InvokeMember` (the COM binder caches the first
+    type: a number after a string threw).
+  - Only a reader that gave no answer is killed, by the PID it printed. A
+    writer never: it may be saving.
+- **Columns by title, not position**: the first visible sheet whose header
+  row (first 5) has Ticket, Repo, Branch, Assignee, Status.
+- **Other people edit it all day.** A row is found by its ticket + repo +
+  branch + assignee + status, never by number. A write carries what each
+  cell held when shown; anything else in it → nothing is written
+  (`changed`). All checks, then all cells, then one Save (AutoSave off in
+  that instance). New rows go right under the last filled one; the running
+  number's formula is copied from the row above. Afterwards the sheet is read
+  again: the toast says so when it could not be checked. Two rows of the
+  user's that say the same are never changed.
+- **Read on demand:** when a page shows its tasks and the last read is older
+  than `staging.every` minutes (15). The floating button's
+  `/api/tasks?summary=1` never starts Excel. Kept in
+  `~/.claude/csm-staging.json`: the user's rows and which repos of a ticket
+  are listed — nothing else of other people's rows is kept or sent.
+- **Steps** (`stagingStep`, the most pressing first): `stgFailed` (QA
+  Failed → fix, push, Back to In Batch) › `stgClose` (its PR to master is
+  merged, or the ticket finished, while the row is still Selected / In Batch:
+  staging keeps getting a released branch → QA Passed) › `stgPush` /
+  `stgSelect` (in review: Waiting → Selected once everything is pushed) ›
+  `stgAdd` (merged into develop within 30 days, no row of anybody's →
+  Waiting). Shown next to the PR step, which stays; only "QA is testing, keep
+  drafts" gives way. "Not needed on staging" = csm-state `stagingSkip`.
+- **Pushed?** (`branchPushState`) asks the clone, without a fetch: commits
+  ahead of origin, changed files, never pushed. No folder of the repo here →
+  not known, and the dialog says "Not checked" — never "pushed".
+- **From Jira:** due date, priority (Highest → High), and the tester only if
+  exactly one of the settings' names is the Reporter or in a people field
+  called Coworkers / Tester / QA. A tester somebody typed stays.
+- **The branch** written = the head of the PR to master, else of the one to
+  develop without its `-develop` ending. Compared with rows typed by hand:
+  the same in all 18 whose PRs csm knows.
+- Tests fake the sheet (`stagingDeps`): none starts Excel. Try writes on a
+  local throwaway .xlsx, never on the shared one.
+
 ## Terminal colours (`core/terminalTheme.js`)
 
 - **CSM Dark / CSM Light** (csm's palette) go to Windows Terminal as a
@@ -960,6 +1038,15 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   `width: fit-content`**, not `left: 50%` + `translate(-50%)`: a fixed box at
   `left: 50%` gets at most half the viewport, so in the 440px widget card
   its text was a ~150px column. Long titles in it go through `shortTitle`.
+- **Task settings has 8 tabs** (`settingsTabs.js`; it was one page of 4,700px,
+  6,700px in the widget). The dialog keeps one size and only `.st-body`
+  scrolls. One Save for all: a dot marks each tab with unsaved changes
+  (`TAB_SETTINGS` says which settings are whose; a test checks that every
+  setting is on exactly one tab — **a new setting must be added there**), and
+  a value the agent refused opens its tab. `openSettings('today')` opens one.
+- **A menu inside a scrolling list hangs on the overlay** (plan.js
+  `showMenu`): in the row it was clipped — with one ticket in Today's plan
+  the list is 60px high and the ▾ menu could not be seen.
 - All dialogs are `.modal-overlay` with one z-index, so a later one in the
   DOM covers an earlier one: the confirm dialog (`#modal-overlay`) is raised
   above them because Task settings › Trash opens it from inside a dialog.

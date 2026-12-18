@@ -11,6 +11,9 @@
  * delete and live status work exactly as in Folders / Recent.
  */
 
+import { createSettingsTabs } from './settingsTabs.js';
+import { createStaging } from './staging.js';
+
 const SOURCE_NOTE = {
   linked: 'linked by you',
   rename: 'via /rename',
@@ -53,11 +56,19 @@ export function createTasks(ctx) {
    * Fetch /api/tasks. `key`: one task's session just went idle (refresh it
    * now); `force`: Settings changed.
    */
+  let soonAgain = 0;
   function load(opts = {}) {
     if (loading && !opts.force && !opts.key && !opts.queue) return loading;
     const qs = opts.force ? '?force=1' : opts.key ? `?refresh=${encodeURIComponent(opts.key)}` : opts.queue ? '?queue=1' : '';
     const p = api(`/api/tasks${qs}`)
-      .then((d) => { info = d; paintChrome(); return d; })
+      .then((d) => {
+        info = d;
+        paintChrome();
+        // The staging sheet is being read (a few seconds): ask again for it.
+        clearTimeout(soonAgain);
+        if (d.staging && d.staging.refreshing) soonAgain = setTimeout(() => { if (!document.hidden) load().then(() => { if (!openMenu) ctx.rerenderIfTasks(); }); }, 4000);
+        return d;
+      })
       .catch(() => info)
       .finally(() => { if (loading === p) loading = null; });
     loading = p;
@@ -265,7 +276,7 @@ export function createTasks(ctx) {
     if (prs.some((p) => unreadPrs.has(prRefOf(p)))) a.append(newDot());
     a.append(icon('chevron-down', 'cv'));
     a.title = 'Show the pull requests: state, reviews, review requests, links';
-    a.addEventListener('click', (e) => { e.stopPropagation(); togglePrPop(a, g); });
+    a.addEventListener('click', (e) => { e.stopPropagation(); togglePop(a, () => prPop(g)); });
     return a;
   }
 
@@ -773,11 +784,12 @@ export function createTasks(ctx) {
     if (head) pop.style.setProperty('--pp-head-h', `${head.offsetHeight}px`);
   }
 
-  function togglePrPop(btn, g) {
+  /** Open (or close) the popup of a chip in a task's head: the PR details, its staging rows. */
+  function togglePop(btn, build) {
     const same = openMenu && openMenu.chip === btn;
     closeMenu();
     if (same) return;
-    const menu = prPop(g);
+    const menu = build();
     btn.parentElement.append(menu);
     if (menu.dataset.fold) fixPopFrame(menu);
     btn.classList.add('open');
@@ -790,6 +802,15 @@ export function createTasks(ctx) {
     openMenu = { menu, chip: btn, doc, onDoc, onKey };
     fitMenu(menu);
   }
+
+  /** The team's staging sheet: the STG chip, its popup, next step and dialogs. */
+  const staging = createStaging({
+    api, el, icon, toast, load, closeMenu,
+    info: () => info || {},
+    rerender: () => ctx.rerender(),
+    openPop: togglePop,
+    overlay: $('stg-overlay'),
+  });
 
   function miniBtn(cls, iconName, label, title, onClick) {
     const b = el('button', `mini-btn ${cls}`);
@@ -1104,7 +1125,7 @@ export function createTasks(ctx) {
         : `Start a ${r.label} session (${r.command})`;
     }
     menu.append(el('li', 'sep'));
-    item('grip-vertical', 'Change the order…', () => openSettings().then(() => {
+    item('grip-vertical', 'Change the order…', () => openSettings('tasks').then(() => {
       const sec = document.getElementById('set-routines-sec');
       if (sec) sec.scrollIntoView({ block: 'start' });
     }));
@@ -1321,7 +1342,8 @@ export function createTasks(ctx) {
     sec.append(taskHead(g));
     const box = el('div', 'task-info');
     const prs = (g.t && g.t.prs) || [];
-    if (prs.length) {
+    const stg = staging.step(g);
+    if (prs.length || (g.t && g.t.staging)) {
       const full = el('div', 'task-prs full');
       // PRs borrowed from the branch its conversation worked on (a follow-up
       // done on another task's branch): say whose they are.
@@ -1341,11 +1363,22 @@ export function createTasks(ctx) {
         full.append(more);
       }
       const sum = el('div', 'task-prs sum');
-      sum.append(prSummary(g));
+      if (prs.length) sum.append(prSummary(g));
       if (via) sum.append(viaNote());
+      // Its rows in the staging sheet: both lists have the chip, CSS shows one.
+      for (const into of [full, sum]) {
+        const c = staging.chip(g);
+        if (!c) continue;
+        if (into === sum) { sum.append(c); continue; }
+        const wrap = el('span', 'stg-wrap'); // its popup opens under the chip
+        wrap.append(c);
+        full.append(wrap);
+      }
       box.append(full, sum);
     }
+    if (stg && stg.id === 'stgFailed') box.append(staging.stepBox(g));
     if (g.t && g.t.next) box.append(nextBox(g));
+    if (stg && stg.id !== 'stgFailed') box.append(staging.stepBox(g));
     sec.append(box);
     const noop = () => {};
     for (const s of g.items.slice().sort((a, b) => b.mtime - a.mtime)) {
@@ -1473,7 +1506,7 @@ export function createTasks(ctx) {
       hint.append(icon('ticket'), el('span', 'grow', 'Add your Jira project keys (e.g. ABC) in Task settings to file conversations under their tasks.'));
       const b = el('button', 'btn btn-primary', 'Task settings');
       b.type = 'button';
-      b.addEventListener('click', openSettings);
+      b.addEventListener('click', () => openSettings('tasks'));
       hint.append(b);
       list.append(hint);
     }
@@ -1504,9 +1537,11 @@ export function createTasks(ctx) {
         all.push({ rk: t.key, items: [], t, last: at });
       }
     }
-    const todo = (g) => (g.t && g.t.next && (g.t.next.kind === 'action' || g.t.next.kind === 'remind') ? 1 : 0);
-    // A finished task stays up while its open PR has comments to answer.
-    const isDone = (g) => g.t && g.t.finished && !(g.t.next && g.t.next.id === 'feedback');
+    const asks = (n) => !!n && (n.kind === 'action' || n.kind === 'remind');
+    const todo = (g) => (g.t && (asks(g.t.next) || asks(staging.step(g))) ? 1 : 0);
+    // A finished task stays up while its open PR has comments to answer, or
+    // its row in the staging sheet is still being deployed.
+    const isDone = (g) => g.t && g.t.finished && !(g.t.next && g.t.next.id === 'feedback') && !staging.step(g);
     const active = all.filter((g) => !isDone(g)).sort((a, b) => (todo(b) - todo(a)) || (b.last - a.last));
     const done = all.filter(isDone).sort((a, b) => b.last - a.last);
     for (const g of active) list.append(taskGroup(g));
@@ -2129,7 +2164,8 @@ export function createTasks(ctx) {
     });
     input.addEventListener('blur', () => { if (input.value.trim()) add(); });
     box.addEventListener('click', (e) => { if (e.target === box) input.focus(); });
-    return { get: () => { if (input.value.trim()) add(); return values.slice(); }, set: (v) => { values = (v || []).slice(); paint(); } };
+    // peek: what it would hold, without turning the word being typed into a pill
+    return { get: (peek) => { if (!peek && input.value.trim()) add(); return peek && input.value.trim() ? [...values, input.value.trim()] : values.slice(); }, set: (v) => { values = (v || []).slice(); paint(); } };
   }
   for (const box of $setForm.querySelectorAll('.pill-edit')) pills.set(box.dataset.list, pillEdit(box));
 
@@ -2435,7 +2471,8 @@ export function createTasks(ctx) {
     $setError.hidden = !msg;
   }
 
-  async function openSettings() {
+  /** @param {string} [tab]  the tab to show (settingsTabs.js), else the last one used */
+  async function openSettings(tab) {
     closeMenu();
     setSetError('');
     let r;
@@ -2477,6 +2514,11 @@ export function createTasks(ctx) {
     $('set-term').value = s.terminalColors;
     $('set-term-dark').value = s.terminalSchemes.dark;
     $('set-term-light').value = s.terminalSchemes.light;
+    $('set-stg-book').value = s.staging.workbook;
+    $('set-stg-name').value = s.staging.name;
+    pills.get('stagingTesters').set(s.staging.testers);
+    $('set-stg-every').value = String(s.staging.every);
+    $('set-stg-state').replaceChildren();
     paintTerminal(r.terminal);
     paintTrash();
     paintToken();
@@ -2501,7 +2543,8 @@ export function createTasks(ctx) {
     $setOverlay.hidden = false;
     setDoc = $setOverlay.ownerDocument;
     setDoc.addEventListener('keydown', onSetKey, true);
-    $('set-site').focus();
+    setTabs.opened(typeof tab === 'string' ? tab : undefined);
+    $setForm.querySelector('.st-tab[aria-selected="true"]').focus();
   }
 
   /** Task settings › Review requests: what the log holds. */
@@ -2522,6 +2565,7 @@ export function createTasks(ctx) {
 
   function closeSettings() {
     $setOverlay.hidden = true;
+    setTabs.closed();
     if (setDoc) setDoc.removeEventListener('keydown', onSetKey, true);
     setDoc = null;
   }
@@ -2529,56 +2573,87 @@ export function createTasks(ctx) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSettings(); }
   }
 
-  function collect() {
+  /**
+   * The settings as the form has them. `peek`: only looking (which tabs have
+   * changes): the word being typed in a list of pills stays as it is.
+   */
+  function collect(peek = false) {
     const s = JSON.parse(JSON.stringify(current.settings));
     s.jiraSite = $('set-site').value.trim();
     s.jiraEmail = $('set-email').value.trim();
     s.taskCommand = $('set-taskcmd').value.trim();
     for (const cb of $setForm.querySelectorAll('[data-src]')) s.keySources[cb.dataset.src] = cb.checked;
-    s.projectKeys = pills.get('projectKeys').get();
-    s.finishedStatuses = pills.get('finishedStatuses').get();
-    s.githubRepos = pills.get('githubRepos').get();
+    s.projectKeys = pills.get('projectKeys').get(peek);
+    s.finishedStatuses = pills.get('finishedStatuses').get(peek);
+    s.githubRepos = pills.get('githubRepos').get(peek);
     s.githubLogin = $setGhLogin.value;
-    for (const k of ['inProgress', 'merged', 'inReview', 'ready']) s.rules[k] = pills.get(`rules.${k}`).get();
+    for (const k of ['inProgress', 'merged', 'inReview', 'ready']) s.rules[k] = pills.get(`rules.${k}`).get(peek);
     s.refreshMinutes = Number($('set-refresh').value);
     s.refreshOnIdle = $('set-idle').checked;
     s.reviewRemindDays = $('set-rq-on').checked ? Number($('set-rq-days').value) || 2 : 0;
-    s.skipPrLabels = pills.get('skipPrLabels').get();
+    s.skipPrLabels = pills.get('skipPrLabels').get(peek);
     s.rules.developBranch = $('set-develop').value.trim();
     s.rules.masterBranch = $('set-master').value.trim();
     for (const inp of $setForm.querySelectorAll('[data-rule]')) s.rules.commands[inp.dataset.rule] = inp.value.trim();
     s.routines = [...$setRoutines.children].map((tr) => tr._get()).filter((x) => x.label || x.commands.length);
     s.jiraFilters = [...$setFilters.children].map((tr) => tr._get());
-    s.skipProjects = pills.get('skipProjects').get();
+    s.skipProjects = pills.get('skipProjects').get(peek);
     s.queueHideStarted = $('set-q-hide').checked;
     s.queueInMenu = $('set-q-menu').checked;
     s.terminalColors = $('set-term').value;
     s.terminalSchemes = { dark: $('set-term-dark').value.trim(), light: $('set-term-light').value.trim() };
+    s.staging = {
+      workbook: $('set-stg-book').value.trim().replace(/^"(.*)"$/, '$1'),
+      name: $('set-stg-name').value.trim(),
+      testers: pills.get('stagingTesters').get(peek),
+      every: Number($('set-stg-every').value) || 15,
+    };
     if (ctx.hooks && ctx.hooks.settingsCollect) ctx.hooks.settingsCollect(s);
     return s;
   }
+  const setTabs = createSettingsTabs($setForm, {
+    collect: () => collect(true),
+    extra: () => ($setToken.value.trim() ? ['jira'] : []),
+  });
+  $('set-stg-test').addEventListener('click', () => staging.test($('set-stg-test'), $('set-stg-state'), { workbook: $('set-stg-book').value.trim().replace(/^"(.*)"$/, '$1'), name: $('set-stg-name').value.trim() }, (address) => { $('set-stg-book').value = address; setTabs.paint(); }));
 
-  /** What the server dropped as invalid, so the user is told instead of losing it silently. */
+  /**
+   * What the server dropped as invalid, so the user is told instead of losing
+   * it silently, and the tab each one is on.
+   * @returns {{ tab: string, text: string }[]}
+   */
   function dropped(sent, saved) {
-    const out = [];
+    const list = [];
+    let tab = 'tasks';
+    const out = { push: (text) => list.push({ tab, text }) };
     if (sent.jiraSite && !saved.jiraSite) out.push('Jira site (must be https://…)');
     if (sent.taskCommand && !saved.taskCommand) out.push('task command (must start with /)');
     const lost = (a, b) => a.filter((x) => !b.includes(x));
     const pk = lost(sent.projectKeys.map((x) => x.toUpperCase()), saved.projectKeys);
     if (pk.length) out.push(`project keys ${pk.join(', ')}`);
+    if (sent.routines.length !== saved.routines.length) out.push('a routine without a label or a /command');
+    tab = 'github';
     const repos = lost(sent.githubRepos, saved.githubRepos);
     if (repos.length) out.push(`repositories ${repos.join(', ')} (owner/name)`);
+    tab = 'next';
     for (const k of Object.keys(sent.rules.commands)) if (sent.rules.commands[k] && !saved.rules.commands[k]) out.push(`command “${sent.rules.commands[k]}”`);
-    if (sent.routines.length !== saved.routines.length) out.push('a routine without a label or a /command');
+    tab = 'jira';
     for (const f of sent.jiraFilters) {
       const g = saved.jiraFilters.find((x) => x.id === f.id);
       if (f.command && g && !g.command) out.push(`command “${f.command}” of filter ${f.id}`);
     }
     const sp = lost(sent.skipProjects.map((x) => x.toUpperCase()), saved.skipProjects);
     if (sp.length) out.push(`projects ${sp.join(', ')}`);
+    tab = 'app';
     for (const k of ['dark', 'light']) if (sent.terminalSchemes[k] && sent.terminalSchemes[k] !== saved.terminalSchemes[k]) out.push(`scheme name “${sent.terminalSchemes[k]}”`);
+    tab = 'today';
     if (sent.plan) for (const p of lost(sent.plan.files, saved.plan.files)) out.push(`plan file “${p}” (a full path to a .md or .txt file)`);
-    return out;
+    tab = 'staging';
+    if (sent.staging.workbook && !saved.staging.workbook) out.push('workbook (an https://….sharepoint.com/… address, or a full path to an .xlsx file)');
+    if (sent.staging.name && !saved.staging.name) out.push(`name “${sent.staging.name}”`);
+    const ts = lost(sent.staging.testers, saved.staging.testers);
+    if (ts.length) out.push(`tester ${ts.join(', ')}`);
+    return list;
   }
 
   $('set-routine-add').addEventListener('click', () => {
@@ -2625,8 +2700,8 @@ export function createTasks(ctx) {
       const lost = dropped(sent, r.settings);
       current.settings = r.settings;
       if (lost.length) {
-        await openSettings(); // shows what was kept
-        setSetError(`Saved, but these were not valid and were left out: ${lost.join('; ')}.`);
+        await openSettings(lost[0].tab); // shows what was kept, on the tab of the first one
+        setSetError(`Saved, but these were not valid and were left out: ${lost.map((x) => x.text).join('; ')}.`);
       } else {
         closeSettings();
         toast('Task settings saved', 'ok');
@@ -2641,8 +2716,8 @@ export function createTasks(ctx) {
     }
   });
 
-  $settingsBtn.addEventListener('click', openSettings);
-  $sync.addEventListener('click', openSettings);
+  $settingsBtn.addEventListener('click', () => openSettings());
+  $sync.addEventListener('click', () => openSettings());
 
   // ------------------------------------------------- new-session helpers
 
@@ -2807,7 +2882,7 @@ export function createTasks(ctx) {
     return !!(i && i.status === v);
   }
 
-  setInterval(() => { if (!document.hidden) load().then(() => ctx.rerenderIfTasks()); }, 60_000);
+  setInterval(() => { if (!document.hidden) load().then(() => { if (!openMenu) ctx.rerenderIfTasks(); }); }, 60_000);
 
   return {
     jiraOn,
@@ -2860,8 +2935,8 @@ export function createTasks(ctx) {
       unreadPrs = set;
       return !same;
     },
-    overlays: [$linkOverlay, $setOverlay],
-    dialogOpen: () => !$linkOverlay.hidden || !$setOverlay.hidden,
+    overlays: [$linkOverlay, $setOverlay, staging.overlay],
+    dialogOpen: () => !$linkOverlay.hidden || !$setOverlay.hidden || staging.open(),
     closeMenu,
   };
 }

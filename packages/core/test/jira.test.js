@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchIssues, testJira, fetchFilter, searchFilter } from '../src/jira.js';
+import { fetchIssues, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from '../src/jira.js';
 
 const cred = { site: 'https://x.atlassian.net', email: 'me@example.com', token: 'tok' };
 const issue = (key, extra = {}) => ({ key, fields: {
@@ -96,4 +96,17 @@ test('fetchFilter: the saved filter\'s name', async () => {
   const f = fakeFetch((u) => (u.pathname === '/rest/api/3/filter/55' ? { body: { id: '55', name: 'My overdue' } } : { status: 404 }));
   assert.deepEqual(await fetchFilter(cred, '55', { fetch: f }), { id: '55', name: 'My overdue' });
   await assert.rejects(fetchFilter(cred, '56', { fetch: f }));
+});
+
+test('ticket facts: due date, priority, and the people of Reporter and the co-worker fields', async () => {
+  const f = fakeFetch((u) => (u.pathname.endsWith('/field')
+    ? { body: [{ id: 'customfield_10', name: 'Coworkers' }, { id: 'customfield_11', name: 'QA' }, { id: 'customfield_12', name: 'Story points' }, { id: 'assignee', name: 'Tester' }] }
+    : { body: { issues: [{ key: 'ABC-1', fields: { duedate: '2026-12-17', priority: { name: 'High' }, reporter: { displayName: 'Pat Doe' }, customfield_10: [{ displayName: 'Kim Lee' }], customfield_11: { value: 'Holly' } } }, { key: 'ABC-2', fields: {} }] } }));
+  const ids = await fetchPersonFields(cred, { fetch: f });
+  assert.deepEqual(ids, ['customfield_10', 'customfield_11']);
+  const out = await fetchTicketFacts(cred, ['ABC-1', 'ABC-2'], [...ids, 'x&jql=1'], { fetch: f });
+  assert.deepEqual(out.get('ABC-1'), { due: '2026-12-17', priority: 'High', people: ['Pat Doe', 'Kim Lee', 'Holly'] });
+  assert.deepEqual(out.get('ABC-2'), { due: null, priority: null, people: [] });
+  assert.equal(new URL(f.calls[1].url).searchParams.get('fields'), 'duedate,priority,reporter,customfield_10,customfield_11');
+  assert.ok(f.calls.every((c) => c.init.method === 'GET'));
 });
