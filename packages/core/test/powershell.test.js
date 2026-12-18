@@ -19,6 +19,13 @@ test("psUseType: refuses C# that would end its here-string early", () => {
   assert.throws(() => psUseType('Bad', "class Bad {}\n'@\nRemove-Item x"), /here-string/);
 });
 
+test('runPowerShell: endLine answers at once, even when the process does not exit', { skip: !win }, async () => {
+  const t = Date.now();
+  const r = await runPowerShell("[Console]::Out.WriteLine('R 1'); [Console]::Out.WriteLine('END'); [Console]::Out.Flush(); [Threading.Thread]::Sleep(60000)", { timeoutMs: 30_000, endLine: 'END' });
+  assert.deepEqual([r.ok, /^R 1\r?$/m.test(r.stdout)], [true, true]);
+  assert.ok(Date.now() - t < 10_000, 'did not wait for the end of the process');
+});
+
 test('runPowerShell: the script travels over stdin — no command-line limit, any script', { skip: !win }, async () => {
   // > 32,767 chars: this used to be spawn ENAMETOOLONG via -EncodedCommand.
   const big = 'x'.repeat(40_000);

@@ -328,10 +328,10 @@ export function createActivity(ctx) {
     } catch { /* the next load shows them again */ }
   }
 
-  /** Task settings, at the GitHub activity section. */
+  /** Task settings, on the Notify tab. */
   function openSettings() {
     close();
-    return tasks.openSettings().then(() => { const s = document.getElementById('set-activity-sec'); if (s) s.scrollIntoView({ block: 'start' }); });
+    return tasks.openSettings('notify');
   }
   /** Open the popup; `id` = bring that event into view (a notification was clicked). */
   function show(id) {

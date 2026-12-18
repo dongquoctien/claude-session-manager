@@ -179,3 +179,14 @@ test('activity: interval 1–30 minutes, a flag per kind; anything else keeps th
   assert.equal(normalizeSettings({ activity: { every: 99 } }).activity.every, 30);
   assert.equal(normalizeSettings({ activity: 'x' }).activity.every, 2);
 });
+
+test('staging sheet: a SharePoint workbook or a full path, names that are no formulas', () => {
+  const w = (v) => normalizeSettings({ staging: { workbook: v } }).staging.workbook;
+  assert.equal(w('https://acme-my.sharepoint.com/:x:/g/personal/team/AbC?e=x1&nav=y#z'), 'https://acme-my.sharepoint.com/:x:/g/personal/team/AbC');
+  assert.equal(w('https://acme.sharepoint.com/sites/t/Shared%20Documents/Queue.xlsx?web=1'), 'https://acme.sharepoint.com/sites/t/Shared%20Documents/Queue.xlsx');
+  assert.equal(w('C:\\Data\\Queue tệp.xlsx'), 'C:\\Data\\Queue tệp.xlsx');
+  for (const bad of ['http://acme.sharepoint.com/a.xlsx', 'https://example.com/a.xlsx', 'https://acme.sharepoint.com.evil.com/a.xlsx', 'https://u:p@acme.sharepoint.com/a.xlsx', 'https://acme.sharepoint.com/_layouts/15/Doc.aspx', 'Queue.xlsx', 'C:\\Data\\run.exe', '']) assert.equal(w(bad), '', bad);
+  const s = normalizeSettings({ staging: { name: '=HYPERLINK("x")', testers: ['Kim', '+1', 'Kim', 'Đặng Hà'], every: 1 } }).staging;
+  assert.deepEqual([s.name, s.testers, s.every], ['', ['Kim', 'Đặng Hà'], 5]);
+  assert.deepEqual(normalizeSettings({}).staging, { workbook: '', name: '', testers: [], every: 15 });
+});

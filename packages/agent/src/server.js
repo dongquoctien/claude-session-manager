@@ -62,6 +62,7 @@ import {
 import { createTaskService } from './taskService.js';
 import { createPlanService } from './planService.js';
 import { createActivityService } from './activityService.js';
+import { createStagingService } from './stagingService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 
@@ -112,6 +113,12 @@ const MIME = {
  *    events already in the list (by id) or all of them;
  *    /api/settings/activity changes one kind's flags or the interval.
  *    Comment text from other people goes to the page as text only
+ *  - staging sheet: the workbook opened is the one in the settings file
+ *    (/api/staging/test opens the one being typed, read-only, macros off).
+ *    A change names one of the user's own rows as last read and "set to
+ *    selected / batch / passed" or "take the due date / priority / tester
+ *    from Jira"; a new row names a repo of one of their tasks. The values
+ *    are built here, and a cell that changed since it was shown is not written
  *
  * @param {Object} [opts]
  * @param {string} [opts.token]  override token (testing)
@@ -128,6 +135,7 @@ export function createServer(opts = {}) {
   const taskService = opts.taskService || createTaskService(opts.taskDeps);
   const planService = createPlanService({ taskService, now: opts.planNow });
   const activity = createActivityService({ taskService, ...(opts.activityDeps || {}) });
+  const staging = createStagingService({ taskService, ...(opts.stagingDeps || {}) });
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
@@ -227,6 +235,39 @@ export function createServer(opts = {}) {
     }
   }
 
+  /** /api/staging/*: the team's staging sheet (stagingService.js). */
+  async function handleStaging(req, res, url) {
+    const what = `${req.method} ${url.pathname.slice('/api/staging/'.length)}`;
+    const settings = readSettings();
+    const body = req.method === 'POST' ? (await readJson(req)) || {} : {};
+    const key = (v) => (typeof v === 'string' && TASK_KEY_RE.test(v) ? v : null);
+    try {
+      if (what === 'POST test') return send(res, 200, await staging.test(body));
+      if (!staging.on(settings)) return send(res, 409, { error: 'Set up the workbook and your name in Task settings › Staging first.' });
+      if (what === 'POST refresh') {
+        const r = await staging.read(settings);
+        return send(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: r.error });
+      }
+      if (what === 'POST skip') {
+        if (!key(body.key)) return send(res, 400, { error: 'not a task key' });
+        await staging.skip(body.key, body.skip !== false);
+        return send(res, 200, { ok: true });
+      }
+      if (!['POST plan', 'POST write', 'GET add', 'POST add'].includes(what)) return send(res, 404, { error: 'not found' });
+      const all = await getSessions();
+      const data = await staging.attach(taskService.info(all, settings), all, settings, { fresh: true });
+      if (what === 'POST plan') return send(res, 200, { changes: staging.plan(settings, data, body.changes).map((x) => x.change) });
+      if (what === 'POST write') return send(res, 200, await staging.write(settings, data, Array.isArray(body.changes) ? body.changes : []));
+      const k = key(what === 'GET add' ? url.searchParams.get('key') : body.key);
+      if (!k) return send(res, 400, { error: 'not a task key' });
+      if (what === 'GET add') return send(res, 200, await staging.addInfo(settings, data, all, k));
+      return send(res, 200, await staging.add(settings, data, all, { key: k, repos: body.repos, status: body.status, tester: typeof body.tester === 'string' ? body.tester : '' }));
+    } catch (err) {
+      if (err && err.status) return send(res, err.status, { error: err.message });
+      throw err;
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${HOST}`);
@@ -314,6 +355,10 @@ export function createServer(opts = {}) {
           extraKeys: planService.keys(settings),
         });
         const data = taskService.info(all, settings);
+        // The sheet is read while a page shows its tasks, not for the
+        // floating button's own polling (it would start Excel all day).
+        if (url.searchParams.get('summary') !== '1') staging.maybeRead(settings);
+        await staging.attach(data, all, settings, { fresh: !!key });
         if (url.searchParams.get('summary') === '1') {
           // The floating button's menu: "Start from Jira (N)" lists a few.
           const q = data.queue;
@@ -326,6 +371,10 @@ export function createServer(opts = {}) {
           return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
         return send(res, 200, data);
+      }
+
+      if (url.pathname.startsWith('/api/staging/') && (req.method === 'POST' || req.method === 'GET')) {
+        return await handleStaging(req, res, url);
       }
 
       if (req.method === 'GET' && url.pathname === '/api/activity') {

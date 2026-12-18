@@ -62,7 +62,7 @@ export function createPlan(ctx) {
   function load() {
     if (loading) return loading;
     const p = api('/api/plan')
-      .then((d) => { data = d; paintButton(); if (!$overlay.hidden) paint(); return d; })
+      .then((d) => { data = d; paintButton(); if (!$overlay.hidden && !openMenu) paint(); return d; })
       .catch(() => data)
       .finally(() => { if (loading === p) loading = null; });
     loading = p;
@@ -199,7 +199,7 @@ export function createPlan(ctx) {
     more.title = 'More: another folder, done in another conversation, nothing for me today, open in Jira';
     more.setAttribute('aria-label', more.title);
     more.append(icon('chevron-down'));
-    more.addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(go, more, it); });
+    more.addEventListener('click', (e) => { e.stopPropagation(); toggleMenu(more, it); });
     go.append(b, more);
     r.append(go);
     return r;
@@ -371,7 +371,7 @@ export function createPlan(ctx) {
     x.setAttribute('aria-label', x.title);
     x.setAttribute('aria-haspopup', 'menu');
     x.append(icon('x'));
-    x.addEventListener('click', (e) => { e.stopPropagation(); hideMenu(xw, x, s); });
+    x.addEventListener('click', (e) => { e.stopPropagation(); hideMenu(x, s); });
     xw.append(x);
     box.append(g, xw);
     box.title = s.cwd || '';
@@ -383,11 +383,47 @@ export function createPlan(ctx) {
     openMenu.menu.remove();
     openMenu.doc.removeEventListener('click', openMenu.onDoc, true);
     openMenu.doc.removeEventListener('keydown', openMenu.onKey, true);
+    openMenu.doc.removeEventListener('scroll', openMenu.onMove, true);
+    if (openMenu.doc.defaultView) openMenu.doc.defaultView.removeEventListener('resize', openMenu.onMove);
     openMenu = null;
   }
 
+  /**
+   * Show a ▾ menu of the popup. It hangs on the overlay, not on its row: the
+   * list scrolls and the popup clips, so with one ticket in the list (a
+   * ~50px box) the menu was cut off and could only be scrolled into view a
+   * few pixels at a time. Below its button, else above it, and never past
+   * the overlay's edges; scrolling the list closes it (it would stay behind).
+   * @param {HTMLElement} menu @param {HTMLElement} anchor  its ▾ button
+   */
+  function showMenu(menu, anchor) {
+    const d = anchor.ownerDocument;
+    menu.classList.add('pl-float');
+    $overlay.append(menu);
+    const PAD = 8;
+    const GAP = 6;
+    const box = $overlay.getBoundingClientRect();
+    const a = anchor.getBoundingClientRect();
+    menu.style.maxWidth = `${box.width - 2 * PAD}px`;
+    const below = box.bottom - PAD - (a.bottom + GAP);
+    const above = a.top - GAP - (box.top + PAD);
+    const up = menu.offsetHeight > below && above > below;
+    menu.style.maxHeight = `${Math.max(80, up ? above : below)}px`;
+    const h = menu.offsetHeight;
+    menu.style.top = `${(up ? a.top - GAP - h : a.bottom + GAP) - box.top}px`;
+    menu.style.left = `${Math.max(PAD, Math.min(a.right - box.left, box.width - PAD) - menu.offsetWidth)}px`;
+    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
+    const onMove = (e) => { if (!menu.contains(e.target)) closeMenu(); };
+    d.addEventListener('click', onDoc, true);
+    d.addEventListener('keydown', onKey, true);
+    d.addEventListener('scroll', onMove, true);
+    d.defaultView.addEventListener('resize', onMove);
+    openMenu = { menu, anchor, doc: d, onDoc, onKey, onMove };
+  }
+
   /** The suggestion's ✕: until tomorrow, or never for this conversation. */
-  function hideMenu(wrap, anchor, s) {
+  function hideMenu(anchor, s) {
     const same = openMenu && openMenu.anchor === anchor;
     closeMenu();
     if (same) return;
@@ -404,17 +440,10 @@ export function createPlan(ctx) {
     };
     item('clock', 'Hide until tomorrow', () => dismiss(s)).title = 'Suggest it again tomorrow if it still names tickets not started';
     item('ban', 'Never suggest this conversation', () => never(s)).title = 'For a conversation that names the day\'s tickets without working on them, e.g. where you write a daily report. Task settings › Today\'s plan lists them.';
-    wrap.append(menu);
-    const d = wrap.ownerDocument;
-    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
-    d.addEventListener('click', onDoc, true);
-    d.addEventListener('keydown', onKey, true);
-    openMenu = { menu, anchor, doc: d, onDoc, onKey };
-    tasks.fitMenu(menu);
+    showMenu(menu, anchor);
   }
 
-  function toggleMenu(wrap, anchor, it) {
+  function toggleMenu(anchor, it) {
     const same = openMenu && openMenu.anchor === anchor;
     closeMenu();
     if (same) return;
@@ -441,14 +470,7 @@ export function createPlan(ctx) {
       menu.append(el('li', 'sep'));
       item('external-link', `Open ${it.key} in Jira`, () => window.open(url, '_blank', 'noopener'));
     }
-    wrap.append(menu);
-    const d = wrap.ownerDocument;
-    const onDoc = (e) => { if (!menu.contains(e.target) && !anchor.contains(e.target)) closeMenu(); };
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); anchor.focus(); } };
-    d.addEventListener('click', onDoc, true);
-    d.addEventListener('keydown', onKey, true);
-    openMenu = { menu, anchor, doc: d, onDoc, onKey };
-    tasks.fitMenu(menu);
+    showMenu(menu, anchor);
   }
 
   // ------------------------------------------- "Done in another conversation"
@@ -734,7 +756,7 @@ export function createPlan(ctx) {
     };
     h.append(
       btn('refresh', 'Read the list again and check now (also every minute while this is open)', () => refreshNow(true)),
-      btn('settings', "Task settings › Today's plan", () => { close(); tasks.openSettings().then(() => { const sec = document.getElementById('set-plan-sec'); if (sec) sec.scrollIntoView({ block: 'start' }); }); }),
+      btn('settings', "Task settings › Today's plan", () => { close(); tasks.openSettings('today'); }),
       btn('x', 'Close (Esc)', close),
     );
     return h;
@@ -862,7 +884,7 @@ export function createPlan(ctx) {
     doc.addEventListener('keydown', onKey, true);
     paint();
     await load();
-    paint();
+    if (!openMenu) paint(); // a menu opened meanwhile stays
     clearInterval(timer);
     timer = setInterval(() => { if (!$overlay.hidden) load(); }, 60_000);
   }

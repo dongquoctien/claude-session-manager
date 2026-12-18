@@ -73,6 +73,17 @@ const MAX_ROUTINES = 20;
  * @property {{ dark: string, light: string }} terminalSchemes  scheme names used
  * @property {PlanSettings} plan  "Today's plan": where the day's list is read from
  * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
+ * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
+ */
+
+/**
+ * @typedef {Object} StagingSettings
+ * @property {string} workbook   its SharePoint / OneDrive address (a sharing link
+ *           works too), or a full path to an .xlsx file ('' = the feature is off)
+ * @property {string} name       the user's name in its Assignee column
+ * @property {string[]} testers  names of the Tester column csm may fill in, when
+ *           the ticket's Reporter or a co-worker is one of them
+ * @property {number} every      minutes between two reads (5–120), while the list is open
  */
 
 /**
@@ -146,6 +157,7 @@ export function defaultSettings() {
       notify: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, k !== 'reviewedMerge'])),
       list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
     },
+    staging: { workbook: '', name: '', testers: [], every: 15 },
   };
 }
 
@@ -208,6 +220,36 @@ export function cleanSite(v) {
   if (u.protocol !== 'https:' || u.username || u.password || !u.hostname.includes('.')) return '';
   return u.origin;
 }
+
+const WORKBOOK_EXT = /\.(xlsx|xlsm|xlsb)$/i;
+/**
+ * Where a shared workbook is: a https address on SharePoint / OneDrive for
+ * work — the file's own (…/Documents/…/Name.xlsx) or a sharing link
+ * (…/:x:/g/…, replaced by the file's own once found: workbookLink.js) — or a
+ * full path on this computer. Query and fragment are
+ * dropped (Excel opens the address without them).
+ * @param {*} v @returns {string} '' when not acceptable
+ */
+export function cleanWorkbook(v) {
+  const s = cleanStr(v, 1000);
+  if (!s) return '';
+  if (/^([A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])/.test(s)) return WORKBOOK_EXT.test(s) && !/[<>|?*]/.test(s) ? s : '';
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return '';
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !/\.sharepoint\.(com|us|cn|de)$/i.test(u.hostname)) return '';
+  const p = u.pathname;
+  // "Copy link" for people who have access already: the file's own path after /:x:/r
+  if (/^\/:x:\/r\//i.test(p)) return WORKBOOK_EXT.test(p) ? u.origin + p.slice('/:x:/r'.length) : '';
+  if (!(WORKBOOK_EXT.test(p) || (/^\/:x:\//i.test(p) && !/\.aspx$/i.test(p)))) return '';
+  return u.origin + p;
+}
+
+/** A person's name as the sheet writes it: letters first, so it is never read as a formula. */
+const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'()_-]{0,59}$/u;
 
 /** @param {string} label */
 function slugOf(label) {
@@ -300,6 +342,13 @@ export function normalizeSettings(raw) {
     const v = ac[part] && typeof ac[part] === 'object' ? ac[part] : {};
     for (const k of ACTIVITY_KINDS) if (typeof v[k] === 'boolean') out.activity[part][k] = v[k];
   }
+  const sg = r.staging && typeof r.staging === 'object' ? r.staging : {};
+  out.staging.workbook = cleanWorkbook(sg.workbook);
+  const me = cleanStr(sg.name, 60);
+  if (NAME_RE.test(me)) out.staging.name = me;
+  out.staging.testers = cleanList(sg.testers, (s) => NAME_RE.test(s), 20);
+  const read = Number(sg.every);
+  if (Number.isFinite(read)) out.staging.every = Math.min(120, Math.max(5, Math.round(read)));
   return out;
 }
 

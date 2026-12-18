@@ -95,22 +95,27 @@ async function get(cred, pathAndQuery, deps = {}) {
  * @returns {Promise<Map<string, JiraIssue>>}
  */
 export async function fetchIssues(cred, keys, deps = {}) {
+  return byKeys(cred, keys, FIELDS, shape, deps);
+}
+
+/** {@link fetchIssues} for any fields: `shapeOf(key, fields)` makes each entry. */
+async function byKeys(cred, keys, fields, shapeOf, deps) {
   const out = new Map();
   const list = [...new Set(keys)].filter((k) => /^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/.test(k));
   for (let i = 0; i < list.length; i += BATCH) {
     const chunk = list.slice(i, i + BATCH);
     const jql = `key in (${chunk.join(',')})`;
     try {
-      const data = await get(cred, `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=${FIELDS}&maxResults=${BATCH}`, deps);
+      const data = await get(cred, `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=${fields}&maxResults=${BATCH}`, deps);
       for (const it of Array.isArray(data.issues) ? data.issues : []) {
-        if (it && it.key) out.set(it.key, shape(it.key, it.fields));
+        if (it && it.key) out.set(it.key, shapeOf(it.key, it.fields));
       }
     } catch (err) {
       if (err.status !== 400) throw err;
       for (const key of chunk) {
         try {
-          const it = await get(cred, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${FIELDS}`, deps);
-          if (it && it.key) out.set(key, shape(it.key, it.fields));
+          const it = await get(cred, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`, deps);
+          if (it && it.key) out.set(key, shapeOf(it.key, it.fields));
         } catch (e) {
           if (e.status !== 404 && e.status !== 400) throw e;
         }
@@ -118,6 +123,49 @@ export async function fetchIssues(cred, keys, deps = {}) {
     }
   }
   return out;
+}
+
+/** Custom fields that name who tests or works along, by their title (each project has its own). */
+const PERSON_FIELD_RE = /^(co[- ]?workers?|testers?|qa( (tester|owner|assignee|pic))?)$/i;
+
+/**
+ * Ids of the people fields a ticket's tester can be in, next to Reporter:
+ * custom fields called Coworkers, Tester, QA… GET /rest/api/3/field.
+ * @param {{ site: string, email: string, token: string }} cred
+ * @returns {Promise<string[]>}
+ */
+export async function fetchPersonFields(cred, deps = {}) {
+  const list = await get(cred, '/rest/api/3/field', deps);
+  return (Array.isArray(list) ? list : [])
+    .filter((f) => f && /^customfield_\d{1,9}$/.test(f.id) && PERSON_FIELD_RE.test(String(f.name || '').trim()))
+    .map((f) => f.id).slice(0, 20);
+}
+
+/**
+ * What the staging sheet takes from a ticket: due date, priority, and the
+ * names of its Reporter and of the people in `personFields`.
+ * @param {{ site: string, email: string, token: string }} cred
+ * @param {string[]} keys
+ * @param {string[]} [personFields]  fetchPersonFields
+ * @returns {Promise<Map<string, { due: string|null, priority: string|null, people: string[] }>>}
+ */
+export async function fetchTicketFacts(cred, keys, personFields = [], deps = {}) {
+  const ids = personFields.filter((id) => /^customfield_\d{1,9}$/.test(id));
+  return byKeys(cred, keys, ['duedate', 'priority', 'reporter', ...ids].join(','), (key, f) => {
+    f = f || {};
+    const people = [];
+    const take = (v) => {
+      if (Array.isArray(v)) v.forEach(take);
+      else if (v && typeof v === 'object') take(v.displayName || v.name || v.value);
+      else if (typeof v === 'string' && v.trim()) people.push(v.trim().slice(0, 100));
+    };
+    for (const id of ['reporter', ...ids]) take(f[id]);
+    return {
+      due: typeof f.duedate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.duedate) ? f.duedate : null,
+      priority: (f.priority && typeof f.priority.name === 'string' && f.priority.name) || null,
+      people: people.slice(0, 30),
+    };
+  }, deps);
 }
 
 const QUEUE_FIELDS = 'summary,status,issuetype,parent,priority,duedate';
