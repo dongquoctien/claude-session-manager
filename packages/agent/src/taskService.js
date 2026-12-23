@@ -750,6 +750,8 @@ export function createTaskService(deps = {}) {
     statusOf,
     githubStatus,
     openPr,
+    /** The user's PRs of one key as last read (today's plan's deploy cells). */
+    prsOfKey: (key) => prs.list.filter((p) => p.key === key).map(({ key: k, ...p }) => p),
     prsForActivity,
     queueTicket,
     resumeTarget,

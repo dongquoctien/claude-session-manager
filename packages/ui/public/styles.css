@@ -2917,6 +2917,13 @@ body.widget .modal.modal-plan, body.pip .modal.modal-plan { width: calc(100% - 1
 .pl-l2 .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-l2 .t b { color: var(--text-dim); font-weight: 600; }
 .pl-l2 .via { flex: none; font-style: italic; }
+/* 440–480px windows: the deploy strip never goes under the button; with "in “…”"
+   beside it there is no room, so it takes the next line. */
+@container plan (max-width: 640px) {
+  .pl-l2:has(.env-line.mini) { flex-wrap: wrap; row-gap: 3px; }
+  .pl-l2:has(.env-line.mini) .t { flex: 1 1 0; }
+  .pl-l2 .via { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 .pl-state { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 .pl-state .icon { width: 12px; height: 12px; }
 .pl-state.none { color: var(--err-fg); background: color-mix(in srgb, var(--err) 14%, transparent); }
@@ -3112,6 +3119,7 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .k-approve .ic { color: var(--ok-fg); background: color-mix(in srgb, var(--ok) 18%, transparent); }
 .k-merge .ic, .k-reviewedMerge .ic { color: var(--magenta-fg); background: color-mix(in srgb, var(--magenta) 18%, transparent); }
 .k-resolve .ic, .k-reply .ic { color: var(--info-fg); background: color-mix(in srgb, var(--info) 18%, transparent); }
+.k-reset .ic { color: var(--err-fg); background: color-mix(in srgb, var(--err) 16%, transparent); }
 .gh-ev .t { min-width: 0; overflow-wrap: anywhere; }
 .gh-ev .t .pr { font: 11.5px ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .gh-ev .t .need { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; line-height: 16px; font-weight: 600; color: var(--err-fg); background: color-mix(in srgb, var(--err) 14%, transparent); vertical-align: 1px; }
@@ -3139,3 +3147,89 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .nt-table td .tg { display: inline-flex; align-items: center; gap: 6px; }
 .nt-row2 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 12.5px; }
 .nt-row2 .field-input { width: 60px; }
+
+/* ---- Deploys: the DEV / STG / PROD line under a task's PR chips (deploys.js) ---- */
+.env-wrap { position: relative; margin-top: 6px; padding-left: 21px; }
+.env-line { display: flex; align-items: center; gap: 3px 10px; flex-wrap: wrap; max-width: 100%; padding: 1px 4px 1px 0; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 11.5px; line-height: 17px; color: var(--dim-2); cursor: pointer; text-align: left; }
+.env-line:hover .x b, .env-line.open .x b { filter: brightness(1.12); }
+.env-line.open { box-shadow: 0 0 0 1px var(--accent-dim); }
+.env-line > .icon { width: 13px; height: 13px; flex: none; }
+.env-line .x { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; }
+.env-line .x .t { overflow: hidden; text-overflow: ellipsis; }
+.env-line .x b { font: 700 10px/16px -apple-system, "Segoe UI", sans-serif; letter-spacing: .04em; padding: 0 5px; border-radius: 4px; }
+.env-line .x .icon { width: 11px; height: 11px; flex: none; }
+.env-line .x.on b { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok-fg); }
+.env-line .x.on .icon { color: var(--ok-fg); }
+.env-line .x.wait b, .env-line .x.in b { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok-fg); }
+.env-line .x.wait .icon { color: var(--warn-fg); }
+.env-line .x.run b { background: color-mix(in srgb, var(--info) 16%, transparent); color: var(--info-fg); }
+.env-line .x.run .icon { color: var(--info-fg); animation: csm-spin 1.2s linear infinite; }
+.env-line .x.fail, .env-line .x.fail .icon { color: var(--err-fg); }
+.env-line .x.fail b { background: color-mix(in srgb, var(--err) 17%, transparent); color: var(--err-fg); }
+.env-line .x.gone, .env-line .x.gone .icon { color: var(--warn-fg); }
+.env-line .x.gone b { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn-fg); text-decoration: line-through; }
+.env-line .x.master b, .env-line .x.none b { box-shadow: inset 0 0 0 1px var(--border); }
+.env-line .x.none { opacity: .75; }
+@media (max-width: 600px) { .env-wrap { padding-left: 0; } }
+@media (prefers-reduced-motion: reduce) { .env-line .x.run .icon { animation-duration: 3.6s; } }
+
+/* Its details popup (opens under the line). */
+.env-pop { max-width: 470px; padding: 0; }
+.env-pop > .pp-head { padding: 8px 10px 7px; }
+.ev { padding: 8px 10px 9px; border-top: 1px solid var(--border); }
+.env-pop > .pp-head + .ev { border-top: 0; }
+.ev-h { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
+.ev-h .tag { font: 700 10.5px/18px -apple-system, "Segoe UI", sans-serif; letter-spacing: .05em; padding: 0 7px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--border); color: var(--dim-2); }
+.ev-h .tag.on { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok-fg); box-shadow: none; }
+.ev-h .tag.wait, .ev-h .tag.in { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 55%, transparent); color: var(--ok-fg); }
+.ev-h .tag.run { background: color-mix(in srgb, var(--info) 16%, transparent); color: var(--info-fg); box-shadow: none; }
+.ev-h .tag.gone { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn-fg); box-shadow: none; }
+.ev-h .tag.fail { background: color-mix(in srgb, var(--err) 17%, transparent); color: var(--err-fg); box-shadow: none; }
+.ev-h code { font: 11.5px ui-monospace, Consolas, monospace; color: var(--dim-2); }
+.ev-h .grow { flex: 1; }
+.ev-h .st2 { font-size: 12px; font-weight: 600; text-align: right; }
+.ev-h .st2.on { color: var(--ok-fg); } .ev-h .st2.wait, .ev-h .st2.gone { color: var(--warn-fg); }
+.ev-h .st2.fail { color: var(--err-fg); } .ev-h .st2.run { color: var(--info-fg); }
+.ev-h .st2.none, .ev-h .st2.master, .ev-h .st2.in { color: var(--dim-2); font-weight: 500; }
+.ev-l { display: grid; grid-template-columns: 16px 1fr; gap: 0 4px; font-size: 12px; line-height: 18px; padding: 1px 0 1px 2px; color: var(--text); }
+.ev-l > .icon { width: 12px; height: 12px; margin-top: 3px; color: var(--dim-2); }
+.ev-l > span { min-width: 0; overflow-wrap: anywhere; }
+.ev-l.ok > .icon { color: var(--ok-fg); } .ev-l.wn > .icon { color: var(--warn-fg); }
+.ev-l.er, .ev-l.er > .icon { color: var(--err-fg); }
+.ev-l.ev-err { margin: 8px 10px 0; }
+.ev-l .m { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.ev-l .d { color: var(--dim-2); }
+.ev-l.sub { color: var(--dim-2); }
+.ev-rp { display: flex; align-items: center; gap: 5px; margin: 5px 0 1px 2px; font-size: 11.5px; font-weight: 600; color: var(--text); }
+.ev-rp:first-of-type { margin-top: 2px; }
+.ev-rp > .icon { width: 12px; height: 12px; color: var(--dim-2); }
+.ev-rp ~ .ev-l { padding-left: 14px; }
+.ev-l .lnk { color: var(--accent-fg); text-decoration: underline; }
+.ev-reset { margin: 2px 10px 9px; padding: 6px 8px; border-radius: 6px; font-size: 11.5px; color: var(--dim-2); background: var(--bg); display: flex; gap: 6px; }
+.ev-reset .icon { width: 12px; height: 12px; margin-top: 3px; flex: none; }
+.ev-foot { display: flex; align-items: center; gap: 12px; padding: 7px 10px 8px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--dim-2); }
+.ev-foot .grow { flex: 1; }
+.lnk-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-fg); cursor: pointer; }
+.lnk-btn:hover { text-decoration: underline; }
+.lnk-btn .icon { width: 12px; height: 12px; }
+.lnk-btn.busy .icon { animation: csm-spin .8s linear infinite; }
+.lnk-btn:disabled { opacity: .6; cursor: default; }
+.dp-table td { padding: 4px 6px 4px 0; border: 0; }
+.dp-table th { padding-left: 0; }
+.dp-table td:nth-child(1) { width: 92px; } .dp-table td:nth-child(2) { width: 140px; }
+.dp-table .field-input { width: 100%; }
+.dp-table .env-n { font-weight: 700; }
+@media (max-width: 600px) {
+  .dp-table thead { display: table-header-group; }
+  .dp-table tr { display: table-row; padding: 0; border: 0; }
+  .dp-table td { display: table-cell; padding: 2px 4px 2px 0; }
+  .dp-table td:nth-child(1) { width: 64px; } .dp-table td:nth-child(2) { width: 96px; }
+}
+/* Today's plan: a ticket's deploys, small. */
+.env-line.mini { display: inline-flex; gap: 3px; cursor: default; padding: 0; flex: none; }
+.env-line.mini .x { gap: 1px; }
+.env-line.mini .x b { font-size: 9.5px; line-height: 15px; padding: 0 4px; }
+.env-line.mini .x .icon { width: 10px; height: 10px; }
+.pl-head .pl-copy { padding: 3px 9px; font-size: 12px; }
+.pl-head .pl-copy .icon { width: 12px; height: 12px; }
+@container plan (max-width: 640px) { .pl-head .pl-copy span { display: none; } }

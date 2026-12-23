@@ -64,6 +64,7 @@ import { createPlanService } from './planService.js';
 import { createActivityService } from './activityService.js';
 import { createStagingService } from './stagingService.js';
 import { createStartupService } from './startupService.js';
+import { createDeployService } from './deployService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 
@@ -137,6 +138,7 @@ export function createServer(opts = {}) {
   const planService = createPlanService({ taskService, now: opts.planNow });
   const activity = createActivityService({ taskService, ...(opts.activityDeps || {}) });
   const staging = createStagingService({ taskService, ...(opts.stagingDeps || {}) });
+  const deploys = createDeployService({ activity, ...(opts.deployDeps || {}) });
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
@@ -211,6 +213,7 @@ export function createServer(opts = {}) {
     branchesRead: () => branchRun,
     taskService,
     staging,
+    deploys,
     extraKeys: planService.keys,
     // "Is this branch pushed?" of the sheet's rows (git, ~0.7s), kept for the list.
     prepare: async (settings) => {
@@ -392,6 +395,12 @@ export function createServer(opts = {}) {
         });
         const data = taskService.info(all, settings);
         await staging.attach(data, all, settings, { fresh: !!key });
+        // Deploys: gh only (no Excel), so the floating button's polling reads
+        // them too: a reset that takes a ticket out is told even with no page open.
+        deploys.maybeRead(settings);
+        deploys.attach(data, settings, url.searchParams.get('summary') === '1' ? {} : {
+          extra: planService.keys(settings).filter((k) => !data.tasks[taskService.rollupOf(k)]).map((k) => ({ key: k, prs: taskService.prsOfKey(k) })),
+        });
         if (url.searchParams.get('summary') === '1') {
           // The floating button's menu: "Start from Jira (N)" lists a few.
           const q = data.queue;
@@ -408,6 +417,14 @@ export function createServer(opts = {}) {
 
       if (url.pathname.startsWith('/api/staging/') && (req.method === 'POST' || req.method === 'GET')) {
         return await handleStaging(req, res, url);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/deploys/refresh') {
+        // The deploy details' Refresh: read now (at most every 15s). Takes nothing.
+        const settings = readSettings();
+        if (!deploys.on(settings)) return send(res, 409, { error: 'Set up the environments in Task settings › Deploys first.' });
+        await deploys.readSoon(settings);
+        return send(res, 200, { ok: true, error: deploys.error() });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/activity') {
@@ -884,7 +901,7 @@ export function createServer(opts = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/open') {
         const body = await readJson(req);
-        return handleOpen(res, body, findForAction, pipFree, { colors: colors(body) });
+        return handleOpen(res, body, findForAction, pipFree, { colors: colors(body), remergeBranch: deploys.remergeBranch });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/folders') {
@@ -1059,8 +1076,9 @@ export function start(opts = {}) {
 // --- handlers -------------------------------------------------------------
 
 /**
- * @param {{ prompt?: string, colors?: { colorScheme?: string, settingsFile?: string } }} [extra]
- *   prompt: a command csm built ("From Jira" resume); colors: the terminal's
+ * @param {{ prompt?: string, colors?: { colorScheme?: string, settingsFile?: string }, remergeBranch?: (key: string, want: string|null) => string|null }} [extra]
+ *   prompt: a command csm built ("From Jira" resume); colors: the terminal's;
+ *   remergeBranch: the deploys check's branch for "merge it again"
  * @returns {Promise<object|null>} what was sent on success, else null
  */
 async function handleOpen(res, body, findForAction, pipFree, extra = {}) {
@@ -1089,7 +1107,10 @@ async function handleOpen(res, body, findForAction, pipFree, extra = {}) {
     const settings = readSettings();
     const c = body.command;
     const key = c && typeof c.key === 'string' ? parseTaskInput(c.key, settings.projectKeys) : null;
-    prompt = c && c.kind === 'rule' && key ? buildFirstCommand(settings, { kind: 'rule', id: c.id, key }, key) : null;
+    // "Merge it again": a branch the last deploys check found the task taken
+    // out of (the request may only pick one of those), never any other.
+    const branch = c && c.id === 'remerge' && key ? (extra.remergeBranch ? extra.remergeBranch(key, typeof c.branch === 'string' ? c.branch : null) : null) : null;
+    prompt = c && c.kind === 'rule' && key && (c.id !== 'remerge' || branch) ? buildFirstCommand(settings, { kind: 'rule', id: c.id, key, branch }, key) : null;
     if (!prompt) { send(res, 400, { error: 'That command is not set up in Task settings.' }); return null; }
   }
 

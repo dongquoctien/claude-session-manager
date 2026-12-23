@@ -13,6 +13,7 @@ export const GH_KINDS = [
   ['resolve', 'My comments resolved'],
   ['reply', 'Replies to my comments'],
   ['reviewedMerge', 'PRs I reviewed merged'],
+  ['reset', 'A reset takes my ticket out of an environment'],
 ];
 
 /** "oh-api #12" */
@@ -67,6 +68,13 @@ export function ghToastText(e) {
       sub = e.by ? `by ${e.by}` : '';
       button = gh(e.prUrl) ? { label: 'Open on GitHub', url: e.prUrl } : null;
       break;
+    case 'reset':
+      // A reset of an environment's branch took the ticket out of it.
+      title = `${e.base} was reset: ${e.key || 'a ticket of yours'} was taken out`;
+      body = clip(`${e.by ? `${e.by} reset ${e.base}` : `${e.base} was reset`}${e.env ? ` (${e.env})` : ''}. ${task}`, 180);
+      sub = String(e.repo).split('/').pop();
+      button = gh(e.url) ? { label: 'Branch activity', url: e.url } : null;
+      break;
     default:
       title = pr;
   }
@@ -96,7 +104,7 @@ export function ghToastXml(t) {
 /** "2 approvals, 1 review to answer, 2 merged" for one notification of many. */
 export function ghBreakdown(list) {
   const words = {
-    answer: ['review to answer', 'reviews to answer'], comment: ['comment', 'comments'], approve: ['approval', 'approvals'],
+    answer: ['review to answer', 'reviews to answer'], reset: ['ticket taken out by a reset', 'tickets taken out by a reset'], comment: ['comment', 'comments'], approve: ['approval', 'approvals'],
     merge: ['merged', 'merged'], resolve: ['comment of yours resolved', 'comments of yours resolved'], reply: ['reply', 'replies'],
     reviewedMerge: ['PR you reviewed merged', 'PRs you reviewed merged'],
   };

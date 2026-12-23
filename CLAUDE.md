@@ -25,6 +25,7 @@ packages/
                          GitHub activity (ghActivity.js),
                          staging sheet (excel.js, stagingSheet.js,
                          workbookLink.js, gitPushed.js),
+                         deploys per environment (deploys.js),
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
@@ -37,6 +38,7 @@ packages/
                          plan.js = Today's plan popup + filter;
                          activity.js = GitHub activity bell + popup;
                          staging.js = staging sheet chip, popup, dialogs;
+                         deploys.js = DEV / STG / PROD line, popup, filter;
                          settingsTabs.js = the tabs of Task settings;
                          startup.js = the desktop app's start screen
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
@@ -328,6 +330,10 @@ user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
 `/api/startup` takes nothing from the request: it reads what is due.
+`/api/deploys/refresh` takes nothing either. "Merge it again"
+(`/api/open` `command` `{kind: 'rule', id: 'remerge', key, branch?}`): the
+branch must be one the last deploys check found the task taken out of
+(`deploys.remergeBranch`), else the first such one; any other is ignored.
 `/api/staging/*`: the workbook opened is the one in the settings file
 (`/api/staging/test` opens the one being typed, read-only). A change names
 one of the user's **own rows as last read** + `set: selected | batch |
@@ -820,6 +826,64 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
 - Tests fake the sheet (`stagingDeps`): none starts Excel. Try writes on a
   local throwaway .xlsx, never on the shared one.
 
+## Deploys (`core/deploys.js`, `agent/src/deployService.js`, `ui/public/deploys.js`)
+
+Where each task's work is deployed: a line under the PR / STG chips
+(`[layers] DEV ✓ 10:48 · STG ✓ 09:52 · PROD not yet`), a details popup, a
+**Deployed** filter, the same strip in Today's plan, and **Copy status** (popup
+and plan) for a report. Task settings › Deploys: ≤ 4 environments, each a name,
+a branch and the workflow names whose runs deploy it (prefixes); empty = off.
+The environment whose branch is the release branch (`rules.masterBranch`) is
+the **release** one. Verified on a real team's repos (read-only):
+- **The non-release branches are thrown away and rebuilt** (reset to the
+  release branch by force-push, then work branches merged in again). So
+  "merged into develop yesterday" says nothing about today: a ticket is **on**
+  an environment only when it is in the branch NOW and the newest successful
+  run of a deploy workflow built a commit that holds it.
+  - Branch commits = `compare(release...branch)` (GraphQL `ref.compare`,
+    `commits(last: 100, before:)` pages, newest page last; 1 point a page;
+    ≤ 1,000 commits, `truncated` beyond). A key's newest commit = the newest
+    one whose headline names it, or the head commit of one of the task's PRs
+    (a branch stacked on another task's branch: `via <base>`).
+  - A run's build holds the key when that commit is among the build commit's
+    ancestors inside those commits; a build off the branch (rebuilt after a
+    reset) is read once with its own compare and kept by SHA (`builds`).
+  - Runs: REST `actions/runs?branch=X` — **grouped by `workflow_id`**, not by
+    name: a run's `name` is its run-name and carries a version, so one
+    workflow became two groups.
+- **Release environment: by time, no compare.** A run builds the branch head
+  as it was when it was **created**, so a PR merged at or before the run's
+  `created_at` (first attempt; `run_started_at` moves on re-runs) is in it.
+  One REST compare per task × workflow used to be ~600 calls a read.
+- **Resets:** when a branch head moved, REST `activity?activity_type=force_push`
+  (first time: the last 14 days); `compare(branch...before)` = what the push
+  dropped; keys dropped and not on the branch now → **removed** (`lost`,
+  who / when / since when), cleared when the key is back or after 14 days.
+  Found on the first read and older than 12h → shown, not notified.
+- **States**, worst first: fail (every run since its last change failed) ›
+  gone (removed by a reset) › run (deploying) › wait (merged, not deployed) ›
+  on › in (no deploy workflows set: merged only) › master › none. Several
+  repos → the worst ("1 of 2 repos" when one has nothing). Its PR to the
+  release branch merged and a non-release cell not `on` → `master` (that
+  branch's own deploys failing said "STG failed" on a released task).
+- **"Merge it again"** (`remerge`, kind `remind`): a non-release cell
+  `gone`, the task not finished, its status in `rules.merged` ∪
+  `rules.inReview` (or none set). Command = `deploys.remerge` with
+  `{branch}` / `{key}`, run in the conversation that did the work (like
+  every next step). Replaces "QA is testing". A reset event (kind `reset`,
+  activity store via `activity.add`) → bell popup + Windows toast; its
+  button runs the command for **that** reset's branch (`t.deploy.remerge`).
+- **Cost:** one aliased GraphQL query for every head, compares only for a
+  head that moved, runs per repo × branch in parallel with them. Branch
+  commits are kept in `~/.claude/csm-deploys.json` (`[oid,msg,at,...parents]`)
+  with heads, resets, lost keys and builds (≤ 300): a warm read went 15–17s
+  → 3.2s. Read on demand like the others (`deploys.every` minutes, 5) and
+  by the popup's Refresh; the floating button's summary polling reads it too
+  (gh only, no Excel), so a reset is told with no page open.
+- Today's plan's tickets with no task here (done in another conversation)
+  get cells too (`data.deploys.extra`, no step).
+- Tests fake the reader (`deployDeps.deployReader`): nothing reaches GitHub.
+
 ## Terminal colours (`core/terminalTheme.js`)
 
 - **CSM Dark / CSM Light** (csm's palette) go to Windows Terminal as a
@@ -1075,7 +1139,7 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   `width: fit-content`**, not `left: 50%` + `translate(-50%)`: a fixed box at
   `left: 50%` gets at most half the viewport, so in the 440px widget card
   its text was a ~150px column. Long titles in it go through `shortTitle`.
-- **Task settings has 8 tabs** (`settingsTabs.js`; it was one page of 4,700px,
+- **Task settings has 9 tabs** (`settingsTabs.js`; it was one page of 4,700px,
   6,700px in the widget). The dialog keeps one size and only `.st-body`
   scrolls. One Save for all: a dot marks each tab with unsaved changes
   (`TAB_SETTINGS` says which settings are whose; a test checks that every

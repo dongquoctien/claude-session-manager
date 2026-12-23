@@ -215,5 +215,22 @@ export function createActivityService(deps) {
     return n;
   }
 
-  return { check, checkSoon, maybeCheck, view, markRead, isRunning: () => !!running };
+  /**
+   * Events found elsewhere (deployService: a reset took a ticket out of a
+   * branch), numbered after the rest so the desktop app notifies them too.
+   * An id already in the list is not added again.
+   * @param {any[]} events
+   */
+  function add(events) {
+    const s = load();
+    const have = new Set(s.events.map((e) => e.id));
+    const fresh = (events || []).filter((e) => e && typeof e.id === 'string' && !have.has(e.id));
+    if (!fresh.length) return 0;
+    for (const e of fresh) e.seq = ++s.seq;
+    s.events = pruneEvents([...fresh, ...s.events], now());
+    save();
+    return fresh.length;
+  }
+
+  return { check, checkSoon, maybeCheck, view, markRead, add, isRunning: () => !!running };
 }

@@ -74,6 +74,24 @@ const MAX_ROUTINES = 20;
  * @property {PlanSettings} plan  "Today's plan": where the day's list is read from
  * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
  * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
+ * @property {DeploySettings} deploys  environments: their branch and deploy workflows
+ */
+
+/**
+ * @typedef {Object} DeployEnv
+ * @property {string} name       what the page calls it (DEV, STG, PROD…)
+ * @property {string} branch     the branch it is built from; the release branch
+ *           (rules.masterBranch) = the one deployed from released code
+ * @property {string[]} workflows  GitHub Actions workflows that deploy it: names
+ *           starting with one of these ([] = only "in the branch" is shown)
+ */
+
+/**
+ * @typedef {Object} DeploySettings
+ * @property {DeployEnv[]} envs  in the order shown (≤ 4)
+ * @property {string} remerge    command of the "merge it again" step after a reset
+ *           took a ticket out of a branch ({key}, {branch}; '' = no button)
+ * @property {number} every      minutes between two reads (2–60), while the list is open
  */
 
 /**
@@ -158,6 +176,7 @@ export function defaultSettings() {
       list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
     },
     staging: { workbook: '', name: '', testers: [], every: 15 },
+    deploys: { envs: [], remerge: '', every: 5 },
   };
 }
 
@@ -189,6 +208,9 @@ const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 /** A GitHub login (same as github.js GH_LOGIN_RE). */
 const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,100}$/;
+/** Name of a deploy environment: a short word (DEV, STG, PROD, QA-2…). */
+const ENV_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,11}$/;
+const MAX_ENVS = 4;
 
 /**
  * A first command: a slash command plus plain arguments. Starts with `/` (so
@@ -349,6 +371,20 @@ export function normalizeSettings(raw) {
   out.staging.testers = cleanList(sg.testers, (s) => NAME_RE.test(s), 20);
   const read = Number(sg.every);
   if (Number.isFinite(read)) out.staging.every = Math.min(120, Math.max(5, Math.round(read)));
+  const dp = r.deploys && typeof r.deploys === 'object' ? r.deploys : {};
+  for (const e of Array.isArray(dp.envs) ? dp.envs : []) {
+    if (!e || typeof e !== 'object') continue;
+    const name = cleanStr(e.name, 40); // too long → refused, not cut
+    const branch = cleanStr(e.branch, 100);
+    if (!ENV_NAME_RE.test(name) || !BRANCH_RE.test(branch)) continue;
+    if (out.deploys.envs.some((x) => x.branch === branch || x.name.toLowerCase() === name.toLowerCase())) continue;
+    const wf = Array.isArray(e.workflows) ? e.workflows : typeof e.workflows === 'string' ? e.workflows.split(',') : [];
+    out.deploys.envs.push({ name, branch, workflows: cleanList(wf.map((x) => cleanStr(x, 80)), (x) => x.length > 0, 10) });
+    if (out.deploys.envs.length >= MAX_ENVS) break;
+  }
+  out.deploys.remerge = cleanCommand(dp.remerge);
+  const dEvery = Number(dp.every);
+  if (Number.isFinite(dEvery)) out.deploys.every = Math.min(60, Math.max(2, Math.round(dEvery)));
   return out;
 }
 
@@ -422,6 +458,15 @@ export function buildFirstCommand(settings, fc, taskKey) {
   if (fc.kind === 'routine') {
     const r = settings.routines.find((x) => x.id === fc.id);
     return r ? fill(r.commands[0]) : null;
+  }
+  if (fc.kind === 'rule' && fc.id === 'remerge') {
+    // After a reset took the ticket out of an environment's branch: merge it
+    // into that branch again. The branch must be one of the environments'.
+    const env = (settings.deploys ? settings.deploys.envs : []).find((e) => e.branch === fc.branch);
+    const tpl = settings.deploys ? settings.deploys.remerge : '';
+    if (!env || !tpl) return null;
+    if (tpl.includes('{key}') && !key) return null;
+    return cleanCommand(tpl.replaceAll('{branch}', env.branch).replaceAll('{key}', key || '')) || null;
   }
   if (fc.kind === 'rule') {
     const id = Object.hasOwn(RULE_ALIASES, String(fc.id)) ? RULE_ALIASES[String(fc.id)] : String(fc.id);

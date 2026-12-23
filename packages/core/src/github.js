@@ -24,7 +24,7 @@ import { keyFinder, findKey } from './tasks.js';
  * token stays in memory for the searches; never written, logged or returned.
  */
 
-const PR_FIELDS = 'number title url isDraft state headRefName baseRefName mergedAt closedAt mergedBy { login } repository { nameWithOwner }';
+const PR_FIELDS = 'number title url isDraft state headRefName headRefOid baseRefName mergedAt closedAt mergedBy { login } mergeCommit { oid } repository { nameWithOwner }';
 
 /**
  * Open PRs also bring who reviewed them and when, so the page can say what
@@ -69,7 +69,7 @@ const CLOSED_QUERY = `query($q: String!, $after: String) {
 const REVIEWED_QUERY = `query($q: String!, $n: Int!) {
   viewer { login }
   search(query: $q, type: ISSUE, first: $n) {
-    nodes { ... on PullRequest { ${PR_FIELDS} headRefOid
+    nodes { ... on PullRequest { ${PR_FIELDS}
       author { login }
       labels(first: 20) { nodes { name } }
       reviews(last: 30) { nodes { submittedAt author { login } commit { oid } } }
@@ -113,7 +113,7 @@ export const GH_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
  * @param {NodeJS.ProcessEnv|null} [env]  the child's environment (GH_TOKEN), else ours
  * @returns {Promise<{ ok: boolean, stdout: string, error?: string, missing?: boolean }>}
  */
-function runGh(args, deps = {}, env = null) {
+export function runGh(args, deps = {}, env = null) {
   const exec = deps.execFile || execFile;
   return new Promise((resolve) => {
     exec('gh', args, { timeout: deps.timeoutMs || 20000, windowsHide: true, maxBuffer: 32 << 20, ...(env ? { env } : {}) }, (err, stdout, stderr) => {
@@ -198,6 +198,8 @@ export function parsePrs(data, projectKeys) {
       reviewDecision: n.reviewDecision || null,
       unresolved: threads.filter((t) => t && t.isResolved === false).length,
       key: findKey(n.headRefName, finder) || findKey(n.title, finder),
+      ...(n.headRefOid ? { headSha: n.headRefOid } : {}),
+      ...(n.mergeCommit && n.mergeCommit.oid ? { mergeSha: n.mergeCommit.oid } : {}),
       ...(n.mergedAt || n.closedAt ? { closedAt: time(n.mergedAt) || time(n.closedAt) } : {}),
       ...(n.state === 'MERGED' ? { mergedBy: (n.mergedBy && n.mergedBy.login) || null } : {}),
       ...(n.reviews || n.comments ? reviewInfo(n) : {}),
@@ -422,7 +424,7 @@ const pageSize = (v, dflt) => (Number.isInteger(v) ? Math.min(100, Math.max(1, v
  * `login`. Text variables go as `-f` (never parsed), numbers as `-F`.
  * @param {{ repos?: string[], login?: string|null }} opts
  */
-async function ghSession(opts, deps) {
+export async function ghSession(opts, deps) {
   const repos = (opts.repos || []).filter((r) => REPO_NAME_RE.test(r));
   const login = opts.login && GH_LOGIN_RE.test(opts.login) ? opts.login : null;
   let env = null;
