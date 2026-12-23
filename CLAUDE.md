@@ -39,6 +39,7 @@ packages/
                          activity.js = GitHub activity bell + popup;
                          staging.js = staging sheet chip, popup, dialogs;
                          deploys.js = DEV / STG / PROD line, popup, filter;
+                         cardView.js = Task settings › Cards (parts of a card shown);
                          settingsTabs.js = the tabs of Task settings;
                          startup.js = the desktop app's start screen
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
@@ -811,9 +812,17 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
   merged, or the ticket finished, while the row is still Selected / In Batch:
   staging keeps getting a released branch → QA Passed) › `stgPush` /
   `stgSelect` (in review: Waiting → Selected once everything is pushed) ›
-  `stgAdd` (merged into develop within 30 days, no row of anybody's →
-  Waiting). Shown next to the PR step, which stays; only "QA is testing, keep
+  `stgAdd` (merged within 30 days, no row of anybody's: into develop →
+  Add as Waiting; **into staging → Add as Selected**, the user's call).
+  Shown next to the PR step, which stays; only "QA is testing, keep
   drafts" gives way. "Not needed on staging" = csm-state `stagingSkip`.
+- **"Into staging"** (`taskRepos` `stagedAt` / `stagedInto`) = a PR merged
+  into a Deploys environment's branch (`stageBranches`), or from a copy
+  branch (`<branch>-staging` / `-develop`) into any other one: a staging
+  batch branch. Real case: 4 tasks went `<branch>-staging` → batch branch /
+  staging, PRs to master still drafts, nothing into develop, no row in the
+  sheet — on staging (Deploys said STG ✓) with no chip and no reminder. A PR
+  into another task's branch (stacked, no copy ending) does not count.
 - **Pushed?** (`branchPushState`) asks the clone, without a fetch: commits
   ahead of origin, changed files, never pushed. No folder of the repo here →
   not known, and the dialog says "Not checked" — never "pushed".
@@ -1110,6 +1119,45 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   ever `showInactive`), and stub `Menu.buildFromTemplate` to inspect / click
   the menu instead of popping a real one.
 
+## Show on cards (`ui/public/cardView.js`, Task settings › Cards)
+
+A task card had grown to ~10 lines (related tickets, summary, PR + STG chips,
+via, deploys, next step, then per conversation folder, branch, time, id,
+title source, last prompt, "linked by you"). Task settings › **Cards** picks
+which parts show: presets **Full / Compact / Minimal** or part by part. (An
+eye button in the filter bar came first: dropped, it looked out of place.)
+- **Per window kind, in localStorage:** the widget (`csm-card-view:widget`)
+  starts Compact, the browser (`csm-card-view`) Full. Not in the settings
+  file (`TAB_SETTINGS.cards` is empty), but it waits for the dialog's Save
+  like the rest: the tab gets the unsaved dot through `extra`, Save calls
+  `commit()` first (local, kept even if the agent refuses a setting),
+  Cancel drops it. A stored `{}` is Full, not the default.
+- **The tab explains itself:** a made-up sample card (`sampleCard()`, key
+  shape `ABC-123`, the list's own classes, `inert`) follows the choice,
+  and every part has its picture built from the same snippets (`SAMPLE`,
+  `partHtml`): faded + striped when hidden; the "Needs me" parts show two,
+  **When it needs you** / **Otherwise**, the second faded under Needs me.
+  Snippets are fixed strings of ours (`<template>`), never data. A test
+  keeps every part in the sample and only made-up keys in it.
+- **Classes on `.cv-root`** (`#list` and the sample), not a re-render:
+  `cv-h-<part>` hides, `cv-n-<part>` ("Needs me", PRs / STG / Deploys /
+  Next step only) shows the part only when it carries `.cv-needs`, set where
+  it is built: an open PR with comments to answer / changes asked / approval
+  dismissed (`needsYou`), a sheet step that is not just "wait"
+  (`staging.needs`), a deploy cell `gone` or `fail`. Next step › Needs me
+  hides only `.next.wait` (info steps, "QA is testing…"). `render()` =
+  `renderList()` + `cardView.apply`. Only `cv-h-*` / `cv-n-*` are swapped
+  on a repaint: stripping every `cv-*` once took `cv-sample` off the sample.
+- **`tidy`** then marks `.cv-empty` the boxes whose children are all hidden
+  (`.sum-line`, `.task-prs`, `.chip-wrap`, `.task-info`), innermost
+  first, or an empty PR line / info block kept its margin.
+- Key, Jira status, live badge and the open button always show. Folder is
+  hidden only inside task groups (Recent needs it). "How it was filed" hides
+  only a sure key's note (`.key-src.sure`): a guess keeps "guessed from …"
+  next to its Confirm / ✕.
+- Measured on real cards in the 464px widget: one went Full 385px → Compact
+  267px → Minimal 179px.
+
 ## Web UI build/serve notes
 
 - Static files served by the agent with `cache-control: no-store` → editing
@@ -1139,7 +1187,7 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   `width: fit-content`**, not `left: 50%` + `translate(-50%)`: a fixed box at
   `left: 50%` gets at most half the viewport, so in the 440px widget card
   its text was a ~150px column. Long titles in it go through `shortTitle`.
-- **Task settings has 9 tabs** (`settingsTabs.js`; it was one page of 4,700px,
+- **Task settings has 10 tabs** (`settingsTabs.js`; it was one page of 4,700px,
   6,700px in the widget). The dialog keeps one size and only `.st-body`
   scrolls. One Save for all: a dot marks each tab with unsaved changes
   (`TAB_SETTINGS` says which settings are whose; a test checks that every

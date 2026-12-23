@@ -61,6 +61,11 @@ export function createStaging(h) {
   const LOOK = {
     stgFailed: ['warn', 'circle-alert'], stgClose: ['remind', 'bell'], stgSelect: ['action', 'send'], stgPush: ['wait', 'hourglass'], stgAdd: ['action', 'plus'],
   };
+  /** The sheet asks something of the user for this task (not just "push it first"). */
+  function needs(g) {
+    const n = step(g);
+    return !!n && (LOOK[n.id] || ['wait'])[0] !== 'wait';
+  }
   /** The sheet's next step of a task, under its chips. */
   function stepBox(g) {
     const n = step(g);
@@ -70,7 +75,7 @@ export function createStaging(h) {
     const txt = el('span', 'txt');
     for (const seg of n.text) txt.append(seg.code ? el('code', null, seg.t) : el(seg.b ? 'b' : 'span', null, seg.t));
     box.append(icon(ic), txt);
-    if (n.label) box.append(btn(cls === 'action' ? 'btn-primary' : 'btn-ghost', null, n.label, (b) => (n.add ? openAdd(g.rk, n.add, b) : openEdit(n.changes, b))));
+    if (n.label) box.append(btn(cls === 'action' ? 'btn-primary' : 'btn-ghost', null, n.label, (b) => (n.add ? openAdd(g.rk, n.add, b, n.status) : openEdit(n.changes, b))));
     return box;
   }
 
@@ -347,7 +352,8 @@ export function createStaging(h) {
    * @param {string} key @param {string[]} repos  the ones to tick
    * @param {HTMLButtonElement} [from]
    */
-  async function openAdd(key, repos, from) {
+  /** @param {string} [want]  the status to start with: waiting, or selected (already merged into a staging branch) */
+  async function openAdd(key, repos, from, want = 'waiting') {
     if (from) from.disabled = true;
     let d;
     try {
@@ -376,7 +382,7 @@ export function createStaging(h) {
       x.title = v ? 'From the Jira ticket' : 'The Jira ticket has none: the cell stays empty';
       return x;
     };
-    const status = select([['waiting', 'Waiting'], ['selected', 'Selected']], 'waiting');
+    const status = select([['waiting', 'Waiting'], ['selected', 'Selected']], want === 'selected' ? 'selected' : 'waiting');
     const tester = select([['', '(blank)'], ...d.testers.map((t) => [t, t])], d.tester);
     const form = el('div', 'sx-form');
     form.append(field('Status', status), field('Tester', tester), field('Due date', fixed(d.due && d.due.text)), field('Priority', fixed(d.priority)));
@@ -460,5 +466,5 @@ export function createStaging(h) {
     }
   }
 
-  return { chip, step, stepBox, test, overlay: $overlay, open: () => !$overlay.hidden };
+  return { chip, step, needs, stepBox, test, overlay: $overlay, open: () => !$overlay.hidden };
 }

@@ -20,9 +20,11 @@ export const TAB_SETTINGS = {
   next: (s) => [s.rules.inProgress, s.rules.merged, s.rules.inReview, s.rules.ready, s.rules.commands],
   notify: (s) => [s.activity],
   staging: (s) => [s.staging],
+  // Cards: kept in this window (cardView.js), not in the settings file.
+  cards: () => [],
   app: (s) => [s.terminalColors, s.terminalSchemes],
 };
-export const TAB_NAMES = { tasks: 'Tasks', jira: 'Jira', today: 'Today', github: 'GitHub', deploys: 'Deploys', next: 'Next step', notify: 'Notify', staging: 'Staging', app: 'App' };
+export const TAB_NAMES = { tasks: 'Tasks', jira: 'Jira', today: 'Today', github: 'GitHub', deploys: 'Deploys', next: 'Next step', notify: 'Notify', staging: 'Staging', cards: 'Cards', app: 'App' };
 
 /**
  * Tabs whose settings differ.

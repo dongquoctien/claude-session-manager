@@ -83,6 +83,8 @@ export function createStagingService(deps) {
   const gitSeen = new Map();
 
   const on = (settings) => !!(settings.staging.workbook && settings.staging.name);
+  /** Branches of the deploy environments (Task settings › Deploys): a PR merged into one is on its way to staging. */
+  const stageBranches = (settings) => ((settings.deploys && settings.deploys.envs) || []).map((e) => e.branch).filter(Boolean);
   /** The saved rows are of this workbook and this name. */
   const idOf = (settings) => crypto.createHash('sha256').update(`${settings.staging.workbook}\n${low(settings.staging.name)}`).digest('hex').slice(0, 16);
 
@@ -269,7 +271,7 @@ export function createStagingService(deps) {
     await checkGit(wants, opts.fresh);
 
     const master = settings.rules.masterBranch;
-    const o = { now: now(), skipLabels: settings.skipPrLabels };
+    const o = { now: now(), skipLabels: settings.skipPrLabels, stageBranches: stageBranches(settings) };
     const counts = (t) => t.next && (t.next.kind === 'action' || t.next.kind === 'remind') && (!t.finished || t.next.id === 'feedback');
     for (const { t, rows, listed, status } of jobs) {
       const about = { status, finished: t.finished, rows, listed, prs: t.prs, skip: !!skipped[t.key], git: gitOf };
@@ -401,7 +403,7 @@ export function createStagingService(deps) {
     const t = data.tasks[key];
     if (!c || !t || t.finished) throw bad(404, 'Nothing to add for this task.');
     const listed = Object.entries(c.listed).filter(([k]) => t.keys.includes(k) || taskService.rollupOf(k) === key).flatMap(([, r]) => r);
-    const missing = stagingMissing({ prs: t.prs, listed }, settings.rules, { skipLabels: settings.skipPrLabels });
+    const missing = stagingMissing({ prs: t.prs, listed }, settings.rules, { skipLabels: settings.skipPrLabels, stageBranches: stageBranches(settings) });
     if (!missing.length) throw bad(409, `Every repo of ${key} has a row already.`);
     await checkGit(missing.map((m) => ({ repo: m.repo, branch: m.branch, folder: folderOf(m.repo, sessions.filter((s) => s.task && s.task.key && t.keys.includes(s.task.key)), sessions) })), true);
     const rows = missing.map((m, i) => {

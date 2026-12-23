@@ -98,7 +98,7 @@ html, body {
 }
 .search-wrap input {
   width: 100%;
-  padding: 9px 36px 9px 38px;
+  padding: 9px 34px 9px 38px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -107,7 +107,31 @@ html, body {
   outline: none;
 }
 .search-wrap input:focus { border-color: var(--accent); }
-.search-wrap input:focus + kbd { display: none; }
+.search-wrap input:focus + kbd,
+.search-wrap input:not(:placeholder-shown) ~ kbd { display: none; }
+.search-wrap input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+/* Shown while there is text (CSS only: a search set from code shows it too). */
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.search-wrap input:not(:placeholder-shown) ~ .search-clear { display: inline-flex; }
+.search-clear:hover { background: var(--bg-row-hover); color: var(--text); }
+.search-clear:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: 1px; }
+.search-clear .icon { width: 14px; height: 14px; }
 .search-wrap .search-icon {
   position: absolute;
   left: 12px;
@@ -3233,3 +3257,73 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .pl-head .pl-copy { padding: 3px 9px; font-size: 12px; }
 .pl-head .pl-copy .icon { width: 12px; height: 12px; }
 @container plan (max-width: 640px) { .pl-head .pl-copy span { display: none; } }
+
+/* ------------------------------------------------------------ Show on cards
+   cardView.js: classes on the list (and on the sample card of Task settings ›
+   Cards) hide a part (cv-h-<id>) or show it only while it needs the user
+   (cv-n-<id>; the part has .cv-needs then). */
+.cv-empty,
+.cv-root.cv-h-rel .rel-wrap,
+.cv-root.cv-h-sum .task-sum,
+.cv-root.cv-h-prs [data-cv="prs"],
+.cv-root.cv-n-prs [data-cv="prs"]:not(.cv-needs),
+.cv-root.cv-h-stg [data-cv="stg"],
+.cv-root.cv-n-stg [data-cv="stg"]:not(.cv-needs),
+.cv-root.cv-h-via .pr-via,
+.cv-root.cv-h-dep .env-wrap,
+.cv-root.cv-n-dep .env-wrap:not(.cv-needs),
+.cv-root.cv-h-next .task-info > .next,
+.cv-root.cv-n-next .task-info > .next.wait,
+.cv-root.cv-h-folder .task-group .row-meta .folder,
+.cv-root.cv-h-branch .row-meta .branch,
+.cv-root.cv-h-when .row-meta .when,
+.cv-root.cv-h-id .row-meta .id,
+.cv-root.cv-h-src .row-meta .src,
+.cv-root.cv-h-prompt .row-preview,
+.cv-root.cv-h-linked .row-meta .key-src.sure { display: none !important; }
+
+/* Task settings › Cards */
+.cv-presets { display: flex; gap: 6px; margin: 2px 0 14px; }
+.cv-preset { flex: 1 1 0; height: 32px; border-radius: 8px; border: 1px solid var(--border); background: none; color: var(--text-dim); font: inherit; font-size: 13px; cursor: pointer; }
+.cv-preset:hover { background: var(--bg-row-hover); color: var(--text); }
+.cv-preset.on { border-color: var(--accent); color: var(--accent-fg); font-weight: 600; background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.cv-group { margin: 18px 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); }
+.cv-preview .cv-group { margin-top: 0; }
+/* The sample card: the list's own look, not clickable, on the list's background. */
+.cv-sample { padding: 4px 12px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); pointer-events: none; user-select: none; }
+.cv-sample .task-group { margin: 0; }
+.cv-sample .task-head { position: static; margin: 0 -12px; padding: 8px 12px 6px; background: none; }
+.cv-sample .row { cursor: default; }
+/* One row per part: what it is + its control, then its picture. */
+.cv-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: start; padding: 10px 0; border-top: 1px solid var(--border); }
+.cv-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; }
+.cv-desc { font-size: 12px; color: var(--text-dim); }
+.cv-needs-note { font-style: italic; }
+.cv-ctl { display: flex; align-items: center; min-height: 24px; }
+.cv-ctl .switch { gap: 0; }
+.cv-pic { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; pointer-events: none; user-select: none; }
+.cv-shot { display: flex; flex-direction: column; gap: 3px; min-width: 0; max-width: 100%; }
+.cv-cap { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--dim-2); }
+.cv-thumb { min-width: 0; max-width: 100%; overflow: hidden; padding: 7px 10px; border: 1px dashed var(--border); border-radius: 8px; background: var(--bg); transition: opacity 0.15s, filter 0.15s; }
+.cv-thumb .task-line { flex-wrap: nowrap; }
+.cv-thumb .task-sum { flex: 0 1 auto; order: 0; }
+.cv-thumb .task-prs { padding-left: 0; }
+.cv-thumb .env-wrap { margin-top: 0; padding-left: 0; }
+.cv-thumb .next { margin: 0; }
+.cv-thumb .row-preview { margin-top: 0; }
+/* The picture says what the choice does: hidden → faded and struck; Needs me → "Otherwise" faded. */
+.cv-item[data-v="hide"] .cv-thumb,
+.cv-item[data-v="needs"] .cv-base .cv-thumb { opacity: 0.35; filter: grayscale(1); }
+.cv-item[data-v="hide"] .cv-thumb { background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--text) 5%, transparent) 6px 7px), var(--bg); }
+.cv-item[data-v="needs"] .cv-needs .cv-thumb { border-style: solid; border-color: var(--accent-dim); }
+.cv-tri { display: inline-flex; flex: none; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.cv-tri button { border: 0; background: none; color: var(--text-dim); font: inherit; font-size: 12px; line-height: 22px; padding: 1px 9px; cursor: pointer; white-space: nowrap; }
+.cv-tri button + button { border-left: 1px solid var(--border); }
+.cv-tri button:hover { background: var(--bg-row-hover); }
+.cv-tri button.on { background: var(--accent); color: #fff; font-weight: 600; }
+.cv-preset:focus-visible, .cv-tri button:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: 1px; }
+@media (max-width: 600px) {
+  .cv-sample { padding: 2px 10px 8px; }
+  .cv-sample .task-head { margin: 0 -10px; padding: 8px 10px 6px; }
+  .cv-tri button { padding: 1px 7px; font-size: 11.5px; }
+}

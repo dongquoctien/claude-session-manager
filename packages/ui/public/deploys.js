@@ -142,6 +142,8 @@ export function createDeploys(h) {
     if (!d || !d.cells.length) return null;
     const master = h.master();
     const wrap = el('div', 'env-wrap');
+    // Show on cards › Deploys › Needs me: only when a reset removed it or deploys fail.
+    if (d.cells.some((c) => c.state === 'gone' || c.state === 'fail')) wrap.classList.add('cv-needs');
     const b = el('button', 'env-line');
     b.type = 'button';
     b.setAttribute('aria-haspopup', 'dialog');

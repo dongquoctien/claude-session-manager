@@ -76,8 +76,8 @@ test('the branch of a repo: from the PR to master, else the develop one without 
     pr({ number: 7, repo: 'acme/odd', head: '=cmd|x' }),
   ], rules);
   assert.deepEqual(got, [
-    { repo: 'api', branch: 'ABC-1-fix', developAt: NOW - DAY, master: 'OPEN' },
-    { repo: 'admin', branch: 'ABC-1-ui', developAt: NOW, master: null },
+    { repo: 'api', branch: 'ABC-1-fix', developAt: NOW - DAY, stagedAt: null, stagedInto: null, master: 'OPEN' },
+    { repo: 'admin', branch: 'ABC-1-ui', developAt: NOW, stagedAt: null, stagedInto: null, master: null },
   ]);
   assert.ok(!repoInMaster([pr({ state: 'OPEN' })], 'api', 'master'));
   assert.ok(repoInMaster([pr({ state: 'MERGED', closedAt: NOW })], 'API', 'master'));
@@ -95,6 +95,42 @@ test('merged into develop, no row yet: take a slot', () => {
   assert.equal(step({ status: 'Merged', prs: [{ ...dev, labels: ['Data-Fix'] }] }, { skipLabels: ['data-fix'] }), null);
   assert.equal(step({ status: 'Merged', prs: [pr({ base: 'develop' })] }), null, 'not merged into develop yet');
   assert.deepEqual(stagingMissing({ prs: [pr({ state: 'MERGED' })], listed: [] }, rules), [], 'already in master');
+});
+
+test('merged straight into staging (or a staging batch branch), no row yet: add it as Selected', () => {
+  // Seen on real data: "<branch>-staging" PRs merged into a batch branch, and
+  // one into staging itself, PRs to master still drafts, nothing into develop
+  // and no row in the sheet: the task was on staging with no reminder.
+  const toMaster = pr({ number: 9, isDraft: true });
+  const batch = pr({ number: 10, head: 'ABC-1-fix-staging', base: 'batch/20261223-1', state: 'MERGED', closedAt: NOW - 3600_000 });
+  const s = step({ prs: [toMaster, batch] });
+  assert.equal(s.id, 'stgAdd');
+  assert.equal(s.status, 'selected');
+  assert.equal(s.label, 'Add as Selected');
+  assert.deepEqual(s.add, ['api']);
+  assert.equal(s.text.map((x) => x.t).join(''), 'Merged to batch/20261223-1, with no row in the staging sheet yet.');
+  assert.ok(s.text.some((x) => x.code && x.t === 'batch/20261223-1'));
+  // Into an environment's branch (Task settings › Deploys), whatever the head.
+  const env = pr({ number: 11, head: 'ABC-1-fix-qa', base: 'staging', state: 'MERGED', closedAt: NOW - DAY });
+  assert.equal(step({ prs: [toMaster, env] }), null, 'staging is not a known environment branch here');
+  assert.equal(step({ prs: [toMaster, env] }, { stageBranches: ['develop', 'staging', 'master'] }).status, 'selected');
+  // The branch written is the PR to master's; without one, the copy's minus "-staging".
+  assert.equal(taskRepos([batch], rules)[0].branch, 'ABC-1-fix');
+  assert.equal(taskRepos([toMaster, batch], rules)[0].branch, 'ABC-1-fix');
+  // Not this: a PR into another task's branch (a stacked PR, no copy ending),
+  // a merge 40 days ago, a row somebody added, Ready for Prod.
+  assert.equal(step({ prs: [toMaster, pr({ number: 12, base: 'ABC-2-other', state: 'MERGED', closedAt: NOW })] }), null);
+  assert.equal(step({ prs: [toMaster, { ...batch, closedAt: NOW - 40 * DAY }] }), null);
+  assert.equal(step({ prs: [toMaster, batch], listed: ['api'] }), null);
+  assert.equal(step({ status: 'Ready for Prod', prs: [toMaster, batch] }), null);
+  // Merged into develop only: still a reserved slot (Waiting).
+  const dev = step({ prs: [toMaster, pr({ number: 13, head: 'ABC-1-fix-develop', base: 'develop', state: 'MERGED', closedAt: NOW })] });
+  assert.equal(dev.status, 'waiting');
+  assert.equal(dev.label, 'Add as Waiting');
+  // Two repos, one of them on staging: both named.
+  const two = step({ prs: [toMaster, batch, pr({ number: 14, repo: 'acme/web', head: 'ABC-1-ui-develop', base: 'develop', state: 'MERGED', closedAt: NOW })] });
+  assert.deepEqual(two.add, ['api', 'web']);
+  assert.equal(two.text.map((x) => x.t).join(''), 'Merged to batch/20261223-1, and api and web have no row in the staging sheet yet.');
 });
 
 test('in review: Selected once everything is pushed', () => {
