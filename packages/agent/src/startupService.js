@@ -13,11 +13,11 @@
  * @param {Object} deps
  * @param {() => Promise<any[]>} deps.getSessions
  * @param {() => Promise<void>} deps.branchesRead  every branch of them is read (a session on 3+ task branches is not filed)
- * @param {*} deps.taskService @param {*} deps.staging
+ * @param {*} deps.taskService @param {*} deps.staging @param {*} [deps.deploys]
  * @param {(settings: any) => string[]} deps.extraKeys  today's plan
  * @param {(settings: any) => Promise<void>} deps.prepare  what else the list needs of the rows as they are now
  */
-export function createStartupService({ getSessions, branchesRead, taskService, staging, extraKeys, prepare }) {
+export function createStartupService({ getSessions, branchesRead, taskService, staging, deploys, extraKeys, prepare }) {
   /** @typedef {{ state: 'run'|'ok'|'bad'|'off', n?: number, at?: number|null, error?: string }} Source */
   /** @type {{ done: boolean, sources: Record<string, Source> }|null} */
   let run = null;
@@ -46,6 +46,13 @@ export function createStartupService({ getSessions, branchesRead, taskService, s
       // the ones that are new in it: GitHub takes longer than both.
       const before = listed.then(() => prepare(settings)).catch(() => {});
       all.push(Promise.all([before, read]).then(() => prepare(settings)).catch(() => {}));
+    }
+    const dep = deploys ? deploys.startRead(settings) : null;
+    if (dep) {
+      all.push(follow('deploys', dep.then(() => {
+        const error = deploys.error();
+        return error ? { state: 'bad', error, at: deploys.at() } : { state: 'ok', n: deploys.envCount(settings) };
+      })));
     }
     all.push(tasks.rest.catch(() => {}));
     Promise.all(all).then(() => { mine.done = true; });

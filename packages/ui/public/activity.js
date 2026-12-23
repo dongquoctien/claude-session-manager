@@ -15,8 +15,9 @@ const KINDS = [
   { k: 'resolve', icon: 'check-check', name: 'Someone resolves my comment', sub: 'On a PR I reviewed (the author fixed it?), or a thread on mine' },
   { k: 'reply', icon: 'corner-down-right', name: 'Someone replies to my comment', sub: 'On a PR I reviewed' },
   { k: 'reviewedMerge', icon: 'git-merge', name: 'A PR I reviewed is merged', sub: 'Off by default: most of them are' },
+  { k: 'reset', icon: 'history', name: 'A reset takes my ticket out of an environment', sub: 'While it is still being tested (Deploys tab): merge it again' },
 ];
-const ICON = { comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge' };
+const ICON = { comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge', reset: 'history' };
 /** A reviewer's level at the start of a comment: "[HIGH] …". */
 const LEVEL_RE = /^\[(blocker|critical|high|medium|low|nit)\]\s*/i;
 
@@ -117,6 +118,9 @@ export function createActivity(ctx) {
       case 'reviewedMerge':
         add(prName(e), ' you reviewed was merged into ', b(e.base));
         break;
+      case 'reset':
+        add(e.by ? b(e.by) : 'Someone', ' reset ', b(e.base), `${e.env ? ` (${e.env})` : ''}: `, el('span', 'pr', e.key || 'your ticket'), ' was taken out', el('span', 'pr', ` · ${repoName(e)}`));
+        break;
       default:
         add(prName(e));
     }
@@ -180,6 +184,18 @@ export function createActivity(ctx) {
       acts.append(link('btn-ghost', 'external-link', 'On GitHub', gh, e));
     } else if (e.kind === 'reply') {
       acts.append(link('btn-ghost', 'external-link', 'Open the thread', gh, e));
+    } else if (e.kind === 'reset') {
+      const step = tasks.remergeStep(e.key, e.base);
+      if (step) {
+        acts.append(button('btn-primary', 'play', step.command, step.live
+          ? `Switch to “${step.title}” (open now; it did this task's work) and copy ${step.command} to paste there`
+          : `Resume “${step.title}” (it did this task's work) and send it ${step.command}`, (x) => {
+          markRead([e.id]);
+          step.run(x);
+        }));
+        acts.lastChild.querySelector('span').classList.add('mono');
+      }
+      if (/^https:\/\/github\.com\//.test(e.url)) acts.append(link('btn-ghost', 'external-link', 'Branch activity', e.url, e, `Who pushed to ${e.base}, and when`));
     } else {
       acts.append(link('btn-ghost', 'external-link', 'On GitHub', gh, e));
     }

@@ -1,6 +1,6 @@
 /**
  * Task settings in tabs. The form was one long page (4,672px in a browser,
- * 6,730px in the widget, for ~750px on screen). Now eight tabs: the dialog
+ * 6,730px in the widget, for ~750px on screen). Now nine tabs: the dialog
  * keeps one size and only the tab's content scrolls; one Save for all of
  * them, and a dot on every tab with a change that is not saved yet.
  */
@@ -16,12 +16,13 @@ export const TAB_SETTINGS = {
   jira: (s) => [s.jiraEmail, s.finishedStatuses, s.refreshMinutes, s.refreshOnIdle, s.jiraFilters, s.skipProjects, s.queueHideStarted, s.queueInMenu],
   today: (s) => [s.plan],
   github: (s) => [s.githubRepos, s.githubLogin, s.rules.developBranch, s.rules.masterBranch, s.reviewRemindDays, s.skipPrLabels],
+  deploys: (s) => [s.deploys],
   next: (s) => [s.rules.inProgress, s.rules.merged, s.rules.inReview, s.rules.ready, s.rules.commands],
   notify: (s) => [s.activity],
   staging: (s) => [s.staging],
   app: (s) => [s.terminalColors, s.terminalSchemes],
 };
-export const TAB_NAMES = { tasks: 'Tasks', jira: 'Jira', today: 'Today', github: 'GitHub', next: 'Next step', notify: 'Notify', staging: 'Staging', app: 'App' };
+export const TAB_NAMES = { tasks: 'Tasks', jira: 'Jira', today: 'Today', github: 'GitHub', deploys: 'Deploys', next: 'Next step', notify: 'Notify', staging: 'Staging', app: 'App' };
 
 /**
  * Tabs whose settings differ.

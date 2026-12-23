@@ -13,6 +13,7 @@
 
 import { createSettingsTabs } from './settingsTabs.js';
 import { createStaging } from './staging.js';
+import { createDeploys } from './deploys.js';
 
 const SOURCE_NOTE = {
   linked: 'linked by you',
@@ -817,6 +818,15 @@ export function createTasks(ctx) {
     overlay: $('stg-overlay'),
   });
 
+  /** Deploys: the DEV / STG / PROD line under the PR chips, its popup, the filter. */
+  const deploys = createDeploys({
+    api, el, icon, toast, load, closeMenu,
+    info: () => info || {},
+    rerender: () => ctx.rerender(),
+    openPop: togglePop,
+    master: () => masterName(),
+  });
+
   function miniBtn(cls, iconName, label, title, onClick) {
     const b = el('button', `mini-btn ${cls}`);
     b.type = 'button';
@@ -1254,11 +1264,10 @@ export function createTasks(ctx) {
     return head;
   }
 
-  function nextBox(g) {
-    const n = g.t.next;
+  function nextBox(g, n = g.t.next) {
     const cls = n.id === 'feedback' ? 'warn' : n.kind === 'info' ? 'wait' : n.kind === 'remind' ? 'remind' : 'action';
     const box = el('div', `next ${cls}`);
-    box.append(icon(cls === 'warn' ? 'message-circle' : cls === 'wait' ? 'hourglass' : cls === 'remind' ? 'bell' : n.id === 'askReview' ? 'send' : 'circle-check'));
+    box.append(icon(cls === 'warn' ? 'message-circle' : cls === 'wait' ? 'hourglass' : n.id === 'remerge' ? 'history' : cls === 'remind' ? 'bell' : n.id === 'askReview' ? 'send' : 'circle-check'));
     const txt = el('span', 'txt');
     for (const seg of n.text) txt.append(seg.code ? el('code', null, seg.t) : seg.b ? el('b', null, seg.t) : el('span', null, seg.t));
     box.append(txt);
@@ -1297,7 +1306,7 @@ export function createTasks(ctx) {
         method: 'POST',
         body: JSON.stringify({
           id: run.id, slug: run.slug, fork: false, skipPermissions: ctx.skipPerms(),
-          command: { kind: 'rule', id: n.id, key: g.rk }, ...(await ctx.placement()),
+          command: { kind: 'rule', id: n.id, key: g.rk, ...(n.id === 'remerge' ? { branch: n.branch } : {}) }, ...(await ctx.placement()),
         }),
       });
       const name = `“${r.title || run.title}”`;
@@ -1324,6 +1333,22 @@ export function createTasks(ctx) {
     const t = taskInfo(rk);
     if (!t || !t.next || t.next.id !== 'feedback' || !t.next.command || !t.runIn || !t.runIn.cwd) return null;
     return { command: t.next.command, title: t.runIn.title, live: !!t.runIn.live, run: (b) => runStep({ t, rk }, t.next, b) };
+  }
+
+  /**
+   * GitHub activity: a reset took a task out of a branch → its "merge it
+   * again" step, when it has one and a conversation to run it in.
+   * @param {string|null} key @param {string} [branch]  the reset's branch
+   */
+  function remergeStep(key, branch) {
+    if (!key) return null;
+    const rk = rollupOf(key);
+    const t = taskInfo(rk);
+    const d = t && t.deploy;
+    const r = d && (d.remerge || []).find((x) => x.branch === branch);
+    const n = r ? { ...d.step, ...r } : d && d.step;
+    if (!n || !n.command || !t.runIn || !t.runIn.cwd) return null;
+    return { command: n.command, title: t.runIn.title, live: !!t.runIn.live, run: (b) => runStep({ t, rk }, n, b) };
   }
 
   function removedLine(g) {
@@ -1384,7 +1409,12 @@ export function createTasks(ctx) {
       }
       box.append(full, sum);
     }
+    // Where it is deployed (DEV / STG / PROD), under the chips.
+    const dl = deploys.line(g);
+    if (dl) box.append(dl);
+    const dstep = deploys.step(g);
     if (stg && stg.id === 'stgFailed') box.append(staging.stepBox(g));
+    if (dstep) box.append(nextBox(g, dstep));
     if (g.t && g.t.next) box.append(nextBox(g));
     if (stg && stg.id !== 'stgFailed') box.append(staging.stepBox(g));
     sec.append(box);
@@ -1546,7 +1576,7 @@ export function createTasks(ctx) {
       }
     }
     const asks = (n) => !!n && (n.kind === 'action' || n.kind === 'remind');
-    const todo = (g) => (g.t && (asks(g.t.next) || asks(staging.step(g))) ? 1 : 0);
+    const todo = (g) => (g.t && (asks(g.t.next) || asks(staging.step(g)) || asks(deploys.step(g))) ? 1 : 0);
     // A finished task stays up while its open PR has comments to answer, or
     // its row in the staging sheet is still being deployed.
     const isDone = (g) => g.t && g.t.finished && !(g.t.next && g.t.next.id === 'feedback') && !staging.step(g);
@@ -2526,6 +2556,14 @@ export function createTasks(ctx) {
     $('set-stg-name').value = s.staging.name;
     pills.get('stagingTesters').set(s.staging.testers);
     $('set-stg-every').value = String(s.staging.every);
+    for (const tr of $('set-deploy-envs').children) {
+      const e = s.deploys.envs[Number(tr.dataset.env)] || { name: '', branch: '', workflows: [] };
+      tr.querySelector('[data-f=name]').value = e.name;
+      tr.querySelector('[data-f=branch]').value = e.branch;
+      tr.querySelector('[data-f=workflows]').value = e.workflows.join(', ');
+    }
+    $('set-remerge').value = s.deploys.remerge;
+    $('set-deploy-every').value = String(s.deploys.every);
     $('set-stg-state').replaceChildren();
     paintTerminal(r.terminal);
     paintTrash();
@@ -2616,6 +2654,15 @@ export function createTasks(ctx) {
       testers: pills.get('stagingTesters').get(peek),
       every: Number($('set-stg-every').value) || 15,
     };
+    s.deploys = {
+      envs: [...$('set-deploy-envs').children].map((tr) => ({
+        name: tr.querySelector('[data-f=name]').value.trim(),
+        branch: tr.querySelector('[data-f=branch]').value.trim(),
+        workflows: tr.querySelector('[data-f=workflows]').value.split(',').map((x) => x.trim()).filter(Boolean),
+      })).filter((e) => e.name || e.branch || e.workflows.length),
+      remerge: $('set-remerge').value.trim(),
+      every: Number($('set-deploy-every').value) || 5,
+    };
     if (ctx.hooks && ctx.hooks.settingsCollect) ctx.hooks.settingsCollect(s);
     return s;
   }
@@ -2656,6 +2703,9 @@ export function createTasks(ctx) {
     for (const k of ['dark', 'light']) if (sent.terminalSchemes[k] && sent.terminalSchemes[k] !== saved.terminalSchemes[k]) out.push(`scheme name “${sent.terminalSchemes[k]}”`);
     tab = 'today';
     if (sent.plan) for (const p of lost(sent.plan.files, saved.plan.files)) out.push(`plan file “${p}” (a full path to a .md or .txt file)`);
+    tab = 'deploys';
+    for (const e of sent.deploys.envs) if (!saved.deploys.envs.some((x) => x.branch === e.branch)) out.push(`environment “${e.name || e.branch}” (a short name and a branch, each once)`);
+    if (sent.deploys.remerge && !saved.deploys.remerge) out.push(`command “${sent.deploys.remerge}”`);
     tab = 'staging';
     if (sent.staging.workbook && !saved.staging.workbook) out.push('workbook (an https://….sharepoint.com/… address, or a full path to an .xlsx file)');
     if (sent.staging.name && !saved.staging.name) out.push(`name “${sent.staging.name}”`);
@@ -2881,6 +2931,9 @@ export function createTasks(ctx) {
     ];
   }
 
+  /** A conversation's task (rolled up), or null. */
+  const taskOfSession = (s) => (s.task && s.task.key ? taskInfo(rollupOf(s.task.key)) : null);
+
   /** Does this conversation pass the status filter `v` ('' = any)? */
   function matchesStatus(s, v) {
     if (!v) return true;
@@ -2896,6 +2949,19 @@ export function createTasks(ctx) {
     jiraOn,
     statusOptions,
     matchesStatus,
+    /** The Deployed filter: options for these conversations (null: Deploys not set up). */
+    deployOptions: (sessions, current) => deploys.filterOptions(sessions, taskOfSession, current),
+    matchesDeploy: (s, v) => deploys.matches(taskOfSession(s), v),
+    deployLabel: (v) => deploys.label(v),
+    /** Today's plan: a ticket's deploy cells, and the report lines. */
+    deployCells: (key) => {
+      const t = taskInfo(rollupOf(key));
+      if (t && t.deploy) return t.deploy.cells;
+      const x = info && info.deploys && info.deploys.extra && info.deploys.extra[key];
+      return x ? x.cells : null;
+    },
+    deployReport: (list) => deploys.report(list),
+    deploysOn: () => deploys.on(),
     /** How a status filter value reads in a chip. */
     statusLabel: (v) => (v === NO_TASK ? 'No task' : v),
     load,
@@ -2937,6 +3003,7 @@ export function createTasks(ctx) {
     /** The status pill of a task (colour from Task settings), or null. */
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },
     feedbackStep,
+    remergeStep,
     /** GitHub activity not read yet on these PRs; true when that changed (re-render). */
     setUnreadPrs(set) {
       const same = set.size === unreadPrs.size && [...set].every((r) => unreadPrs.has(r));

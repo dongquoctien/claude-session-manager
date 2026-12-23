@@ -18,6 +18,8 @@
  * names a ticket of today's list, the agent builds the rest.
  */
 
+import { STATE_ICON, cellTitle } from './deploys.js';
+
 const LIVE_LABELS = { busy: 'Running', waiting: 'Needs input', idle: 'Idle', unknown: 'Open' };
 const CHIPS = [
   { id: 'all', label: 'All', dot: '', title: 'Every ticket of the list, in its order' },
@@ -165,6 +167,8 @@ export function createPlan(ctx) {
       v.title = `Marked as done in this conversation ${markedWhen(it.viaAt)}`;
       l2.append(v);
     }
+    const cells = tasks.deployCells(it.key);
+    if (cells) l2.append(envStrip(cells));
     if (it.today) {
       const t = el('span', 't');
       t.append(el('b', null, 'Today:'), document.createTextNode(` ${it.today}`));
@@ -203,6 +207,28 @@ export function createPlan(ctx) {
     go.append(b, more);
     r.append(go);
     return r;
+  }
+
+  /** DEV / STG / PROD of a ticket, small (Task settings › Deploys). */
+  function envStrip(cells) {
+    const box = el('span', 'env-line mini');
+    for (const c of cells) {
+      const x = el('span', `x ${c.state}`);
+      x.append(el('b', null, c.env));
+      if (STATE_ICON[c.state]) x.append(icon(STATE_ICON[c.state]));
+      x.title = cellTitle(c, tasks.masterName());
+      box.append(x);
+    }
+    return box;
+  }
+
+  /** "Copy status": one line per ticket of the list, where it is deployed. */
+  async function copyStatus() {
+    const list = items().filter((it) => !it.parked).map((it) => ({ key: it.key, cells: tasks.deployCells(it.key) }));
+    try {
+      await navigator.clipboard.writeText(tasks.deployReport(list));
+      toast(`Deploy status of ${list.length} ticket${list.length === 1 ? '' : 's'} copied.`, 'ok');
+    } catch { toast("Couldn't copy it: the clipboard refused.", 'err'); }
   }
 
   // ------------------------------------------------------------ actions
@@ -754,6 +780,14 @@ export function createPlan(ctx) {
       b.addEventListener('click', fn);
       return b;
     };
+    if (data && data.source && tasks.deploysOn()) {
+      const c = el('button', 'btn btn-ghost pl-copy');
+      c.type = 'button';
+      c.append(icon('file-text'), el('span', null, 'Copy status'));
+      c.title = 'Copy where each ticket of the list is deployed (DEV / STG / PROD), one line each, for a report';
+      c.addEventListener('click', copyStatus);
+      h.append(c);
+    }
     h.append(
       btn('refresh', 'Read the list again and check now (also every minute while this is open)', () => refreshNow(true)),
       btn('settings', "Task settings › Today's plan", () => { close(); tasks.openSettings('today'); }),

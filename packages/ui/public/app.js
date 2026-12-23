@@ -331,6 +331,10 @@ $branchFilterPop.setOptions([{ value: '', label: 'All branches' }]);
 const $statusFilter = createDropdown('status-dd');
 const $statusFilterPop = createDropdown('status-dd-pop');
 for (const dd of [$statusFilter, $statusFilterPop]) dd.setOptions([{ value: '', label: 'All statuses' }]);
+// Deployed (Task settings › Deploys): on the page, like the status filter.
+const $deployFilter = createDropdown('deploy-dd');
+const $deployFilterPop = createDropdown('deploy-dd-pop');
+for (const dd of [$deployFilter, $deployFilterPop]) dd.setOptions([{ value: '', label: 'Any deploy state' }]);
 
 // --- confirm modal (replaces window.confirm) ------------------------------
 
@@ -674,7 +678,7 @@ const tasks = createTasks({
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
-  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
+  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || $deployFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
   allSessions: () => lastSessions,
   skipPerms: () => $skipperms.checked,
   openNewDialog: (preset) => openNewDialog(preset),
@@ -713,7 +717,7 @@ for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
  * conversation here show in the plain list only (no search, no filter).
  */
 function showOrphans() {
-  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !tasks.jiraFilterActive();
+  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !$deployFilter.value && !tasks.jiraFilterActive();
 }
 
 function render(fetched) {
@@ -738,6 +742,9 @@ function render(fetched) {
   paintStatusFilter(sessions);
   const status = $statusFilter.value;
   if (status) sessions = sessions.filter((s) => tasks.matchesStatus(s, status));
+  paintDeployFilter(sessions);
+  const deployed = $deployFilter.value;
+  if (deployed) sessions = sessions.filter((s) => tasks.matchesDeploy(s, deployed));
   // And the "Jira filters" multi-check (members come from /api/tasks too).
   paintJiraFilter(sessions);
   let hiddenByJira = 0;
@@ -754,6 +761,8 @@ function render(fetched) {
     if (viewMode === 'tasks' && tasks.queue() && activeFilter !== 'plan' && activeFilter !== 'master') tasks.render($list, [], { orphans: showOrphans() });
     $list.appendChild(el('div', 'empty', hiddenByJira
       ? 'No conversation in the Jira filters that are on.'
+      : deployed
+        ? `No conversation here whose task is “${tasks.deployLabel(deployed)}”.`
       : status
         ? (tasks.statusLabel(status) === status ? `No conversation here whose task is “${status}”.` : 'Every conversation here is tied to a task.')
         : activeFilter === 'running'
@@ -1290,6 +1299,21 @@ function paintJiraFilter(sessions) {
   }
 }
 
+/** The Deployed filter shows once Deploys are set up; its options count these conversations. */
+function paintDeployFilter(sessions) {
+  const opts = tasks.deployOptions(sessions, $deployFilter.value);
+  for (const node of document.querySelectorAll('[data-fkey="deploy"]')) node.classList.toggle('fb-na', !opts);
+  if (!opts) {
+    if ($deployFilter.value) { $deployFilter.value = ''; $deployFilterPop.value = ''; paintFilters(); }
+    return;
+  }
+  for (const dd of [$deployFilter, $deployFilterPop]) {
+    const cur = dd.value;
+    dd.setOptions(opts);
+    dd.value = cur;
+  }
+}
+
 function paintStatusFilter(sessions) {
   const on = tasks.jiraOn();
   for (const node of document.querySelectorAll('[data-fkey="status"]')) node.classList.toggle('fb-na', !on);
@@ -1413,6 +1437,8 @@ for (const chip of $chips) chip.addEventListener('click', () => setFilter(chip.d
 $branchFilter.onChange((v) => { $branchFilterPop.value = v; paintFilters(); refresh(); });
 $branchFilterPop.onChange((v) => { $branchFilter.value = v; paintFilters(); refresh(); });
 $statusFilter.onChange((v) => { $statusFilterPop.value = v; paintFilters(); render(lastSessions); });
+$deployFilter.onChange((v) => { $deployFilterPop.value = v; paintFilters(); render(lastSessions); });
+$deployFilterPop.onChange((v) => { $deployFilter.value = v; paintFilters(); render(lastSessions); });
 $statusFilterPop.onChange((v) => { $statusFilter.value = v; paintFilters(); render(lastSessions); });
 $hideOrphans.addEventListener('change', () => { paintFilters(); refresh(); });
 // Fork always opens a new terminal, so "Switch to" labels flip back to "Open".
@@ -1435,11 +1461,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'jira', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'jira', 'orphans', 'select'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
 const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', master: 'In master', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', jira: 'ticket', orphans: 'folder', select: 'check' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', jira: 'ticket', orphans: 'folder', select: 'check' };
 
 function loadPinned() {
   try {
@@ -1466,6 +1492,7 @@ const $barFilters = [...$filterbar.querySelectorAll(':scope > [data-fkey]')];
 function isFilterOn(k) {
   if (k === 'branch') return !!$branchFilter.value;
   if (k === 'status') return !!$statusFilter.value;
+  if (k === 'deploy') return !!$deployFilter.value;
   if (k === 'jira') return tasks.jiraFilterActive();
   if (k === 'orphans') return $hideOrphans.checked;
   if (k === 'select') return selectMode;
@@ -1481,6 +1508,11 @@ function turnFilterOff(k) {
   } else if (k === 'status') {
     $statusFilter.value = '';
     $statusFilterPop.value = '';
+    paintFilters();
+    render(lastSessions);
+  } else if (k === 'deploy') {
+    $deployFilter.value = '';
+    $deployFilterPop.value = '';
     paintFilters();
     render(lastSessions);
   } else if (k === 'jira') {
@@ -1507,10 +1539,10 @@ function paintFilters() {
     b.type = 'button';
     if (k === 'running') b.appendChild(el('span', 'live-dot'));
     else b.appendChild(icon(FILTER_ICONS[k]));
-    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
+    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'deploy' ? tasks.deployLabel($deployFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
     b.appendChild(el('span', null, value || FILTER_NAMES[k]));
     b.appendChild(icon('x', 'x'));
-    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
+    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'deploy' ? `Deployed: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
     b.title = `${what} — on, not pinned to the bar. Click to turn it off`;
     b.setAttribute('aria-label', `Turn off ${what}`);
     b.addEventListener('click', () => turnFilterOff(k));

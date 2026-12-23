@@ -21,8 +21,12 @@
  *  - one person's several comments on one PR in one check are one event.
  */
 
-/** What the user can be told about (Task settings › GitHub activity). */
-export const ACTIVITY_KINDS = ['comment', 'approve', 'merge', 'resolve', 'reply', 'reviewedMerge'];
+/**
+ * What the user can be told about (Task settings › GitHub activity). `reset`
+ * is not GitHub activity on a PR: a reset of an environment's branch took a
+ * ticket of theirs out of it (agent/src/deployService.js adds those).
+ */
+export const ACTIVITY_KINDS = ['comment', 'approve', 'merge', 'resolve', 'reply', 'reviewedMerge', 'reset'];
 /** Events are kept this long, at most this many. */
 export const ACTIVITY_KEEP_DAYS = 14;
 export const ACTIVITY_MAX_EVENTS = 200;
@@ -135,7 +139,7 @@ export function factsOfReviewed(pr, me) {
 /**
  * @typedef {Object} ActivityEvent
  * @property {string} id
- * @property {string} kind       comment | approve | merge | resolve | reply | reviewedMerge
+ * @property {string} kind       comment | approve | merge | resolve | reply | reviewedMerge | reset
  * @property {string|null} sub
  * @property {boolean} mine      on one of the user's PRs (else one they reviewed)
  * @property {string} repo

@@ -310,6 +310,15 @@
         </button>
         <ul class="dropdown-menu" role="listbox" hidden></ul>
       </div>
+      <!-- Where the conversation's task is deployed (Task settings › Deploys). -->
+      <div id="deploy-dd" class="dropdown" data-fkey="deploy">
+        <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Deployed">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg>
+          <span class="dropdown-label">Any deploy state</span>
+          <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+        </button>
+        <ul class="dropdown-menu" role="listbox" hidden></ul>
+      </div>
       <!-- Jira filters (Task settings › Start from Jira filters): show only the
            conversations of some of them. All on at every start (not saved). -->
       <div class="jf-wrap" id="jf-wrap" data-fkey="jira">
@@ -379,6 +388,16 @@
               </button>
               <ul class="dropdown-menu" role="listbox" hidden></ul>
             </div><button type="button" class="pin-btn" data-pin="status" aria-pressed="false" title="Show the Jira status filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="deploy">
+            <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg>Deployed</span>
+            <div id="deploy-dd-pop" class="dropdown fp-dd">
+              <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Deployed">
+                <span class="dropdown-label">Any deploy state</span>
+                <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+              </button>
+              <ul class="dropdown-menu" role="listbox" hidden></ul>
+            </div><button type="button" class="pin-btn" data-pin="deploy" aria-pressed="false" title="Show the Deployed filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-row" data-fkey="jira">
             <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg>Jira filters</span>
@@ -698,6 +717,7 @@
         <button type="button" role="tab" id="st-tab-jira" class="st-tab" data-tab="jira" aria-controls="st-panel-jira" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-link"/></svg><span>Jira</span></button>
         <button type="button" role="tab" id="st-tab-today" class="st-tab" data-tab="today" aria-controls="st-panel-today" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg><span>Today</span></button>
         <button type="button" role="tab" id="st-tab-github" class="st-tab" data-tab="github" aria-controls="st-panel-github" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-git-pull-request"/></svg><span>GitHub</span></button>
+        <button type="button" role="tab" id="st-tab-deploys" class="st-tab" data-tab="deploys" aria-controls="st-panel-deploys" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>Deploys</span></button>
         <button type="button" role="tab" id="st-tab-next" class="st-tab" data-tab="next" aria-controls="st-panel-next" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-play"/></svg><span>Next step</span></button>
         <button type="button" role="tab" id="st-tab-notify" class="st-tab" data-tab="notify" aria-controls="st-panel-notify" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-bell"/></svg><span>Notify</span></button>
         <button type="button" role="tab" id="st-tab-staging" class="st-tab" data-tab="staging" aria-controls="st-panel-staging" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>Staging</span></button>
@@ -863,6 +883,31 @@
         <div class="field-label">PRs that need no review round</div>
         <div class="pill-edit" data-list="skipPrLabels" data-placeholder="add a GitHub label"></div>
         <p class="hint">PRs with one of these labels (e.g. data fixes) get no review reminders, and no group of their own when no conversation is filed under their ticket. Comments on them still count as to answer.</p>
+      </section>
+      </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-deploys" data-panel="deploys" aria-labelledby="st-tab-deploys" hidden>
+      <section class="set-sec dp" id="set-deploys-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg> Deploys</h3>
+        <p class="desc">Where each environment's code comes from. A task is <b>on</b> an environment when the last successful deploy run there holds its work. Branches that are reset and merged into again (develop, staging) are read as they are now, so a ticket a reset took out shows as removed. Read with gh, as the account in <b>Pull requests of</b> (GitHub tab), for the repositories listed there. Empty = not used.</p>
+        <table class="rules dp-table">
+          <thead><tr><th>Name</th><th>Branch</th><th>Deploy runs: workflow names starting with</th></tr></thead>
+          <tbody id="set-deploy-envs">
+            <tr data-env="0"><td><input class="field-input env-n" data-f="name" maxlength="12" spellcheck="false" aria-label="Environment 1 name" /></td><td><input class="field-input mono" data-f="branch" maxlength="100" spellcheck="false" aria-label="Environment 1 branch" /></td><td><input class="field-input mono" data-f="workflows" spellcheck="false" aria-label="Environment 1 deploy workflows" /></td></tr>
+            <tr data-env="1"><td><input class="field-input env-n" data-f="name" maxlength="12" spellcheck="false" aria-label="Environment 2 name" /></td><td><input class="field-input mono" data-f="branch" maxlength="100" spellcheck="false" aria-label="Environment 2 branch" /></td><td><input class="field-input mono" data-f="workflows" spellcheck="false" aria-label="Environment 2 deploy workflows" /></td></tr>
+            <tr data-env="2"><td><input class="field-input env-n" data-f="name" maxlength="12" spellcheck="false" aria-label="Environment 3 name" /></td><td><input class="field-input mono" data-f="branch" maxlength="100" spellcheck="false" aria-label="Environment 3 branch" /></td><td><input class="field-input mono" data-f="workflows" spellcheck="false" aria-label="Environment 3 deploy workflows" /></td></tr>
+            <tr data-env="3"><td><input class="field-input env-n" data-f="name" maxlength="12" spellcheck="false" aria-label="Environment 4 name" /></td><td><input class="field-input mono" data-f="branch" maxlength="100" spellcheck="false" aria-label="Environment 4 branch" /></td><td><input class="field-input mono" data-f="workflows" spellcheck="false" aria-label="Environment 4 deploy workflows" /></td></tr>
+          </tbody>
+        </table>
+        <p class="hint">Several workflow names: separate them with commas. None = the environment shows only "merged" (in the branch), never "deployed". The environment built from the release branch (GitHub tab) is the one tickets wait for: a PR merged into it before a run started is in that run.</p>
+        <label class="field-label" for="set-remerge">"Merge it again" after a reset took a ticket out, while it is still being tested</label>
+        <input id="set-remerge" class="field-input mono" type="text" spellcheck="false" placeholder="none, e.g. /open-pr-to {branch}" />
+        <p class="hint"><code>{branch}</code> becomes the environment's branch, <code>{key}</code> the task key. The button runs it in the conversation that did the task's work. A Windows notification for it: Notify tab, <b>A reset takes my ticket out of an environment</b>.</p>
+        <div class="rq-days">
+          <label for="set-deploy-every">Read again every</label>
+          <input id="set-deploy-every" class="field-input" type="number" min="2" max="60" step="1" />
+          <span>minutes while csm is in use</span>
+        </div>
+        <p class="hint">A read costs a few points of GitHub's 5,000 an hour: the branches' commits are read again only when a branch moved.</p>
       </section>
       </div>
       <div class="st-panel" role="tabpanel" id="st-panel-next" data-panel="next" aria-labelledby="st-tab-next" hidden>

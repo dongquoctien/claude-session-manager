@@ -28,6 +28,7 @@ export const SOURCES = {
   jira: { name: 'Jira', icon: 'ticket', unit: 'ticket', lacks: 'Statuses may be out of date.' },
   github: { name: 'GitHub', icon: 'git-pull-request', unit: 'pull request', lacks: 'Pull requests are missing.' },
   staging: { name: 'Staging sheet', icon: 'layers', unit: 'active row', lacks: 'The STG chips may be out of date.' },
+  deploys: { name: 'Deploys', icon: 'activity', unit: 'environment', lacks: 'The DEV / STG / PROD lines may be out of date.' },
 };
 
 const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
