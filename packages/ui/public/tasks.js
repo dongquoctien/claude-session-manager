@@ -863,7 +863,7 @@ export function createTasks(ctx) {
         } else {
           if (t.key !== rk) wrap.append(taskChip(s, t.key, rk, false, true));
           const visible = [s.title, s.branch, s.taskBranch && s.taskBranch.name, s.cwd].some((x) => x && x.toUpperCase().includes(t.key));
-          if (SOURCE_NOTE[t.source] && (!visible || t.source === 'linked')) wrap.append(el('span', 'key-src', SOURCE_NOTE[t.source]));
+          if (SOURCE_NOTE[t.source] && (!visible || t.source === 'linked')) wrap.append(el('span', 'key-src sure', SOURCE_NOTE[t.source]));
         }
       } else {
         wrap.append(taskChip(s, t.key, rk, !t.sure));
@@ -1386,22 +1386,25 @@ export function createTasks(ctx) {
       };
       if (via) full.append(viaNote());
       const { shown, rest } = visiblePrs(prs);
-      for (const p of shown) full.append(prChip(p));
+      // Show on cards (cardView.js): which chips are PRs / STG, and which need the user.
+      const mark = (n, part, needs) => { n.dataset.cv = part; if (needs) n.classList.add('cv-needs'); return n; };
+      for (const p of shown) full.append(mark(prChip(p), 'prs', p.state === 'OPEN' && needsYou(p)));
       if (rest.length) {
-        const more = el('span', 'pr-chip pr-more', `+${rest.length} older`);
+        const more = mark(el('span', 'pr-chip pr-more', `+${rest.length} older`), 'prs', false);
         more.title = rest.map((p) => `${p.repo.split('/').pop()} #${p.number} → ${p.base}: ${prKind(p).label}`).join('\n');
         full.append(more);
       }
       // Narrow lists: the two chips share one line, always.
       const sum = el('div', 'task-prs sum');
       const line = el('div', 'sum-line');
-      if (prs.length) line.append(prSummary(g));
+      if (prs.length) line.append(mark(prSummary(g), 'prs', prs.some((p) => p.state === 'OPEN' && needsYou(p))));
       sum.append(line);
       if (via) sum.append(viaNote());
       // Its rows in the staging sheet: both lists have the chip, CSS shows one.
       for (const into of [full, sum]) {
         const c = staging.chip(g);
         if (!c) continue;
+        mark(c, 'stg', staging.needs(g));
         if (into === sum) { line.append(c); continue; }
         const wrap = el('span', 'stg-wrap'); // its popup opens under the chip
         wrap.append(c);
@@ -2589,6 +2592,8 @@ export function createTasks(ctx) {
     $setOverlay.hidden = false;
     setDoc = $setOverlay.ownerDocument;
     setDoc.addEventListener('keydown', onSetKey, true);
+    // Cards (cardView.js): kept in this window, saved with the rest.
+    if (ctx.cardView) ctx.cardView.opened($('st-panel-cards'), setTabs.paint);
     setTabs.opened(typeof tab === 'string' ? tab : undefined);
     $setForm.querySelector('.st-tab[aria-selected="true"]').focus();
   }
@@ -2668,7 +2673,7 @@ export function createTasks(ctx) {
   }
   const setTabs = createSettingsTabs($setForm, {
     collect: () => collect(true),
-    extra: () => ($setToken.value.trim() ? ['jira'] : []),
+    extra: () => [...($setToken.value.trim() ? ['jira'] : []), ...(ctx.cardView && ctx.cardView.changed() ? ['cards'] : [])],
   });
   $('set-stg-test').addEventListener('click', () => staging.test($('set-stg-test'), $('set-stg-state'), { workbook: $('set-stg-book').value.trim().replace(/^"(.*)"$/, '$1'), name: $('set-stg-name').value.trim() }, (address) => { $('set-stg-book').value = address; setTabs.paint(); }));
 
@@ -2747,6 +2752,8 @@ export function createTasks(ctx) {
     setSetError('');
     const save = $('settings-save');
     save.disabled = true;
+    // Cards are this window's own (localStorage): kept whatever the agent says.
+    if (ctx.cardView) ctx.cardView.commit();
     try {
       const sent = collect();
       const r = await api('/api/settings', { method: 'POST', body: JSON.stringify({ settings: sent }) });

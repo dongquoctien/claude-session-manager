@@ -2,6 +2,7 @@ import { createTasks } from './tasks.js';
 import { createPlan } from './plan.js';
 import { createActivity } from './activity.js';
 import { createStartup } from './startup.js';
+import { createCardView } from './cardView.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -206,6 +207,12 @@ let lastCheckedIndex = -1;  // anchor for shift-click range selection
 const selKey = (s) => `${s.id}|${s.projectSlug}`;
 
 const $list = document.getElementById('list');
+// Show on cards: the widget and the browser each keep their own choice.
+const cardView = createCardView({
+  kind: isWidget ? 'widget' : 'web',
+  el,
+  root: () => $list,
+});
 const $search = document.getElementById('search');
 const $fork = document.getElementById('fork');
 const $skipperms = document.getElementById('skipperms');
@@ -675,6 +682,7 @@ function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
 const taskHooks = {}; // Task settings › Today's plan (plan.js fills it)
 const tasks = createTasks({
   hooks: taskHooks,
+  cardView, // Task settings › Cards
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
@@ -720,7 +728,13 @@ function showOrphans() {
   return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !$deployFilter.value && !tasks.jiraFilterActive();
 }
 
+/** Paint the list, then apply "Show on cards" (its classes, and the boxes it left empty). */
 function render(fetched) {
+  renderList(fetched);
+  cardView.apply($list);
+}
+
+function renderList(fetched) {
   tasks.closeMenu();
   lastSessions = fetched;
   $list.innerHTML = '';
@@ -1421,6 +1435,12 @@ document.addEventListener('keydown', onListKeydown);
 $search.addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(refresh, 120);
+});
+document.getElementById('search-clear').addEventListener('click', () => {
+  clearTimeout(searchTimer);
+  $search.value = '';
+  refresh();
+  $search.focus();
 });
 $refresh.addEventListener('click', refresh);
 

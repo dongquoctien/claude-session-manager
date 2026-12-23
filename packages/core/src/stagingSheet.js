@@ -200,38 +200,54 @@ export function stagingChip(rows) {
 const BRANCH_OK = /^[A-Za-z0-9][\w./+#@-]{0,200}$/;
 /**
  * The repos a task has PRs in, with the branch that goes into the sheet: the
- * one the PR to master comes from, else the one the PR to develop comes from
- * without its "-develop" ending (a copy of the branch made for that PR).
- * PRs borrowed from another task's branch (`via`) are that task's.
+ * one the PR to master comes from, else the one the PR to develop (or to
+ * staging) comes from without its "-develop" / "-staging" ending (a copy of
+ * the branch made for that PR). PRs borrowed from another task's branch
+ * (`via`) are that task's.
+ *
+ * A PR "to staging" (`stagedAt`, `stagedInto`): into one of `o.stageBranches`
+ * (the deploy environments' branches), or from such a copy branch into any
+ * other one — a staging batch branch. Work can reach staging that way without
+ * ever going through develop; it used to get no "take a slot" reminder.
  * @param {import('./nextStep.js').TaskPr[]} prs
  * @param {{ masterBranch: string, developBranch: string }} rules
- * @returns {{ repo: string, branch: string, developAt: number|null, master: 'OPEN'|'MERGED'|null }[]}
+ * @param {{ stageBranches?: string[] }} [o]
+ * @returns {{ repo: string, branch: string, developAt: number|null, stagedAt: number|null, stagedInto: string|null, master: 'OPEN'|'MERGED'|null }[]}
  */
-export function taskRepos(prs, rules) {
+export function taskRepos(prs, rules, o = {}) {
+  const dev = low(rules.developBranch);
+  const stages = new Set((o.stageBranches || []).map(low).filter((b) => b && b !== low(rules.masterBranch) && b !== dev));
+  const tails = [...new Set([`-${dev}`, '-staging', ...[...stages].map((b) => `-${b}`)])];
+  const copy = (head) => tails.find((t) => low(head).endsWith(t)) || '';
   const by = new Map();
   for (const p of prs || []) {
     if (p.via || p.state === 'CLOSED' || !p.head) continue;
     const repo = repoName(p.repo);
     const k = repo.toLowerCase();
-    if (!by.has(k)) by.set(k, { repo, toMaster: [], toDevelop: [] });
+    if (!by.has(k)) by.set(k, { repo, toMaster: [], toDevelop: [], toStage: [] });
     if (p.base === rules.masterBranch) by.get(k).toMaster.push(p);
     else if (p.base === rules.developBranch) by.get(k).toDevelop.push(p);
+    else if (stages.has(low(p.base)) || copy(p.head)) by.get(k).toStage.push(p);
   }
   const out = [];
   const newest = (list) => list.slice().sort((a, b) => b.number - a.number)[0];
-  const tail = `-${rules.developBranch}`.toLowerCase();
+  const at = (list) => (list.length ? Math.max(...list.map((p) => p.closedAt || 1)) : null);
   for (const r of by.values()) {
     const m = newest(r.toMaster);
-    const d = newest(r.toDevelop);
+    const d = newest(r.toDevelop) || newest(r.toStage);
     if (!m && !d) continue;
     let branch = (m || d).head;
-    if (!m && branch.toLowerCase().endsWith(tail)) branch = branch.slice(0, -tail.length);
+    const tail = m ? '' : copy(branch);
+    if (tail) branch = branch.slice(0, -tail.length);
     if (!BRANCH_OK.test(branch)) continue;
-    const merged = r.toDevelop.filter((p) => p.state === 'MERGED');
+    const staged = r.toStage.filter((p) => p.state === 'MERGED');
+    const last = staged.slice().sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0))[0];
     out.push({
       repo: r.repo,
       branch,
-      developAt: merged.length ? Math.max(...merged.map((p) => p.closedAt || 1)) : null,
+      developAt: at(r.toDevelop.filter((p) => p.state === 'MERGED')),
+      stagedAt: at(staged),
+      stagedInto: last ? last.base : null,
       master: m ? (m.state === 'MERGED' ? 'MERGED' : 'OPEN') : null,
     });
   }
@@ -358,19 +374,27 @@ export function stagingStep(t, rules, o = {}) {
   }
 
   if (t.skip || isIn(t.status, rules.ready)) return null;
-  const add = stagingMissing(t, rules, o).filter((r) => r.developAt && now - r.developAt < ADD_MAX_DAYS * 86400_000);
+  const recent = (ms) => !!ms && now - ms < ADD_MAX_DAYS * 86400_000;
+  const add = stagingMissing(t, rules, o).filter((r) => recent(r.developAt) || recent(r.stagedAt));
   if (add.length) {
     const some = rows.length > 0;
     const review = isIn(t.status, rules.inReview);
+    // Already merged into a staging branch: it is being collected, so the row
+    // it should have says Selected (the user's call), not just a reserved slot.
+    const staged = add.filter((r) => recent(r.stagedAt)).sort((a, b) => b.stagedAt - a.stagedAt)[0];
     return {
       id: 'stgAdd',
       kind: 'action',
-      text: some
-        ? [...listSegs(add.map((r) => r.repo)), { t: ` ${add.length === 1 ? 'has' : 'have'} no row in the staging sheet yet. Take a slot.` }]
-        : review
-          ? [b(t.status), { t: ', with no row in the staging sheet yet. Take a slot.' }]
-          : [{ t: 'Merged to ' }, { t: rules.developBranch, code: true }, { t: ', with no row in the staging sheet yet. Take a slot.' }],
-      label: 'Add as Waiting',
+      text: staged
+        ? [{ t: 'Merged to ' }, { t: staged.stagedInto, code: true }, { t: some || add.length > 1 ? `, and ` : ', with ' },
+          ...(some || add.length > 1 ? [...listSegs(add.map((r) => r.repo)), { t: ` ${add.length === 1 ? 'has' : 'have'} no row in the staging sheet yet.` }] : [{ t: 'no row in the staging sheet yet.' }])]
+        : some
+          ? [...listSegs(add.map((r) => r.repo)), { t: ` ${add.length === 1 ? 'has' : 'have'} no row in the staging sheet yet. Take a slot.` }]
+          : review
+            ? [b(t.status), { t: ', with no row in the staging sheet yet. Take a slot.' }]
+            : [{ t: 'Merged to ' }, { t: rules.developBranch, code: true }, { t: ', with no row in the staging sheet yet. Take a slot.' }],
+      label: staged ? 'Add as Selected' : 'Add as Waiting',
+      status: staged ? 'selected' : 'waiting',
       add: add.map((r) => r.repo),
     };
   }
@@ -387,7 +411,7 @@ export function stagingStep(t, rules, o = {}) {
 export function stagingMissing(t, rules, o = {}) {
   const skip = (o.skipLabels || []).map(low);
   const prs = (t.prs || []).filter((p) => !(p.labels || []).some((l) => skip.includes(low(l))));
-  return taskRepos(prs, rules).filter((r) => r.master !== 'MERGED' && !t.listed.includes(r.repo.toLowerCase()));
+  return taskRepos(prs, rules, o).filter((r) => r.master !== 'MERGED' && !t.listed.includes(r.repo.toLowerCase()));
 }
 
 /**

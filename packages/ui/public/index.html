@@ -148,6 +148,10 @@
       <g id="i-folder-open" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
       </g>
+      <!-- Lucide "eye": Task settings › Cards. -->
+      <g id="i-eye" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>
+      </g>
       <g id="i-sliders-horizontal" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/>
         <path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/>
@@ -197,6 +201,11 @@
       <svg class="icon search-icon" viewBox="0 0 24 24"><use href="#i-search"/></svg>
       <input id="search" type="search" placeholder="Search title, folder, branch, task…" autocomplete="off" autofocus />
       <kbd>/</kbd>
+      <!-- Our own clear button: Chromium's (type=search) is a blue X that
+           ignores the theme and sat behind the room kept for the kbd. -->
+      <button type="button" class="search-clear" id="search-clear" title="Clear the search (Esc)" aria-label="Clear the search">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-x"/></svg>
+      </button>
     </div>
     <div class="actions">
       <!-- Start a NEW conversation in a folder you choose (recent folders,
@@ -721,6 +730,7 @@
         <button type="button" role="tab" id="st-tab-next" class="st-tab" data-tab="next" aria-controls="st-panel-next" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-play"/></svg><span>Next step</span></button>
         <button type="button" role="tab" id="st-tab-notify" class="st-tab" data-tab="notify" aria-controls="st-panel-notify" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-bell"/></svg><span>Notify</span></button>
         <button type="button" role="tab" id="st-tab-staging" class="st-tab" data-tab="staging" aria-controls="st-panel-staging" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>Staging</span></button>
+        <button type="button" role="tab" id="st-tab-cards" class="st-tab" data-tab="cards" aria-controls="st-panel-cards" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-eye"/></svg><span>Cards</span></button>
         <button type="button" role="tab" id="st-tab-app" class="st-tab" data-tab="app" aria-controls="st-panel-app" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg><span>App</span></button>
       </div>
       <div class="st-body">
@@ -993,6 +1003,8 @@
         <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>The address stays in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. csm writes only after you confirm, only to rows with your name, and nothing at all if a cell changed since you saw it.</span></div>
       </section>
       </div>
+      <!-- Cards: built by cardView.js (sample card + one picture per part). -->
+      <div class="st-panel" role="tabpanel" id="st-panel-cards" data-panel="cards" aria-labelledby="st-tab-cards" hidden></div>
       <div class="st-panel" role="tabpanel" id="st-panel-app" data-panel="app" aria-labelledby="st-tab-app" hidden>
       <section class="set-sec" id="set-term-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-palette"/></svg> Terminal colours</h3>
