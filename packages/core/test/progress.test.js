@@ -193,3 +193,15 @@ test('removed from DEV while QA tests on staging: DEV stays done, the note says 
   assert.match(words(p.phases[0].steps[2].note), /not needed: it is on STG/);
   assert.equal(p.items[0].id, 'qaTesting');
 });
+
+test('in progress, removed from DEV by a reset: Merge again is the DEV line', () => {
+  const p = taskProgress(t({
+    status: 'In Progress', hasBranch: true, prs: [pr({ base: 'develop', state: 'MERGED', closedAt: 10 })],
+    deploy: { cells: [cell('DEV', 'develop', 'gone', { lost: { at: 5, by: 'someone' } }), cell('STG', 'staging', 'none')], step: { id: 'remerge', env: 'DEV', branch: 'develop', command: '/open-pr-to develop', text: [] } },
+  }), rules, o);
+  assert.equal(cur(p), 'dev');
+  assert.equal(p.phases[0].steps[2].st, 'x');
+  assert.equal(p.items[0].id, 'remerge');
+  assert.equal(p.items[0].label, 'Merge again');
+  assert.equal(p.items.filter((x) => x.id === 'devGone').length, 0, 'said once');
+});

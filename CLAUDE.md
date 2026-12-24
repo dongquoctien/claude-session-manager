@@ -874,8 +874,10 @@ the **release** one. Verified on a real team's repos (read-only):
   release branch merged and a non-release cell not `on` → `master` (that
   branch's own deploys failing said "STG failed" on a released task).
 - **"Merge it again"** (`remerge`, kind `remind`): a non-release cell
-  `gone`, the task not finished, its status in `rules.merged` ∪
-  `rules.inReview` (or none set). Command = `deploys.remerge` with
+  `gone`, the task not finished, its status in `rules.inProgress` ∪
+  `rules.merged` ∪ `rules.inReview` (or none set). In progress counts: the
+  user tests the work on DEV, and a reset left it with a red line and no
+  button. Command = `deploys.remerge` with
   `{branch}` / `{key}`, run in the conversation that did the work (like
   every next step). Replaces "QA is testing". A reset event (kind `reset`,
   activity store via `activity.add`) → bell popup + Windows toast; its
