@@ -131,6 +131,15 @@ const MIME = {
  *   never the real ones)
  * @returns {{ server: http.Server, token: string }}
  */
+/** This app's version (Task settings › App › Export writes it in the file). */
+const APP_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || '';
+  } catch {
+    return '';
+  }
+})();
+
 export function createServer(opts = {}) {
   const token = opts.token || crypto.randomBytes(24).toString('base64url');
   const cacheMs = opts.cacheMs ?? 3000;
@@ -798,6 +807,7 @@ export function createServer(opts = {}) {
         const gh = url.searchParams.get('gh') === '1' ? await taskService.githubStatus() : null;
         return send(res, 200, {
           settings: readSettings(),
+          version: APP_VERSION,
           hasJiraToken: hasJiraToken(),
           canStoreToken: process.platform === 'win32',
           gh,
@@ -822,6 +832,16 @@ export function createServer(opts = {}) {
         dropCache();
         taskService.reset();
         return send(res, 200, { ok: true, settings: saved });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/settings/check') {
+        // Task settings › App › Import: what a settings file would give, with
+        // every field checked as on a save. Nothing is written: the page fills
+        // the dialog with it and the user saves (or cancels) from there.
+        const body = await readJson(req);
+        const raw = body && body.settings;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return send(res, 400, { error: 'missing settings' });
+        return send(res, 200, { settings: normalizeSettings(raw) });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/settings/terminal') {

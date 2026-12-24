@@ -183,3 +183,13 @@ test('GitHub set up but not read yet: progress says so (pending)', () => {
   attachProgress(data, settings);
   assert.equal(data.tasks['ABC-1'].progress.pending, undefined);
 });
+
+test('removed from DEV while QA tests on staging: DEV stays done, the note says why', () => {
+  const p = taskProgress(t({
+    status: 'In Review', hasBranch: true, prs: [pr({ base: 'staging', head: 'ABC-1-x-staging', state: 'MERGED', closedAt: 10 })],
+    deploy: { cells: [cell('DEV', 'develop', 'gone', { lost: { at: 5, by: 'someone' } }), cell('STG', 'staging', 'on')], step: null },
+  }), rules, o);
+  assert.equal(ticks(p, 'dev'), 'ok ok ok ok');
+  assert.match(words(p.phases[0].steps[2].note), /not needed: it is on STG/);
+  assert.equal(p.items[0].id, 'qaTesting');
+});

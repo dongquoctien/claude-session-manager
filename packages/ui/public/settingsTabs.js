@@ -63,11 +63,13 @@ export function createSettingsTabs(form, o) {
   }
   const last = () => { try { return localStorage.getItem(LAST_KEY); } catch { return null; } };
 
+  /** Tabs with a change not saved yet. */
+  const changes = () => (base ? [...new Set([...changedTabs(base, o.collect()), ...(o.extra ? o.extra() : [])])] : []);
+
   function paint() {
     timer = null;
     if (!base) return;
-    const now = o.collect();
-    const ch = [...new Set([...changedTabs(base, now), ...(o.extra ? o.extra() : [])])];
+    const ch = changes();
     for (const t of tabs) {
       const has = ch.includes(t.dataset.tab);
       const dot = t.querySelector('.chg');
@@ -104,6 +106,7 @@ export function createSettingsTabs(form, o) {
     },
     closed() { base = null; },
     paint: soon,
+    changes,
     current: () => (tabs.find((t) => t.getAttribute('aria-selected') === 'true') || tabs[0]).dataset.tab,
   };
 }

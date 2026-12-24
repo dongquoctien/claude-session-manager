@@ -340,6 +340,12 @@ export function createCardView(h) {
     },
     /** The tab has a change not saved yet. */
     changed: () => !sameCard(draft, state),
+    /** Task settings › App › Import: a choice read from a file, kept until Save like a click. */
+    load(raw) {
+      draft = normalizeCard(raw, h.kind);
+      if (panel) paintTab();
+      if (onChange) onChange();
+    },
     /** Save: keep the tab's choice and paint the list with it. */
     commit() {
       if (sameCard(draft, state)) return false;

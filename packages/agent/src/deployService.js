@@ -12,6 +12,7 @@ import {
   droppedKeys,
   branchRef,
   worstState,
+  aheadOfReset,
   buildFirstCommand,
   deployReader as coreDeployReader,
   LOST_KEEP_DAYS,
@@ -360,15 +361,19 @@ export function createDeployService(deps = {}) {
       const testingNow = testing(t, settings);
 
       // Taken out by a reset while it is still being tested: merge it again.
+      // Not when it is further along already (out of develop, while QA tests
+      // it on staging): nothing to merge again, nothing to tell.
       let step = null;
       const remerge = [];
+      const rows = (t.staging && t.staging.rows) || [];
       for (const c of cells) {
         if (c.release) continue;
         const gone = c.repos.find((x) => x.state === 'gone');
         if (!gone) continue;
-        const command = testingNow ? buildFirstCommand(settings, { kind: 'rule', id: 'remerge', key: t.key, branch: c.branch }, t.key) : null;
-        if (testingNow) remerge.push({ env: c.env, branch: c.branch, command });
-        if (testingNow && !step) {
+        const needed = testingNow && !aheadOfReset(c, cells, rows, settings.rules.developBranch);
+        const command = needed ? buildFirstCommand(settings, { kind: 'rule', id: 'remerge', key: t.key, branch: c.branch }, t.key) : null;
+        if (needed) remerge.push({ env: c.env, branch: c.branch, command });
+        if (needed && !step) {
           step = {
             id: 'remerge',
             kind: 'remind',
@@ -391,7 +396,7 @@ export function createDeployService(deps = {}) {
             if (!l || l.ann) continue;
             l.ann = true;
             annChanged = true;
-            if (!testingNow) continue;
+            if (!needed) continue;
             events.push({
               id: `reset:${bref}:${k}:${l.at}`,
               kind: 'reset', sub: null, mine: true,
