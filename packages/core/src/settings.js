@@ -41,6 +41,7 @@ const MAX_ROUTINES = 20;
  * @property {string[]} merged        statuses from "merged to develop" on, before finished
  * @property {string[]} inReview      statuses meaning "QA is testing"
  * @property {string[]} ready         statuses meaning "ready to release"
+ * @property {string[]} released      statuses meaning "released, being checked" (before finished)
  * @property {Record<string, string>} commands  rule id -> first command ({key} = task key)
  */
 
@@ -59,6 +60,8 @@ const MAX_ROUTINES = 20;
  * @property {string} githubLogin      whose PRs: a gh account ('' = gh's active account)
  * @property {number} reviewRemindDays  remind to ask again for a review after this many
  *           working days with none (0 = never)
+ * @property {number} approvalsNeeded  approvals each PR to the release branch needs
+ *           before it counts as approved (the team's rule; may be more than the repo's)
  * @property {string[]} skipPrLabels   PRs with one of these labels get no review
  *           reminders and no group of their own (e.g. data fixes that need no review round)
  * @property {Rules} rules
@@ -153,6 +156,7 @@ export function defaultSettings() {
     githubRepos: [],
     githubLogin: '',
     reviewRemindDays: 2,
+    approvalsNeeded: 1,
     skipPrLabels: [],
     rules: {
       developBranch: 'develop',
@@ -161,6 +165,7 @@ export function defaultSettings() {
       merged: [],
       inReview: [],
       ready: [],
+      released: [],
       commands: Object.fromEntries(RULE_COMMANDS.map((k) => [k, ''])),
     },
     jiraFilters: [],
@@ -316,13 +321,15 @@ export function normalizeSettings(raw) {
   out.githubLogin = typeof r.githubLogin === 'string' && GH_LOGIN_RE.test(r.githubLogin.trim()) ? r.githubLogin.trim() : '';
   const days = Number(r.reviewRemindDays);
   if (Number.isFinite(days)) out.reviewRemindDays = Math.min(10, Math.max(0, Math.round(days)));
+  const need = Number(r.approvalsNeeded);
+  if (Number.isFinite(need)) out.approvalsNeeded = Math.min(5, Math.max(1, Math.round(need)));
   out.skipPrLabels = cleanList(r.skipPrLabels, (s) => s.length <= 50, 10);
   const rr = r.rules && typeof r.rules === 'object' ? r.rules : {};
   for (const b of ['developBranch', 'masterBranch']) {
     const v = cleanStr(rr[b], 100);
     if (BRANCH_RE.test(v)) out.rules[b] = v;
   }
-  for (const k of ['inProgress', 'merged', 'inReview', 'ready']) {
+  for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) {
     if (Array.isArray(rr[k])) out.rules[k] = cleanList(rr[k]);
   }
   if (rr.commands && typeof rr.commands === 'object') {

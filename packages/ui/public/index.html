@@ -884,6 +884,11 @@
           <span>working days with no review</span>
         </div>
         <div class="hint">For a release PR that is out of draft, has no approval, and has had no review or comment since you last asked.</div>
+        <div class="rq-days">
+          <label class="field-label" for="set-approvals">Approvals each release PR needs</label>
+          <input id="set-approvals" class="field-input" type="number" min="1" max="5" step="1" />
+        </div>
+        <div class="hint">A task's PR step is done when every one of its PRs to the release branch has this many approvals (shown as 1/2). Your team's rule, even when the repo asks for fewer.</div>
         <div class="rq-box">
           <svg class="icon" viewBox="0 0 24 24"><use href="#i-file-text"/></svg> <b>Where the requests come from:</b> <code>~/.claude/csm-review-log.jsonl</code>, one line per PR each time you ask for a review:
           <pre>{"pr":"https://github.com/owner/repo/pull/123","at":"2026-12-10T10:57:00+07:00","to":"team chat"}</pre>
@@ -930,6 +935,7 @@
           <span>Merged or later</span><div class="pill-edit" data-list="rules.merged" data-placeholder="add"></div>
           <span>QA testing</span><div class="pill-edit" data-list="rules.inReview" data-placeholder="add"></div>
           <span>Ready to release</span><div class="pill-edit" data-list="rules.ready" data-placeholder="add"></div>
+          <span>Released, being checked</span><div class="pill-edit" data-list="rules.released" data-placeholder="add"></div>
         </div>
         <div class="field-label">Next-step rules</div>
         <table class="rules">

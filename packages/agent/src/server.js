@@ -58,6 +58,7 @@ import {
   reviewLogStats,
   prRef,
   ACTIVITY_KINDS,
+  attachProgress,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
 import { createPlanService } from './planService.js';
@@ -412,6 +413,9 @@ export function createServer(opts = {}) {
           } : null;
           return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
+        // Where each task is (DEV / STG / PR / PROD) and what to do now: from
+        // everything above, so it goes last.
+        attachProgress(data, settings);
         return send(res, 200, data);
       }
 

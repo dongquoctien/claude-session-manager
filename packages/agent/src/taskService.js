@@ -641,6 +641,7 @@ export function createTaskService(deps = {}) {
         finished,
         inMaster: inMaster(taskPrs, master, null),
         prs: taskPrs.map(({ key, ...p }) => p),
+        hasBranch,
         next,
         runIn: runIn ? { id: runIn.id, slug: runIn.projectSlug, cwd: runIn.cwd, title: runIn.title, live: !!runIn.live } : null,
         worktrees,

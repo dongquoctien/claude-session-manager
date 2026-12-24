@@ -15,9 +15,9 @@ export const TAB_SETTINGS = {
   tasks: (s) => [s.jiraSite, s.projectKeys, s.keySources, s.taskCommand, s.routines],
   jira: (s) => [s.jiraEmail, s.finishedStatuses, s.refreshMinutes, s.refreshOnIdle, s.jiraFilters, s.skipProjects, s.queueHideStarted, s.queueInMenu],
   today: (s) => [s.plan],
-  github: (s) => [s.githubRepos, s.githubLogin, s.rules.developBranch, s.rules.masterBranch, s.reviewRemindDays, s.skipPrLabels],
+  github: (s) => [s.githubRepos, s.githubLogin, s.rules.developBranch, s.rules.masterBranch, s.reviewRemindDays, s.approvalsNeeded, s.skipPrLabels],
   deploys: (s) => [s.deploys],
-  next: (s) => [s.rules.inProgress, s.rules.merged, s.rules.inReview, s.rules.ready, s.rules.commands],
+  next: (s) => [s.rules.inProgress, s.rules.merged, s.rules.inReview, s.rules.ready, s.rules.released, s.rules.commands],
   notify: (s) => [s.activity],
   staging: (s) => [s.staging],
   // Cards: kept in this window (cardView.js), not in the settings file.

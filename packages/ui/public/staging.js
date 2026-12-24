@@ -1,7 +1,7 @@
 /**
- * The team's staging sheet on each task (agent/src/stagingService.js): the
- * STG chip, its popup (one block per row), the next step it leads to, and
- * the two dialogs before anything is written — "Add to the staging sheet"
+ * The team's staging sheet on each task (agent/src/stagingService.js): its
+ * rows in the progress popup's STG phase (one block per row), the button of
+ * the step it leads to, and the two dialogs before anything is written — "Add to the staging sheet"
  * and "Change N cells". The page names rows and actions only; the agent
  * builds what goes into the cells. Used by tasks.js.
  *
@@ -41,23 +41,6 @@ export function createStaging(h) {
 
   // ---------------------------------------------------------- on a task
 
-  /** The STG chip of a task's head (null = nothing about it in the sheet). */
-  function chip(g) {
-    const t = of(g);
-    if (!t) return null;
-    const c = t.chip;
-    const b = el('button', 'pr-chip pr-sum stg');
-    b.type = 'button';
-    b.setAttribute('aria-expanded', 'false');
-    b.setAttribute('aria-haspopup', 'dialog');
-    b.append(el('span', 'lb', 'STG'), pill(c.kind, c.label));
-    if (c.of > 1) b.append(el('span', 'd', `· ${c.n < c.of ? `${c.n}/${c.of}` : c.of} repos`));
-    b.append(icon('chevron-down', 'cv'));
-    b.title = `Staging sheet: ${c.label}${c.of > 1 ? ` in ${c.n} of ${c.of} repos` : ''}${c.tester ? ` · Tester: ${c.tester}` : ''}\nShow its rows`;
-    b.addEventListener('click', (e) => { e.stopPropagation(); h.openPop(b, () => pop(g)); });
-    return b;
-  }
-
   const LOOK = {
     stgFailed: ['warn', 'circle-alert'], stgClose: ['remind', 'bell'], stgSelect: ['action', 'send'], stgPush: ['wait', 'hourglass'], stgAdd: ['action', 'plus'],
   };
@@ -66,51 +49,33 @@ export function createStaging(h) {
     const n = step(g);
     return !!n && (LOOK[n.id] || ['wait'])[0] !== 'wait';
   }
-  /** The sheet's next step of a task, under its chips. */
-  function stepBox(g) {
-    const n = step(g);
-    if (!n) return null;
-    const [cls, ic] = LOOK[n.id] || ['wait', 'layers'];
-    const box = el('div', `next ${cls}`);
-    const txt = el('span', 'txt');
-    for (const seg of n.text) txt.append(seg.code ? el('code', null, seg.t) : el(seg.b ? 'b' : 'span', null, seg.t));
-    box.append(icon(ic), txt);
-    if (n.label) box.append(btn(cls === 'action' ? 'btn-primary' : 'btn-ghost', null, n.label, (b) => (n.add ? openAdd(g.rk, n.add, b, n.status) : openEdit(n.changes, b))));
-    return box;
-  }
-
   // ------------------------------------------------------------- popup
 
   const SET_LABEL = { selected: 'Set to Selected', batch: 'Back to In Batch', passed: 'Set to QA Passed' };
   const TAKE_LABEL = { due: 'Take due date from Jira', priority: 'Take priority from Jira', tester: 'Take tester from Jira' };
 
-  function pop(g) {
+  /** What the sheet's step button does: the Add dialog, or the cells to change. */
+  function run(g, b) {
+    const n = step(g);
+    if (!n || !n.label) return;
+    if (n.add) openAdd(g.rk, n.add, b, n.status); else openEdit(n.changes, b);
+  }
+
+  /** Its rows, and the buttons to add one / say it is not needed (a list of nodes). */
+  function body(g) {
     const t = of(g);
     const st = h.info().staging || {};
-    const box = el('div', 'pr-pop stg-pop');
-    box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', `Staging rows of ${g.rk}`);
-    box.dataset.fold = '1'; // its frame stays as it opened (tasks.js fixPopFrame)
-    const head = el('div', 'pp-head');
-    const ttl = el('span');
-    ttl.append(el('b', null, 'Staging'), ` · ${t.rows.length ? `${t.rows.length} row${s(t.rows.length)}` : 'no row'}`);
-    const again = el('button', 'pp-all', 'Refresh');
-    again.type = 'button';
-    again.title = 'Read the sheet again now (a few seconds)';
-    again.addEventListener('click', (e) => { e.stopPropagation(); refresh(again); });
-    head.append(icon('layers'), ttl, el('span', 'grow'), again);
-    if (st.at) head.append(el('span', null, `· read ${readAt(st.at)}`));
-    box.append(head);
+    const out = [];
     if (st.error) {
       const e = el('div', 'pp-line err');
       e.append(icon('circle-alert'), el('span', null, st.error));
-      box.append(e);
+      out.push(e);
     }
-    for (const r of t.rows) box.append(rowBlock(r));
+    for (const r of t.rows) out.push(rowBlock(r));
     if (!t.rows.length) {
       const e = el('div', 'pp-line');
       e.append(icon(t.skip ? 'ban' : 'layers'), el('span', null, t.skip ? 'You marked this task as not needed on staging.' : 'No row with your name for this task yet.'));
-      box.append(e);
+      out.push(e);
     }
     if (t.missing.length) {
       const acts = el('div', 'sg-acts');
@@ -121,19 +86,39 @@ export function createStaging(h) {
           try { await api('/api/staging/skip', { method: 'POST', body: JSON.stringify({ key: g.rk, skip: !t.skip }) }); await reload(); } catch (err) { b.disabled = false; toast(`Couldn't save it: ${err.message}`, 'err'); }
         }));
       }
-      box.append(acts);
+      out.push(acts);
     }
-    const foot = el('div', 'pp-foot');
+    return out;
+  }
+
+  /**
+   * The sheet inside the progress popup's STG phase (progress.js): a head
+   * with Refresh and the workbook link, then its rows and buttons.
+   * null = the sheet is not set up, or says nothing about this task.
+   */
+  function sheet(g) {
+    const t = of(g);
+    if (!t) return null;
+    const st = h.info().staging || {};
+    const box = el('div', 'pp-x stg-x');
+    const head = el('div', 'pp-xh');
+    head.append(icon('layers'), el('span', null, 'Staging sheet'));
+    if (st.at) head.append(el('span', 'tm', `· read ${readAt(st.at)}`));
+    head.append(el('span', 'grow'));
+    const again = el('button', 'lnk', 'Refresh');
+    again.type = 'button';
+    again.title = 'Read the sheet again now (a few seconds)';
+    again.addEventListener('click', (e) => { e.stopPropagation(); refresh(again); });
+    head.append(again);
     if (st.url) {
-      const a = el('a');
+      const a = el('a', 'lnk');
       a.href = st.url;
       a.target = '_blank';
       a.rel = 'noopener';
-      a.append(icon('external-link'), ' Open the workbook');
-      foot.append(a);
+      a.append(icon('external-link'), el('span', null, 'Open the workbook'));
+      head.append(a);
     }
-    foot.append(el('span', 'grow'), el('span', null, 'Esc to close'));
-    box.append(foot);
+    box.append(head, ...body(g));
     return box;
   }
 
@@ -466,5 +451,5 @@ export function createStaging(h) {
     }
   }
 
-  return { chip, step, needs, stepBox, test, overlay: $overlay, open: () => !$overlay.hidden };
+  return { step, needs, sheet, run, test, overlay: $overlay, open: () => !$overlay.hidden };
 }

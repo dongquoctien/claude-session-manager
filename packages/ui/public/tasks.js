@@ -13,7 +13,8 @@
 
 import { createSettingsTabs } from './settingsTabs.js';
 import { createStaging } from './staging.js';
-import { createDeploys } from './deploys.js';
+import { createDeploys, when as whenShort } from './deploys.js';
+import { createProgress } from './progress.js';
 
 const SOURCE_NOTE = {
   linked: 'linked by you',
@@ -208,82 +209,11 @@ export function createTasks(ctx) {
     return { cls: 'open', icon: 'git-pull-request', label: 'Open' };
   }
 
-  function prChip(p) {
-    const k = prKind(p);
-    const a = el('a', `pr-chip pr-${k.cls}`);
-    if (p.url) { a.href = p.url; a.target = '_blank'; a.rel = 'noopener'; }
-    a.title = `${p.repo} #${p.number}: ${p.head} → ${p.base}${p.via ? `\nA PR of ${p.via}, the branch this task's conversation worked on` : ''}`;
-    a.append(icon(k.icon), el('span', 'repo', prName(p)), el('span', 'base', `→ ${p.base}`), el('span', 'state', k.label));
-    if (unreadPrs.has(prRefOf(p))) a.append(newDot());
-    return a;
-  }
-
   /** GitHub activity not read yet on a PR (the bell's popup has it). */
   function newDot() {
     const d = el('span', 'gh-new');
     d.title = 'New GitHub activity: see the bell';
     return d;
-  }
-
-  /**
-   * Which PR chips a task shows: every open one, plus the newest closed one
-   * per repo + base that has no open PR (a long task can have dozens of
-   * merged PRs); the rest are counted.
-   */
-  function visiblePrs(prs) {
-    const shown = prs.filter((p) => p.state === 'OPEN');
-    const seen = new Set(shown.map((p) => `${p.repo}>${p.base}`));
-    const rest = [];
-    for (const p of prs) {
-      if (p.state === 'OPEN') continue;
-      const k = `${p.repo}>${p.base}`;
-      if (!seen.has(k) && shown.length < 6) { seen.add(k); shown.push(p); } else rest.push(p);
-    }
-    return { shown, rest };
-  }
-
-  /**
-   * One chip for all of a task's PRs (narrow lists: the 440px widget card,
-   * the pinned window). A button: it opens the PR details.
-   */
-  function prSummary(g) {
-    const prs = g.t.prs;
-    const a = el('button', 'pr-chip pr-sum');
-    a.type = 'button';
-    a.setAttribute('aria-expanded', 'false');
-    a.setAttribute('aria-haspopup', 'dialog');
-    const open = prs.filter((p) => p.state === 'OPEN');
-    const drafts = open.filter((p) => p.isDraft).length;
-    const answer = open.reduce((n, p) => n + toAnswer(p), 0);
-    const changes = open.filter((p) => p.reviewDecision === 'CHANGES_REQUESTED' && !toAnswer(p)).length;
-    const approved = open.filter(isApproved).length;
-    const dismissed = open.filter((p) => !isApproved(p) && p.dismissed && p.dismissed.by && p.dismissed.by.length).length;
-    const waits = open.map(reviewWait).filter((w) => w && !w.answered);
-    const merged = prs.filter((p) => p.state === 'MERGED').length;
-    // What matters most comes first: in a narrow list the parts that don't fit
-    // are left out whole, from the end (styles.css .pts).
-    const pts = el('span', 'pts');
-    a.append(icon('git-pull-request'), pts);
-    pts.append(el('span', null, open.length
-      ? `${open.length} open PR${open.length === 1 ? '' : 's'}`
-      : `${merged || prs.length} ${merged ? 'merged' : 'closed'} PR${(merged || prs.length) === 1 ? '' : 's'}`));
-    if (answer) pts.append(el('span', 'x', `· ${answer} to answer`));
-    else if (changes) pts.append(el('span', 'x', '· changes requested'));
-    if (dismissed) pts.append(el('span', 'w', `· ${open.length === 1 ? 'approval dismissed' : `${dismissed} approval dismissed`}`));
-    if (approved) pts.append(el('span', 'a', open.length === 1 ? `· ${approvedText(open[0]).toLowerCase()}` : `· ${approved} approved`));
-    if (!answer && !dismissed && waits.length === 1) {
-      const w = waits[0];
-      pts.append(el('span', 'w', w.n ? `· asked ${w.n}×, no review` : '· not asked'));
-    } else if (!answer && !dismissed && waits.length > 1) {
-      pts.append(el('span', 'w', `· ${waits.length} wait for review`));
-    }
-    if (drafts) pts.append(el('span', 'd', `· ${drafts} draft`));
-    if (open.length && merged) pts.append(el('span', 'd', `· ${merged} merged`));
-    if (prs.some((p) => unreadPrs.has(prRefOf(p)))) a.append(newDot());
-    a.append(icon('chevron-down', 'cv'));
-    a.title = `${[...pts.children].map((x) => x.textContent).join(' ')}\nShow the pull requests: state, reviews, review requests, links`;
-    a.addEventListener('click', (e) => { e.stopPropagation(); togglePop(a, () => prPop(g)); });
-    return a;
   }
 
   const hhmm = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -827,6 +757,23 @@ export function createTasks(ctx) {
     master: () => masterName(),
   });
 
+  /** Where each task is (DEV / STG / PR / PROD): the bar, the line under it, its popup. */
+  const progress = createProgress({
+    el, icon, closeMenu,
+    openPop: togglePop,
+    prPop: (g) => prPop(g),
+    deployPop: (g) => (g.t && g.t.deploy && g.t.deploy.cells && g.t.deploy.cells.length ? deploys.pop(g) : null),
+    hasDeploys: (g) => !!(g.t && g.t.deploy && g.t.deploy.cells && g.t.deploy.cells.length),
+    sheet: (g) => staging.sheet(g),
+    sheetRun: (g, b) => staging.run(g, b),
+    runStep: (g, n, b) => runStep(g, n, b),
+    jiraUrl: (key) => jiraUrl(key),
+    when: (ms) => whenShort(ms),
+    // GitHub activity not read yet on one of its PRs: a blue dot on the PR phase.
+    unread: (g) => ((g.t && g.t.prs) || []).some((p) => unreadPrs.has(prRefOf(p))),
+    newDot,
+  });
+
   function miniBtn(cls, iconName, label, title, onClick) {
     const b = el('button', `mini-btn ${cls}`);
     b.type = 'button';
@@ -1264,27 +1211,6 @@ export function createTasks(ctx) {
     return head;
   }
 
-  function nextBox(g, n = g.t.next) {
-    const cls = n.id === 'feedback' ? 'warn' : n.kind === 'info' ? 'wait' : n.kind === 'remind' ? 'remind' : 'action';
-    const box = el('div', `next ${cls}`);
-    box.append(icon(cls === 'warn' ? 'message-circle' : cls === 'wait' ? 'hourglass' : n.id === 'remerge' ? 'history' : cls === 'remind' ? 'bell' : n.id === 'askReview' ? 'send' : 'circle-check'));
-    const txt = el('span', 'txt');
-    for (const seg of n.text) txt.append(seg.code ? el('code', null, seg.t) : seg.b ? el('b', null, seg.t) : el('span', null, seg.t));
-    box.append(txt);
-    const run = g.t.runIn;
-    if (n.command && run && run.cwd) {
-      const b = el('button', `btn ${cls === 'action' ? 'btn-primary' : 'btn-ghost'}`);
-      b.type = 'button';
-      b.append(icon('play'), el('span', 'mono', n.command));
-      b.title = run.live
-        ? `Switch to “${run.title}” (open now; it did this task's work) and copy ${n.command} to paste there`
-        : `Resume “${run.title}” (it did this task's work, in ${run.cwd}) and send it ${n.command}`;
-      b.addEventListener('click', () => runStep(g, n, b));
-      box.append(b);
-    }
-    return box;
-  }
-
   /**
    * Run a task's next step in the conversation that did the task's work: it
    * knows the branch and the worktree (a new session in the main checkout
@@ -1371,55 +1297,11 @@ export function createTasks(ctx) {
     sec.dataset.task = g.rk;
     sec.append(taskHead(g));
     const box = el('div', 'task-info');
-    const prs = (g.t && g.t.prs) || [];
-    const stg = staging.step(g);
-    if (prs.length || (g.t && g.t.staging)) {
-      const full = el('div', 'task-prs full');
-      // PRs borrowed from the branch its conversation worked on (a follow-up
-      // done on another task's branch): say whose they are.
-      const via = (prs.find((p) => p.via) || {}).via;
-      const viaNote = () => {
-        const n = el('span', 'pr-via');
-        n.append(icon('git-branch'), el('span', null, `via ${via}`));
-        n.title = `No PR names this task. These are the PRs of ${via}, the branch its conversation worked on.`;
-        return n;
-      };
-      if (via) full.append(viaNote());
-      const { shown, rest } = visiblePrs(prs);
-      // Show on cards (cardView.js): which chips are PRs / STG, and which need the user.
-      const mark = (n, part, needs) => { n.dataset.cv = part; if (needs) n.classList.add('cv-needs'); return n; };
-      for (const p of shown) full.append(mark(prChip(p), 'prs', p.state === 'OPEN' && needsYou(p)));
-      if (rest.length) {
-        const more = mark(el('span', 'pr-chip pr-more', `+${rest.length} older`), 'prs', false);
-        more.title = rest.map((p) => `${p.repo.split('/').pop()} #${p.number} → ${p.base}: ${prKind(p).label}`).join('\n');
-        full.append(more);
-      }
-      // Narrow lists: the two chips share one line, always.
-      const sum = el('div', 'task-prs sum');
-      const line = el('div', 'sum-line');
-      if (prs.length) line.append(mark(prSummary(g), 'prs', prs.some((p) => p.state === 'OPEN' && needsYou(p))));
-      sum.append(line);
-      if (via) sum.append(viaNote());
-      // Its rows in the staging sheet: both lists have the chip, CSS shows one.
-      for (const into of [full, sum]) {
-        const c = staging.chip(g);
-        if (!c) continue;
-        mark(c, 'stg', staging.needs(g));
-        if (into === sum) { line.append(c); continue; }
-        const wrap = el('span', 'stg-wrap'); // its popup opens under the chip
-        wrap.append(c);
-        full.append(wrap);
-      }
-      box.append(full, sum);
-    }
-    // Where it is deployed (DEV / STG / PROD), under the chips.
-    const dl = deploys.line(g);
-    if (dl) box.append(dl);
-    const dstep = deploys.step(g);
-    if (stg && stg.id === 'stgFailed') box.append(staging.stepBox(g));
-    if (dstep) box.append(nextBox(g, dstep));
-    if (g.t && g.t.next) box.append(nextBox(g));
-    if (stg && stg.id !== 'stgFailed') box.append(staging.stepBox(g));
+    // Where it is and what to do now: replaces the PR chips, the STG chip,
+    // the deploy line and the next step (progress.js).
+    const c = info && info.configured;
+    const pg = g.t && c && (c.jira || c.github) ? progress.block(g) : null;
+    if (pg) box.append(pg);
     sec.append(box);
     const noop = () => {};
     for (const s of g.items.slice().sort((a, b) => b.mtime - a.mtime)) {
@@ -1435,6 +1317,15 @@ export function createTasks(ctx) {
       sec.append(line);
     }
     return sec;
+  }
+
+  /** A phase's heading in the Tasks layout: "STG · 3 tasks · 1 needs you". */
+  function phaseHead(name, n, needs) {
+    const h = el('div', 'pg-sec');
+    h.append(el('b', null, name), el('span', null, `${n} task${n === 1 ? '' : 's'}`));
+    if (needs) h.append(el('span', 'nd', `${needs} need${needs === 1 ? 's' : ''} you`));
+    h.append(el('span', 'line'));
+    return h;
   }
 
   function foldedLine(done) {
@@ -1579,13 +1470,27 @@ export function createTasks(ctx) {
       }
     }
     const asks = (n) => !!n && (n.kind === 'action' || n.kind === 'remind');
-    const todo = (g) => (g.t && (asks(g.t.next) || asks(staging.step(g)) || asks(deploys.step(g))) ? 1 : 0);
+    const todo = (g) => (g.t && (progress.needs(g) || asks(g.t.next) || asks(staging.step(g)) || asks(deploys.step(g))) ? 1 : 0);
     // A finished task stays up while its open PR has comments to answer, or
     // its row in the staging sheet is still being deployed.
     const isDone = (g) => g.t && g.t.finished && !(g.t.next && g.t.next.id === 'feedback') && !staging.step(g);
     const active = all.filter((g) => !isDone(g)).sort((a, b) => (todo(b) - todo(a)) || (b.last - a.last));
     const done = all.filter(isDone).sort((a, b) => b.last - a.last);
-    for (const g of active) list.append(taskGroup(g));
+    if (ctx.cardView && ctx.cardView.grouped() && active.some((g) => progress.phaseOf(g))) {
+      // Under their phase, in the order work goes: DEV, STG, PR, PROD.
+      const PHASES = ['dev', 'stg', 'pr', 'prod'];
+      const at = (g) => { const p = progress.phaseOf(g); return p === 'done' ? 3 : p ? PHASES.indexOf(p) : 4; };
+      for (let i = 0; i <= 4; i++) {
+        const here = active.filter((g) => at(g) === i);
+        if (!here.length) continue;
+        const one = here.find((g) => g.t && g.t.progress);
+        const name = i < 4 && one ? one.t.progress.phases[i].name : 'Other';
+        list.append(phaseHead(name, here.length, here.filter(todo).length));
+        for (const g of here) list.append(taskGroup(g));
+      }
+    } else {
+      for (const g of active) list.append(taskGroup(g));
+    }
     if (done.length) {
       list.append(foldedLine(done));
       if (showFinished) for (const g of done) list.append(taskGroup(g));
@@ -2534,12 +2439,13 @@ export function createTasks(ctx) {
     pills.get('projectKeys').set(s.projectKeys);
     pills.get('finishedStatuses').set(s.finishedStatuses);
     pills.get('githubRepos').set(s.githubRepos);
-    for (const k of ['inProgress', 'merged', 'inReview', 'ready']) pills.get(`rules.${k}`).set(s.rules[k]);
+    for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) pills.get(`rules.${k}`).set(s.rules[k]);
     $('set-refresh').value = String(s.refreshMinutes);
     $('set-idle').checked = s.refreshOnIdle;
     $('set-rq-on').checked = s.reviewRemindDays > 0;
     $('set-rq-days').value = String(s.reviewRemindDays || 2);
     $('set-rq-days').disabled = !(s.reviewRemindDays > 0);
+    $('set-approvals').value = String(s.approvalsNeeded || 1);
     pills.get('skipPrLabels').set(s.skipPrLabels || []);
     paintReviewLog(r.reviewLog);
     $('set-develop').value = s.rules.developBranch;
@@ -2638,10 +2544,11 @@ export function createTasks(ctx) {
     s.finishedStatuses = pills.get('finishedStatuses').get(peek);
     s.githubRepos = pills.get('githubRepos').get(peek);
     s.githubLogin = $setGhLogin.value;
-    for (const k of ['inProgress', 'merged', 'inReview', 'ready']) s.rules[k] = pills.get(`rules.${k}`).get(peek);
+    for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) s.rules[k] = pills.get(`rules.${k}`).get(peek);
     s.refreshMinutes = Number($('set-refresh').value);
     s.refreshOnIdle = $('set-idle').checked;
     s.reviewRemindDays = $('set-rq-on').checked ? Number($('set-rq-days').value) || 2 : 0;
+    s.approvalsNeeded = Math.min(5, Math.max(1, Math.round(Number($('set-approvals').value) || 1)));
     s.skipPrLabels = pills.get('skipPrLabels').get(peek);
     s.rules.developBranch = $('set-develop').value.trim();
     s.rules.masterBranch = $('set-master').value.trim();

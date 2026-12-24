@@ -92,3 +92,4 @@ export {
   worstState, commitOf, keyDates, ancestorsIn, runOf, matchesWorkflow, workflowsOf, envCell, prodCell, droppedKeys, branchRef, deployReader,
   DEPLOY_STATES, MAX_COMMITS, LOST_KEEP_DAYS,
 } from './deploys.js';
+export { taskProgress, attachProgress, approvalCount, approvedEnough, envRoles } from './progress.js';
