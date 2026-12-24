@@ -157,6 +157,15 @@ test('a reset found at the first read is not announced when it is old; finished 
   assert.equal(data.tasks['ABC-9'].deploy.step, null);
   assert.deepEqual(events, [], 'a day-old reset seen for the first time is shown, not notified');
   assert.equal(data.deploys.resets[0].by, 'lead');
+  // In progress: tested on DEV by its author, so merging it again is a step too; another status is not.
+  const st = normalizeSettings({ ...settings, rules: { ...settings.rules, inProgress: ['In Progress'] } });
+  const byStatus = (status) => {
+    const d = { actionable: 0, tasks: { 'ABC-1': task('ABC-1', { issue: { status } }) } };
+    s.attach(d, st);
+    return d.tasks['ABC-1'].deploy.step;
+  };
+  assert.equal(byStatus('In Progress').id, 'remerge');
+  assert.equal(byStatus('To Do'), null);
 });
 
 test('a branch stacked on another task\'s: its PR head on the branch counts', async () => {

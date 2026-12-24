@@ -232,10 +232,14 @@ export function createDeployService(deps = {}) {
     return v;
   }
 
-  /** "In review" for the "merge it again" step: not finished, and in a testing status when those are set. */
+  /**
+   * Can the work be tested where it was, for the "merge it again" step: not
+   * finished, and in progress (the user tests it on DEV), merged or in review
+   * when those statuses are set.
+   */
   function testing(t, settings) {
     if (t.finished) return false;
-    const list = [...settings.rules.merged, ...settings.rules.inReview].map((x) => x.toLowerCase());
+    const list = [...settings.rules.inProgress, ...settings.rules.merged, ...settings.rules.inReview].map((x) => x.toLowerCase());
     const status = t.issue && t.issue.status ? t.issue.status.toLowerCase() : null;
     return !status || !list.length || list.includes(status);
   }
