@@ -257,6 +257,11 @@ test('HTTP: /api/deploys/refresh, and "merge it again" only for a branch the tas
     assert.equal(r.body.error, null);
     const tasks = (await api('/api/tasks')).body;
     assert.equal(tasks.tasks['ABC-1'].deploy.cells[0].state, 'gone');
+    // The progress bar has it too: its "merge it again" step is the thing to do now.
+    const pg = tasks.tasks['ABC-1'].progress;
+    assert.deepEqual(pg.phases.map((x) => x.id), ['dev', 'stg', 'pr', 'prod']);
+    assert.equal(pg.items[0].id, 'remerge');
+    assert.equal(pg.items[0].src, 'deploy');
     const open = (command) => api('/api/open', { method: 'POST', body: { id, command, dryRun: true, terminal: 'powershell' } });
     let o = await open({ kind: 'rule', id: 'remerge', key: 'ABC-1' });
     assert.equal(o.status, 200);

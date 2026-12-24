@@ -29,7 +29,8 @@ packages/
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
-                         update check (update.js)
+                         update check (update.js),
+                         where a task is: DEV / STG / PR / PROD (progress.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
@@ -38,7 +39,9 @@ packages/
                          plan.js = Today's plan popup + filter;
                          activity.js = GitHub activity bell + popup;
                          staging.js = staging sheet chip, popup, dialogs;
-                         deploys.js = DEV / STG / PROD line, popup, filter;
+                         deploys.js = deploy details popup, filter;
+                         progress.js = a task's progress bar, the line
+                         under it, its popup;
                          cardView.js = Task settings › Cards (parts of a card shown);
                          settingsTabs.js = the tabs of Task settings;
                          startup.js = the desktop app's start screen
@@ -453,15 +456,8 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
 - **PRs after a PR command:** when a task's conversation goes busy → idle
   (`?refresh=KEY`), the open PRs alone are read again (≤ every 20s); one no
   longer open (merged / closed) → everything. Was: up to `refreshMinutes`.
-- **The PR chip and the STG chip share one line (≤ 600px, `.sum-line`).**
-  The STG chip keeps its size (no tester on it: tooltip and popup have it);
-  the PR chip gives way. Its parts sit in `.pts`, a wrapping box one line
-  high: a part that doesn't fit wraps out of sight **whole**, from the end,
-  so they are ordered by what matters (to answer, dismissed, approved,
-  waits, then draft, merged) and the tooltip has them all. Measured with the
-  longest texts: one line at 464 (the widget), 480, 400 and 320px.
-- **PR details (≤ 600px):** the one PR chip of a narrow list (widget card,
-  pinned window) is a button → a popup (`togglePrPop`, the menu pattern +
+- **PR details:** opened from the progress popup's PR phase (the PR chips
+  are gone: see "Where a task is") → a popup (the menu pattern +
   `fitMenu`): per open PR its state, approvers (those from before the last
   push on a muted line), dismissals, **every comment**, requests made +
   **Asked again**; merged / closed folded. Built with DOM nodes only:
@@ -700,7 +696,7 @@ posts the list. Verified on a real 20-ticket list:
 
 What other people did on the user's PRs, and on the PRs they reviewed: a
 bell in the header (count = unread), its popup (All / My PRs / PRs I
-reviewed), a blue dot on the PR chips with something unread, and Windows
+reviewed), a blue dot on the progress bar's PR phase with something unread, and Windows
 notifications from the desktop app. Kinds (`ACTIVITY_KINDS`): comment,
 approve (+ dismissed), merge (into `masterBranch` → notification; other
 bases only listed), resolve (a thread of mine on a PR I reviewed, or a
@@ -762,7 +758,7 @@ actions, PRs with a `skipPrLabels` label. Verified on real data:
 
 An Excel workbook a team shares on OneDrive / SharePoint, where branches
 queue for a staging deploy: one row per repo of a ticket. csm shows each
-task's rows (STG chip + popup), says what to do next, and changes the user's
+task's rows (in the progress popup's STG phase), says what to do next, and changes the user's
 own rows after they confirm. Off until Task settings › Staging has a workbook
 and a name. **Its address, its sheet name and people's names are never in the
 repo.** Verified on a real shared workbook (~350 rows, many editors):
@@ -837,8 +833,8 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
 
 ## Deploys (`core/deploys.js`, `agent/src/deployService.js`, `ui/public/deploys.js`)
 
-Where each task's work is deployed: a line under the PR / STG chips
-(`[layers] DEV ✓ 10:48 · STG ✓ 09:52 · PROD not yet`), a details popup, a
+Where each task's work is deployed: the Deployed steps of the progress bar
+(the line under the PR / STG chips it replaced), a details popup, a
 **Deployed** filter, the same strip in Today's plan, and **Copy status** (popup
 and plan) for a report. Task settings › Deploys: ≤ 4 environments, each a name,
 a branch and the workflow names whose runs deploy it (prefixes); empty = off.
@@ -1119,6 +1115,62 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   ever `showInactive`), and stub `Menu.buildFromTemplate` to inspect / click
   the menu instead of popping a real one.
 
+## Where a task is (`core/progress.js`, `ui/public/progress.js`)
+
+A task card said the same things in four places (PR chips, STG chip, deploy
+line, next step) and still did not say where the task was. Now one bar:
+four phases **DEV › STG › PR › PROD**, a tick per step, and ONE line under
+it — the most pressing thing to do (with its button) or what it waits for.
+A click on the bar opens every step. Those four parts are gone from the
+card and from Task settings › Cards. Verified on 16 real open tasks: every
+one landed in the phase the user put it in by hand; a 464px card went
+341px → 226px.
+- **Steps:** DEV Investigate · Code · On DEV · Tested on DEV; STG On
+  staging · Deployed · QA asked · QA passed; PR Ready for review · Comments
+  answered · Approved N of N; PROD Merged · Deployed · QA asked (PROD) ·
+  Done. Tick states `ok` / `cur` (blue) / `x` (red) / `w` (amber: needs you
+  in a later phase, e.g. review comments while QA tests) / `skip` (striped:
+  no DEV round) / not yet.
+- **The phase follows the Jira status** (`rules.inProgress` → DEV,
+  `inReview` → STG, `ready` → PR, PR to the release branch merged or
+  `rules.released` → PROD, finished → done; no status → guessed from what
+  was merged). **Steps follow GitHub, the sheet and the deploys.** Real
+  flow: tickets skip the DEV round (straight to staging), so a step with no
+  sign is `skip`, not a bar stuck at DEV. "Selected" in the sheet is not on
+  staging yet (it waits for a batch); In Batch / merged into staging is.
+- **Environments by role** (`envRoles`): Task settings › Deploys' env on
+  the first branch = DEV, on the release branch = PROD, the first other =
+  STG. Their names label the phases.
+- **Approvals:** `approvalsNeeded` (Task settings › GitHub, 1–5, default 1)
+  per PR to the release branch, counted from `approvedBy` (people whose
+  latest review approves). A team can ask for 2 where the repo rule asks
+  for 1, so `reviewDecision` alone only counts when 1 is needed. Shown per
+  PR: `api #12 1/2 · web #7 2/2`.
+- **Items, most pressing first** (kind `bad` › `action` › `remind` ›
+  `wait`, the current phase first): the existing steps (`nextStep`, the
+  sheet's `stagingStep`, the deploys' `remerge`) get a phase, a short line
+  (≤ ~45 chars) and a short button label (Answer, Ask review, Open PR,
+  Merge again…); progress adds its own (deploy failed → Open run, removed
+  by a reset, waiting for review 1 of 2, ask QA to check PROD…). The card
+  shows the first; a phase with something to do that is not the current
+  one gets an amber count; the popup lists them all. Buttons run what they
+  ran before (`runStep` in the conversation that did the work, the sheet's
+  dialogs); the full command shows only ≥ 601px and in the tooltip.
+- **Popup:** each phase with its steps and their notes; the STG phase holds
+  the staging sheet's rows and buttons (`staging.sheet`: Refresh, Open the
+  workbook, Add…, Not needed); the PR phase links to the PR details and the
+  foot to the deploy details (with Copy status) — each opens in place of
+  this popup under the same bar. Unread GitHub activity = the blue dot on
+  the PR phase.
+- **GitHub not read yet** (start-up): `progress.pending`, the bar greyed
+  and no line — "no PR yet" is not known then.
+- **Group by phase** (Cards › List, default on): the active tasks under
+  DEV / STG / PR / PROD headings ("STG · 6 tasks · 2 need you"); off = the
+  old order. A re-render, not a class.
+- Pure and tested (`core/test/progress.test.js`); attached last in
+  `/api/tasks` (after the sheet and the deploys), not for the floating
+  button's summary.
+
 ## Show on cards (`ui/public/cardView.js`, Task settings › Cards)
 
 A task card had grown to ~10 lines (related tickets, summary, PR + STG chips,
@@ -1126,6 +1178,9 @@ via, deploys, next step, then per conversation folder, branch, time, id,
 title source, last prompt, "linked by you"). Task settings › **Cards** picks
 which parts show: presets **Full / Compact / Minimal** or part by part. (An
 eye button in the filter bar came first: dropped, it looked out of place.)
+The PR / STG / via / deploy / next-step parts went with the progress bar
+(always shown); a choice saved for them is dropped (`normalizeCard`), so an
+old Compact is still Compact. Cards › List › **Group by phase** is here too.
 - **Per window kind, in localStorage:** the widget (`csm-card-view:widget`)
   starts Compact, the browser (`csm-card-view`) Full. Not in the settings
   file (`TAB_SETTINGS.cards` is empty), but it waits for the dialog's Save
@@ -1140,16 +1195,12 @@ eye button in the filter bar came first: dropped, it looked out of place.)
   Snippets are fixed strings of ours (`<template>`), never data. A test
   keeps every part in the sample and only made-up keys in it.
 - **Classes on `.cv-root`** (`#list` and the sample), not a re-render:
-  `cv-h-<part>` hides, `cv-n-<part>` ("Needs me", PRs / STG / Deploys /
-  Next step only) shows the part only when it carries `.cv-needs`, set where
-  it is built: an open PR with comments to answer / changes asked / approval
-  dismissed (`needsYou`), a sheet step that is not just "wait"
-  (`staging.needs`), a deploy cell `gone` or `fail`. Next step › Needs me
-  hides only `.next.wait` (info steps, "QA is testing…"). `render()` =
+  `cv-h-<part>` hides. (`cv-n-<part>`, "Needs me", went with the parts the
+  progress bar replaced; no part has it now.) `render()` =
   `renderList()` + `cardView.apply`. Only `cv-h-*` / `cv-n-*` are swapped
   on a repaint: stripping every `cv-*` once took `cv-sample` off the sample.
 - **`tidy`** then marks `.cv-empty` the boxes whose children are all hidden
-  (`.sum-line`, `.task-prs`, `.chip-wrap`, `.task-info`), innermost
+  (`.chip-wrap`, `.task-info`), innermost
   first, or an empty PR line / info block kept its margin.
 - Key, Jira status, live badge and the open button always show. Folder is
   hidden only inside task groups (Recent needs it). "How it was filed" hides

@@ -1,0 +1,564 @@
+/**
+ * Where a task is, as four phases of a few steps each — DEV, STG, PR, PROD —
+ * and the one thing to do now. Replaces the PR chips, the STG chip, the
+ * deploy line and the next step on a task card: they said the same things
+ * in four places, and the card grew to ten lines.
+ *
+ * The phase follows the Jira status (In progress → In review → Ready for
+ * prod → released → done); the steps inside it follow GitHub, the staging
+ * sheet and the deploys, so a step that was skipped (no DEV round) is shown
+ * skipped instead of holding the bar back. Pure: built from what /api/tasks
+ * already has (agent/src/server.js calls it after the sheet and the deploys
+ * are attached); the page draws it (ui/public/progress.js).
+ */
+
+import { taskRepos } from './stagingSheet.js';
+
+/**
+ * @typedef {'ok'|'cur'|'x'|'w'|'skip'|''} StepState
+ *   ok = done, cur = now, x = failed / blocked, w = needs you early (a later
+ *   phase), skip = skipped, '' = not yet
+ * @typedef {{ t?: string, b?: boolean, code?: boolean, at?: number }} Seg  text, bold, code, or a time (the page formats it)
+ * @typedef {{ id: string, label: string, st: StepState, note: Seg[], sub?: string }} Step
+ * @typedef {{ id: 'dev'|'stg'|'pr'|'prod', name: string, state: 'done'|'cur'|'todo', bad: boolean, flag: number,
+ *   steps: Step[], gate: { label: string, done: boolean } }} Phase
+ * @typedef {Object} Item  something to do or to know, most pressing first
+ * @property {'dev'|'stg'|'pr'|'prod'} phase
+ * @property {'next'|'staging'|'deploy'|'own'} src  where its button's action lives
+ * @property {string} id
+ * @property {'bad'|'action'|'remind'|'wait'} kind
+ * @property {Seg[]} short   one line (the card)
+ * @property {Seg[]} [text]  the whole sentence (tooltip, details)
+ * @property {string} [label] its button
+ * @property {string} [url]  an https link instead of a button action
+ * @typedef {{ phase: 'dev'|'stg'|'pr'|'prod'|'done', phases: Phase[], items: Item[], pending?: boolean }} Progress
+ *   pending = GitHub not read yet: the steps are not known
+ */
+
+const lc = (s) => String(s || '').toLowerCase();
+const isIn = (status, list) => !!status && (list || []).some((x) => lc(x) === lc(status));
+const prName = (p) => `${String(p.repo || '').split('/').pop()} #${p.number}`;
+const answers = (p) => (p.unresolved || 0) + ((p.toAnswer && p.toAnswer.length) || 0);
+const KIND_RANK = { bad: 0, action: 1, remind: 2, wait: 3 };
+const PHASE_IDS = ['dev', 'stg', 'pr', 'prod'];
+
+/**
+ * How many approvals a PR has that count: the people whose latest review
+ * approves it (GitHub's own count). A team may ask for more than the repo
+ * rule does (`approvalsNeeded`), so `reviewDecision` alone is not enough.
+ * @param {any} p
+ */
+export function approvalCount(p) {
+  return (p && Array.isArray(p.approvedBy) ? p.approvedBy.length : 0);
+}
+
+/**
+ * Is a PR approved by enough people? With one approval needed, GitHub's own
+ * decision counts too (a repo rule may need no named approver).
+ * @param {any} p @param {number} need
+ */
+export function approvedEnough(p, need = 1) {
+  const n = Number.isFinite(need) && need > 0 ? need : 1;
+  if (approvalCount(p) >= n) return true;
+  return n <= 1 && p && p.reviewDecision === 'APPROVED';
+}
+
+/**
+ * The environments of Task settings › Deploys by role: the one built from
+ * the first branch (develop), the release one, and the staging one (the
+ * first other). Names default to DEV / STG / PROD.
+ * @param {{ name: string, branch: string }[]} envs
+ * @param {{ developBranch: string, masterBranch: string }} rules
+ */
+export function envRoles(envs, rules) {
+  const list = Array.isArray(envs) ? envs : [];
+  const dev = list.find((e) => e.branch === rules.developBranch) || null;
+  const prod = list.find((e) => e.branch === rules.masterBranch) || null;
+  const stg = list.find((e) => e !== dev && e !== prod) || null;
+  return {
+    dev, stg, prod,
+    names: { dev: dev ? dev.name : 'DEV', stg: stg ? stg.name : 'STG', prod: prod ? prod.name : 'PROD' },
+    stageBranches: list.filter((e) => e !== dev && e !== prod).map((e) => e.branch),
+  };
+}
+
+/**
+ * Where the Jira status puts a task: 0 to do, 1 in progress, 2 QA testing,
+ * 3 ready to release, 4 released (deployed, not closed yet), 5 done;
+ * null = no status known (no Jira).
+ */
+function statusRank(status, rules, finished) {
+  if (!status) return null;
+  if (isIn(status, rules.released)) return 4;
+  if (finished) return 5;
+  if (isIn(status, rules.ready)) return 3;
+  if (isIn(status, rules.inReview)) return 2;
+  if (isIn(status, rules.inProgress) || isIn(status, rules.merged)) return 1;
+  return 0;
+}
+
+/**
+ * @param {Object} t   a task of /api/tasks with its sheet and deploys attached
+ * @param {string|null} t.status      Jira status
+ * @param {boolean} t.finished
+ * @param {any[]} t.prs
+ * @param {boolean} [t.hasBranch]      a conversation of it worked on its branch / worktree
+ * @param {any} [t.next]               nextStep()
+ * @param {any} [t.staging]            { rows, step, missing, skip }
+ * @param {any} [t.deploy]             { cells, step }
+ * @param {Object} rules               settings.rules (+ released)
+ * @param {{ envs?: { name: string, branch: string }[], approvalsNeeded?: number, skipLabels?: string[] }} [o]
+ * @returns {Progress}
+ */
+export function taskProgress(t, rules, o = {}) {
+  const prs = Array.isArray(t.prs) ? t.prs : [];
+  const master = rules.masterBranch;
+  const develop = rules.developBranch;
+  const need = Number.isFinite(o.approvalsNeeded) && o.approvalsNeeded > 0 ? o.approvalsNeeded : 1;
+  const roles = envRoles(o.envs, rules);
+  const N = roles.names;
+  const skipSet = new Set((o.skipLabels || []).map(lc));
+  const skipped = (p) => (p.labels || []).some((l) => skipSet.has(lc(l)));
+
+  const real = prs.filter((p) => p.state !== 'CLOSED' && !p.via);
+  const toMaster = real.filter((p) => p.base === master);
+  const openMaster = toMaster.filter((p) => p.state === 'OPEN');
+  const masterMerged = toMaster.length > 0 && toMaster.every((p) => p.state === 'MERGED');
+  const toDev = develop !== master ? real.filter((p) => p.base === develop) : [];
+  const devMerged = toDev.filter((p) => p.state === 'MERGED');
+  const repos = taskRepos(real, rules, { stageBranches: roles.stageBranches });
+  const staged = repos.filter((r) => r.stagedAt);
+  const stagedAt = staged.length ? Math.max(...staged.map((r) => r.stagedAt)) : null;
+
+  const cells = (t.deploy && t.deploy.cells) || [];
+  const cellOf = (env) => (env ? cells.find((c) => c.branch === env.branch) || null : null);
+  const devCell = cellOf(roles.dev);
+  const stgCell = cellOf(roles.stg);
+  const prodCell = cellOf(roles.prod);
+  const cs = (c) => (c ? c.state : 'none');
+
+  const sheet = t.staging || null;
+  const rows = (sheet && sheet.rows) || [];
+  const rowKinds = new Set(rows.map((r) => r.kind));
+  const tester = (rows.find((r) => r.tester) || {}).tester || '';
+
+  const r = statusRank(t.status, rules, !!t.finished);
+  // In the staging branch (merged there, or the sheet says it is in a batch);
+  // "Selected" in the sheet only means it waits for one.
+  const stgMerged = !!stagedAt || ['on', 'run', 'wait', 'fail', 'gone'].includes(cs(stgCell)) || rows.some((x) => ['batch', 'passed', 'failed'].includes(x.kind));
+  const onStg = stgMerged || rows.some((x) => x.kind === 'selected');
+  let phase;
+  if (r === 5) phase = 'done';
+  else if (r === 4 || masterMerged) phase = 'prod';
+  else if (r === 3) phase = 'pr';
+  else if (r === 2) phase = 'stg';
+  else if (r === null) phase = onStg ? 'stg' : 'dev';
+  else phase = 'dev';
+  const at = (p) => PHASE_IDS.indexOf(p);
+  const past = (p) => phase === 'done' || at(phase) > at(p);
+
+  /** @type {Item[]} */
+  const items = [];
+  const add = (it) => items.push(it);
+
+  // ------------------------------------------------------------- DEV
+  const code = !!t.hasBranch || real.length > 0;
+  const dev = [];
+  {
+    const s1 = { id: 'investigate', label: 'Investigate', st: '', note: [] };
+    const s2 = { id: 'code', label: 'Code', st: '', note: [] };
+    const s3 = { id: 'onDev', label: `On ${N.dev}`, st: '', note: [] };
+    const s4 = { id: 'tested', label: `Tested on ${N.dev}`, st: '', note: [] };
+    s1.st = code || past('dev') ? 'ok' : phase === 'dev' ? 'cur' : '';
+    if (s1.st === 'cur') { s1.sub = 'Investigate'; s1.note = [{ t: 'No branch or PR of it yet' }]; }
+    const merged = devMerged.length > 0;
+    const openDev = toDev.filter((p) => p.state === 'OPEN');
+    if (merged) s2.note = [{ t: devMerged.map(prName).join(' · ') }, { t: ` → ${develop}` }];
+    else if (openDev.length) s2.note = [{ t: `${openDev.map(prName).join(' · ')} → ${develop}, open` }];
+    else if (real.length) s2.note = [{ t: real.filter((p) => p.state === 'OPEN').map(prName).join(' · ') || 'PRs' }];
+    s2.st = merged || past('dev') ? 'ok' : phase === 'dev' && code ? 'cur' : '';
+    if (s2.st === 'cur') s2.sub = 'Code';
+    const dc = cs(devCell);
+    if (!roles.dev) {
+      s3.st = merged ? 'ok' : past('dev') ? 'skip' : '';
+    } else if (dc === 'on' || dc === 'master') {
+      s3.st = 'ok';
+      if (devCell.at) s3.note = [{ t: `On ${N.dev}` }, { at: devCell.at }];
+    } else if (dc === 'gone') {
+      // Past DEV it only matters while "merge it again" is asked for.
+      const g = (devCell.repos || []).find((x) => x.lost);
+      const again = !!(t.deploy && t.deploy.step && t.deploy.step.branch === devCell.branch);
+      s3.st = past('dev') && !again ? 'ok' : 'x';
+      s3.note = [{ t: 'Removed by a reset' }, ...(g && g.lost.by ? [{ t: ` · ${g.lost.by}` }] : []), ...(g ? [{ at: g.lost.at }] : [])];
+      if (s3.st === 'x') s3.sub = 'Removed';
+    } else if (dc === 'fail') {
+      s3.st = past('dev') ? 'skip' : 'x';
+      s3.note = failNote(devCell);
+      if (s3.st === 'x') s3.sub = 'Deploy failed';
+    } else if (dc === 'run' || dc === 'wait') {
+      s3.st = past('dev') ? 'skip' : 'cur';
+      s3.note = [{ t: dc === 'run' ? 'Deploying' : 'Merged, not deployed yet' }];
+      if (s3.st === 'cur') s3.sub = 'Deploying';
+    } else {
+      s3.st = past('dev') ? 'skip' : '';
+    }
+    if (past('dev')) {
+      s4.st = s3.st === 'skip' ? 'skip' : 'ok';
+      const qa = (rules.inReview && rules.inReview[0]) || 'QA';
+      s4.note = [{ t: s4.st === 'skip' ? `Skipped · moved to ${qa}` : `Moved to ${qa}` }];
+      if (s3.st === 'skip' && !s3.note.length) s3.note = [{ t: 'Skipped' }];
+    } else if (phase === 'dev' && s3.st === 'ok') {
+      s4.st = 'cur';
+      s4.sub = 'Test it';
+    }
+    dev.push(s1, s2, s3, s4);
+
+    if (phase === 'dev') {
+      if (dc === 'gone' && !(t.deploy && t.deploy.step)) {
+        const g = (devCell.repos || []).find((x) => x.lost);
+        add({ phase: 'dev', src: 'own', id: 'devGone', kind: 'bad', short: [{ t: `Removed from ${N.dev}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])],
+          text: [{ t: `A reset of ${devCell.branch}${g && g.lost.by ? ` by ${g.lost.by}` : ''} took it out of ${N.dev}. Merge it again to test it there.` }] });
+      } else if (dc === 'fail') {
+        add(failItem('dev', devCell, N.dev));
+      } else if (s4.st === 'cur') {
+        add({ phase: 'dev', src: 'own', id: 'devTest', kind: 'wait', short: [{ t: `On ${N.dev}` }, ...(devCell && devCell.at ? [{ at: devCell.at }] : []), { t: ' · test it yourself' }] });
+      } else if (s3.st === 'cur') {
+        add({ phase: 'dev', src: 'own', id: 'devDeploying', kind: 'wait', short: [{ t: dc === 'run' ? `Deploying to ${N.dev}` : `Merged to ${develop}, not deployed yet` }] });
+      } else if (s2.st === 'cur') {
+        add({ phase: 'dev', src: 'own', id: 'coding', kind: 'wait', short: [{ t: openDev.length ? `PR to ${develop} open · ${openDev.map(prName).join(', ')}` : 'Coding' }] });
+      } else if (s1.st === 'cur') {
+        add({ phase: 'dev', src: 'own', id: 'investigating', kind: 'wait', short: [{ t: 'Investigating · no branch yet' }] });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- STG
+  const stg = [];
+  {
+    const s1 = { id: 'staged', label: `On ${N.stg === 'STG' ? 'staging' : N.stg}`, st: '', note: [] };
+    const s2 = { id: 'stgDeployed', label: 'Deployed', st: '', note: [] };
+    const s3 = { id: 'qaAsked', label: 'QA asked', st: '', note: [] };
+    const s4 = { id: 'qaPassed', label: 'QA passed', st: '', note: [] };
+    const sheetNote = rows.length ? [{ t: rows.map((x) => `${x.repo} ${x.status}${x.tester ? ` (${x.tester})` : ''}`).join(' · ') }] : [];
+    if (stgMerged) {
+      s1.st = 'ok';
+      const into = [...new Set(staged.map((x) => x.stagedInto).filter(Boolean))];
+      s1.note = [...(into.length ? [{ t: `Merged to ${into.join(', ')}` }, ...(stagedAt ? [{ at: stagedAt }] : [])] : []), ...(into.length && sheetNote.length ? [{ t: ' · ' }] : []), ...sheetNote];
+    } else if (past('stg')) {
+      s1.st = 'skip';
+      s1.note = [{ t: 'Skipped' }];
+    } else if (phase === 'stg') {
+      s1.st = 'cur';
+      s1.sub = rows.length ? rows[0].status : `Not on ${N.stg}`;
+      s1.note = sheetNote.length ? sheetNote : [{ t: 'No PR merged into staging yet' }];
+    }
+    const sc = cs(stgCell);
+    if (!roles.stg) {
+      s2.st = s1.st === 'ok' ? 'ok' : s1.st === 'skip' ? 'skip' : '';
+    } else if (sc === 'on') {
+      s2.st = 'ok';
+      if (stgCell.at) s2.note = [{ t: `On ${N.stg}` }, { at: stgCell.at }];
+    } else if (sc === 'fail') {
+      s2.st = past('stg') ? 'ok' : 'x';
+      s2.note = failNote(stgCell);
+      if (s2.st === 'x') s2.sub = 'Deploy failed';
+    } else if (sc === 'gone') {
+      const g = (stgCell.repos || []).find((x) => x.lost);
+      s2.st = past('stg') ? 'ok' : 'x';
+      s2.note = [{ t: 'Removed by a reset' }, ...(g && g.lost.by ? [{ t: ` · ${g.lost.by}` }] : []), ...(g ? [{ at: g.lost.at }] : [])];
+      if (s2.st === 'x') s2.sub = 'Removed';
+    } else if (sc === 'run' || sc === 'wait') {
+      s2.st = past('stg') ? 'ok' : 'cur';
+      s2.note = [{ t: sc === 'run' ? 'Deploying' : 'Merged, not deployed yet' }];
+      if (s2.st === 'cur') s2.sub = 'Deploying';
+    } else if (sc === 'in') {
+      // Merged, and no deploy workflow is set for it: nothing more to know.
+      s2.st = s1.st === 'ok' || past('stg') ? 'ok' : '';
+    } else if (phase === 'stg' && s1.st === 'ok') {
+      s2.st = 'cur';
+      s2.sub = `Not on ${N.stg}`;
+      s2.note = [{ t: `Not in ${stgCell ? stgCell.branch : 'the staging branch'} now` }];
+    } else {
+      s2.st = past('stg') ? (s1.st === 'skip' ? 'skip' : 'ok') : '';
+    }
+    const failed = rowKinds.has('failed');
+    if (past('stg')) {
+      s3.st = s1.st === 'skip' ? 'skip' : 'ok';
+      s4.st = s1.st === 'skip' ? 'skip' : 'ok';
+      s4.note = [{ t: rows.some((x) => x.kind === 'passed') ? `QA Passed${tester ? ` (${tester})` : ''}` : (rules.ready && rules.ready[0]) || 'Passed' }];
+    } else if (phase === 'stg' && s2.st === 'ok') {
+      // Who was asked and what they answered is in Jira's comments: not read
+      // here, so "asked" and "testing" are one step for now.
+      s3.st = 'ok';
+      s3.note = [{ t: tester ? `Tester: ${tester}` : 'QA tests on staging' }];
+      s4.st = failed ? 'x' : 'cur';
+      s4.sub = failed ? 'QA failed' : 'QA testing';
+      s4.note = failed ? [{ t: 'QA Failed in the staging sheet' }] : [{ t: tester ? `${tester} is testing` : 'QA is testing' }];
+    }
+    stg.push(s1, s2, s3, s4);
+
+    if (phase === 'stg') {
+      if (sc === 'fail') add(failItem('stg', stgCell, N.stg));
+      else if (sc === 'gone' && !(t.deploy && t.deploy.step)) {
+        const g = (stgCell.repos || []).find((x) => x.lost);
+        add({ phase: 'stg', src: 'own', id: 'stgGone', kind: 'bad', short: [{ t: `Removed from ${N.stg}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])] });
+      } else if (s4.st === 'cur') {
+        add({ phase: 'stg', src: 'own', id: 'qaTesting', kind: 'wait', short: [{ t: `On ${N.stg}` }, ...(stgCell && stgCell.at ? [{ at: stgCell.at }] : []), { t: ` · QA testing${tester ? ` (${tester})` : ''}` }] });
+      } else if (s2.st === 'cur') {
+        add({ phase: 'stg', src: 'own', id: 'stgDeploying', kind: 'wait',
+          short: [{ t: sc === 'run' ? `Deploying to ${N.stg}` : sc === 'wait' ? 'Merged to staging, not deployed yet' : `Not on ${N.stg} now` }] });
+      } else if (s1.st === 'cur') {
+        add({ phase: 'stg', src: 'own', id: 'notOnStg', kind: 'wait', short: [{ t: rows.length ? `In the staging sheet: ${rows.map((x) => x.status).join(', ')}` : `Not on ${N.stg} yet` }] });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------- PR
+  const pr = [];
+  const counted = openMaster.filter((p) => !skipped(p));
+  {
+    const s1 = { id: 'review', label: 'Ready for review', st: '', note: [] };
+    const s2 = { id: 'answered', label: 'Comments answered', st: '', note: [] };
+    const s3 = { id: 'approved', label: `Approved ${need} of ${need}`, st: '', note: [] };
+    const drafts = counted.filter((p) => p.isDraft);
+    const asked = (p) => (p.asks && p.asks.length) || p.lastOtherAt || approvalCount(p) > 0;
+    const blocking = counted.filter((p) => p.reviewDecision === 'CHANGES_REQUESTED' || answers(p) > 0);
+    if (masterMerged || past('pr')) {
+      s1.st = 'ok'; s2.st = 'ok'; s3.st = 'ok';
+      if (toMaster.length) s3.note = [{ t: `${toMaster.map(prName).join(' · ')} merged` }];
+    } else {
+      if (!toMaster.length) {
+        s1.note = [{ t: `No PR to ${master} yet` }];
+        s1.st = phase === 'pr' ? 'cur' : t.next && t.next.id === 'openPrMaster' ? 'w' : '';
+        if (s1.st === 'cur') s1.sub = 'No PR';
+      } else if (drafts.length) {
+        s1.note = [{ t: `${drafts.map(prName).join(' · ')} ${drafts.length === 1 ? 'is a draft' : 'are drafts'}` }, ...(phase === 'pr' ? [] : [{ t: `, until ${(rules.ready && rules.ready[0]) || 'ready'}` }])];
+        s1.st = phase === 'pr' ? 'cur' : '';
+        if (s1.st === 'cur') s1.sub = 'Draft';
+      } else if (counted.length && !counted.every(asked)) {
+        s1.note = [{ t: 'Out of draft, review not asked yet' }];
+        s1.st = phase === 'pr' ? 'cur' : '';
+        if (s1.st === 'cur') s1.sub = 'Ask review';
+      } else if (counted.length) {
+        s1.st = 'ok';
+        const last = Math.max(0, ...counted.flatMap((p) => (p.asks || []).map((a) => a.at)));
+        s1.note = [{ t: 'Out of draft' }, ...(last ? [{ t: ' · asked' }, { at: last }] : [])];
+      }
+      if (blocking.length) {
+        s2.st = phase === 'pr' ? 'x' : 'w';
+        const n = blocking.reduce((m, p) => m + answers(p), 0);
+        s2.note = [{ t: n ? `${n} to answer on ${blocking.map(prName).join(', ')}` : `Changes requested on ${blocking.map(prName).join(', ')}` }];
+        if (s2.st === 'x') s2.sub = 'Feedback';
+      } else if (s1.st === 'ok') {
+        s2.st = 'ok';
+        s2.note = [{ t: 'Nothing to answer' }];
+      }
+      if (counted.length) {
+        const per = counted.map((p) => `${prName(p)} ${approvalCount(p)}/${need}`);
+        s3.note = [{ t: per.join(' · ') }];
+        const all = counted.every((p) => approvedEnough(p, need));
+        if (all && s2.st !== 'x' && s2.st !== 'w') s3.st = 'ok';
+        else if (phase === 'pr' && s1.st === 'ok' && s2.st === 'ok') {
+          s3.st = 'cur';
+          const least = Math.min(...counted.map(approvalCount));
+          s3.sub = `Review ${least}/${need}`;
+        }
+        const dis = counted.find((p) => p.dismissed && p.dismissed.by && p.dismissed.by.length && !approvedEnough(p, need));
+        if (dis) s3.note = [...s3.note, { t: ` · approval of ${dis.dismissed.by.join(', ')} dismissed` }];
+      }
+    }
+    pr.push(s1, s2, s3);
+
+    if (phase === 'pr' && s3.st === 'cur') {
+      const least = Math.min(...counted.map(approvalCount));
+      const last = Math.max(0, ...counted.flatMap((p) => (p.asks || []).map((a) => a.at)));
+      add({ phase: 'pr', src: 'own', id: 'reviewWait', kind: 'wait', short: [{ t: `Waiting for review · ${least} of ${need} approval${need === 1 ? '' : 's'}` }, ...(last ? [{ t: ' · asked' }, { at: last }] : [])] });
+    } else if (phase === 'pr' && s3.st === 'ok') {
+      add({ phase: 'pr', src: 'own', id: 'approved', kind: 'wait', short: [{ t: `Approved · waiting for the merge into ${master}` }] });
+    }
+  }
+
+  // ------------------------------------------------------------ PROD
+  const prod = [];
+  {
+    const released = (rules.released && rules.released[0]) || '';
+    const s1 = { id: 'merged', label: 'Merged', st: '', note: [] };
+    const s2 = { id: 'prodDeployed', label: 'Deployed', st: '', note: [] };
+    const s3 = { id: 'prodAsked', label: `QA asked (${N.prod})`, st: '', note: [] };
+    const s4 = { id: 'done', label: 'Done', st: '', note: [] };
+    const mergedAt = masterMerged ? Math.max(0, ...toMaster.map((p) => p.closedAt || 0)) : 0;
+    if (masterMerged || r >= 4) {
+      s1.st = 'ok';
+      if (toMaster.length) s1.note = [{ t: toMaster.map(prName).join(' · ') }, ...(mergedAt ? [{ at: mergedAt }] : [])];
+    }
+    const pc = cs(prodCell);
+    if (phase === 'done') {
+      s1.st = 'ok'; s2.st = 'ok'; s3.st = 'ok'; s4.st = 'ok';
+      s4.note = [{ t: t.status || 'Done' }];
+    } else if (phase === 'prod') {
+      if (!roles.prod) s2.st = r >= 4 ? 'ok' : 'cur';
+      else if (pc === 'on') s2.st = 'ok';
+      else if (pc === 'fail') s2.st = 'x';
+      else s2.st = r >= 4 ? 'ok' : 'cur';
+      if (pc === 'on' && prodCell.at) s2.note = [{ t: `On ${N.prod}` }, { at: prodCell.at }];
+      else if (pc === 'fail') s2.note = failNote(prodCell);
+      else if (s2.st === 'cur') s2.note = [{ t: pc === 'run' ? 'Deploying' : 'Waiting for the release' }];
+      if (s2.st === 'cur') s2.sub = pc === 'run' ? 'Deploying' : 'Release';
+      if (s2.st === 'x') s2.sub = 'Deploy failed';
+      if (r >= 4) {
+        s3.st = 'ok';
+        s3.note = [{ t: t.status }];
+        s4.st = 'cur';
+        s4.sub = 'Closing';
+        s4.note = [{ t: 'QA checks it, then Done' }];
+      } else if (s2.st === 'ok') {
+        s3.st = 'cur';
+        s3.sub = 'Ask QA';
+        s3.note = [{ t: released ? `Move it to ${released} and ask QA to check ${N.prod}` : `Ask QA to check ${N.prod}` }];
+      }
+    }
+    prod.push(s1, s2, s3, s4);
+
+    if (phase === 'prod') {
+      if (pc === 'fail') add(failItem('prod', prodCell, N.prod));
+      else if (s4.st === 'cur') add({ phase: 'prod', src: 'own', id: 'closing', kind: 'wait', short: [{ t: `${t.status} · waiting for Done` }] });
+      else if (s3.st === 'cur') {
+        add({ phase: 'prod', src: 'own', id: 'prodAsk', kind: 'remind', short: [{ t: `On ${N.prod}` }, ...(prodCell && prodCell.at ? [{ at: prodCell.at }] : []), { t: released ? ` · move to ${released}, ask QA` : ' · ask QA to check it' }] });
+      } else if (s2.st === 'cur') {
+        add({ phase: 'prod', src: 'own', id: 'releaseWait', kind: 'wait', short: [{ t: pc === 'run' ? `Deploying to ${N.prod}` : `Merged · waiting for the ${N.prod} release` }] });
+      }
+    }
+  }
+
+  // ------------------------------------------- steps from the other parts
+  const n = t.next;
+  if (n && n.id !== 'qaTesting') add(nextItem(n, { counted, master, develop, need, phase }));
+  const ss = sheet && sheet.step;
+  if (ss) add(sheetItem(ss));
+  const ds = t.deploy && t.deploy.step;
+  if (ds) {
+    const c = cells.find((x) => x.branch === ds.branch);
+    const g = c && (c.repos || []).find((x) => x.lost);
+    add({ phase: ds.branch === develop ? 'dev' : 'stg', src: 'deploy', id: ds.id, kind: 'bad', label: 'Merge again',
+      short: [{ t: `Removed from ${ds.env || ds.branch}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])], text: ds.text });
+  }
+
+  const cur = phase === 'done' ? 'prod' : phase;
+  const order = (it) => KIND_RANK[it.kind] * 10 + (it.phase === cur ? 0 : 1);
+  items.sort((a, b) => order(a) - order(b));
+
+  const steps = { dev, stg, pr, prod };
+  // Closed: every step counts as done (what was skipped no longer matters).
+  if (phase === 'done') for (const list of Object.values(steps)) for (const x of list) { x.st = 'ok'; delete x.sub; }
+  const NAMES = { dev: N.dev, stg: N.stg, pr: 'PR', prod: N.prod };
+  const GATES = {
+    dev: (rules.inReview && rules.inReview[0]) || 'QA',
+    stg: (rules.ready && rules.ready[0]) || 'Ready',
+    pr: `Merged to ${master}`,
+    prod: rules.released && rules.released[0] ? `${rules.released[0]} → Done` : 'Done',
+  };
+  /** @type {Phase[]} */
+  const phases = PHASE_IDS.map((id) => {
+    const list = steps[id];
+    const done = phase === 'done' || past(id) || list.every((s) => s.st === 'ok' || s.st === 'skip');
+    // Something to do in another phase than the current one (answer a review
+    // while QA tests on staging): counted on that phase.
+    const flag = id === cur ? 0 : items.filter((it) => it.phase === id && it.kind !== 'wait').length;
+    return {
+      id,
+      name: NAMES[id],
+      state: id === cur && phase !== 'done' ? 'cur' : done ? 'done' : 'todo',
+      bad: list.some((s) => s.st === 'x'),
+      flag,
+      steps: list,
+      gate: { label: GATES[id], done: phase === 'done' || past(id) },
+    };
+  });
+  return { phase, phases, items };
+}
+
+function failNote(c) {
+  const f = (c.repos || []).map((x) => x.failing).find(Boolean);
+  return f ? [{ t: `Failed · ${f.name}` }, { at: f.at }] : [{ t: 'The deploy failed' }];
+}
+
+function failItem(phase, c, name) {
+  const x = (c.repos || []).find((y) => y.failing);
+  const f = x && x.failing;
+  return {
+    phase, src: 'own', id: `${phase}Fail`, kind: 'bad',
+    short: [{ t: `${name} deploy failed`, b: true }, ...(x ? [{ t: ` · ${String(x.repo).split('/').pop()}` }] : []), ...(f ? [{ t: ',' }, { at: f.at }] : [])],
+    text: f ? [{ t: `${f.name} failed${f.n > 1 ? ` ${f.n} times` : ''} on ${c.branch}.` }] : undefined,
+    ...(f && /^https:\/\/github\.com\//.test(f.url || '') ? { url: f.url, label: 'Open run' } : {}),
+  };
+}
+
+/** The next step of nextStep() as an item: its phase, a short line, a short button. */
+function nextItem(n, c) {
+  const one = (list) => (list.length === 1 ? prName(list[0]) : `${list.length} PRs`);
+  const base = { src: 'next', id: n.id, text: n.text };
+  switch (n.id) {
+    case 'feedback': {
+      const p = c.counted.find((x) => x.reviewDecision === 'CHANGES_REQUESTED' || answers(x) > 0) || {};
+      const k = answers(p);
+      return { ...base, phase: 'pr', kind: 'bad', label: 'Answer',
+        short: [{ t: k ? `${k} comment${k === 1 ? '' : 's'} to answer` : 'Changes requested', b: true }, ...(p.number ? [{ t: ` · ${prName(p)}` }] : [])] };
+    }
+    case 'prPost': {
+      const d = c.counted.filter((p) => p.isDraft);
+      return { ...base, phase: 'pr', kind: 'action', label: 'Ask review', short: [{ t: d.length ? one(d) : 'The PR', b: true }, { t: d.length > 1 ? ' still drafts' : ' still a draft' }] };
+    }
+    case 'askReview': return { ...base, phase: 'pr', kind: 'action', label: 'Ask review', short: [{ t: 'Out of draft · review not asked yet' }] };
+    case 'askAgain': {
+      const w = c.counted.filter((p) => p.asks && p.asks.length && !approvedEnough(p, c.need));
+      const last = Math.max(0, ...w.flatMap((p) => p.asks.map((a) => a.at)));
+      return { ...base, phase: 'pr', kind: 'remind', label: 'Ask again', short: [{ t: 'No review yet' }, ...(last ? [{ t: ' · asked' }, { at: last }] : [])] };
+    }
+    case 'reapprove': return { ...base, phase: 'pr', kind: 'remind', label: 'Ask again', short: [{ t: 'Approval dismissed', b: true }, { t: ' by a push' }] };
+    case 'openPrMaster': return { ...base, phase: 'pr', kind: 'action', label: 'Open PR', short: [{ t: 'No PR to ' }, { t: c.master, code: true }, { t: ' yet' }] };
+    case 'openPrDevelop': return { ...base, phase: 'dev', kind: 'action', label: 'Open PR', short: [{ t: 'No PR to ' }, { t: c.develop, code: true }, { t: ' yet' }] };
+    case 'cleanWorktree': return { ...base, phase: 'prod', kind: 'action', label: 'Clean up', short: [{ t: 'Worktree still on disk' }] };
+    default: return { ...base, phase: c.phase === 'done' ? 'prod' : c.phase, kind: n.kind === 'info' ? 'wait' : n.kind === 'remind' ? 'remind' : 'action', short: n.text };
+  }
+}
+
+/** The staging sheet's step as an item. */
+function sheetItem(s) {
+  const base = { phase: 'stg', src: 'staging', id: s.id, text: s.text, ...(s.label ? { label: s.label } : {}) };
+  switch (s.id) {
+    case 'stgFailed': return { ...base, kind: 'bad', short: [{ t: 'QA Failed', b: true }, { t: ' in the staging sheet' }] };
+    case 'stgClose': return { ...base, kind: 'remind', short: [{ t: 'Released · the sheet still says testing' }] };
+    case 'stgSelect': return { ...base, kind: 'action', short: [{ t: 'Pushed · take a staging slot' }] };
+    case 'stgPush': return { ...base, kind: 'wait', short: [{ t: 'Push it, then take a staging slot' }] };
+    case 'stgAdd': return { ...base, kind: 'action', short: [{ t: 'No row in the staging sheet yet' }] };
+    default: return { ...base, kind: s.kind === 'info' ? 'wait' : s.kind === 'remind' ? 'remind' : 'action', short: s.text };
+  }
+}
+
+/**
+ * Adds `progress` to every task of an /api/tasks answer (after the sheet and
+ * the deploys are attached: their steps are part of it).
+ * @param {{ tasks: Record<string, any> }} data
+ * @param {import('./settings.js').Settings} settings
+ */
+export function attachProgress(data, settings) {
+  const envs = settings.deploys && Array.isArray(settings.deploys.envs) ? settings.deploys.envs : [];
+  const o = { envs, approvalsNeeded: settings.approvalsNeeded, skipLabels: settings.skipPrLabels };
+  // GitHub is set up but was not read yet (just started): the PRs are not
+  // known, so no step can be told; the page shows the bar greyed.
+  const pending = !!(data.configured && data.configured.github && !(data.github && data.github.okAt));
+  for (const t of Object.values(data.tasks || {})) {
+    t.progress = taskProgress({
+      status: t.issue ? t.issue.status : null,
+      finished: !!t.finished,
+      prs: t.prs,
+      hasBranch: !!t.hasBranch || !!t.orphan,
+      next: t.next,
+      staging: t.staging,
+      deploy: t.deploy,
+    }, settings.rules, o);
+    if (pending) t.progress.pending = true;
+  }
+  data.approvalsNeeded = o.approvalsNeeded || 1;
+  return data;
+}

@@ -16,8 +16,10 @@ test('the widget starts Compact, the browser Full, each under its own key', () =
   assert.notEqual(cardStorageKey('widget'), cardStorageKey('web'));
 });
 
-test('normalizeCard keeps known parts and values only; "needs" only where it means something', () => {
-  assert.deepEqual(normalizeCard({ rel: 'hide', dep: 'needs', folder: 'needs', nope: 'hide', sum: 'show', id: 42 }, 'web'), { rel: 'hide', dep: 'needs' });
+test('normalizeCard keeps known parts and values only; parts the progress bar replaced are dropped', () => {
+  assert.deepEqual(normalizeCard({ rel: 'hide', dep: 'needs', prs: 'hide', folder: 'needs', nope: 'hide', sum: 'show', id: 42, phases: 'hide' }, 'web'), { rel: 'hide', phases: 'hide' });
+  // A Compact saved before the progress bar is still Compact.
+  assert.equal(presetOf(normalizeCard({ rel: 'hide', via: 'hide', dep: 'needs', next: 'needs', folder: 'hide', id: 'hide', src: 'hide', prompt: 'hide', linked: 'hide' }, 'widget')), 'compact');
   assert.deepEqual(normalizeCard(null, 'widget'), defaultCard('widget'));
   assert.deepEqual(normalizeCard([], 'web'), {});
   assert.deepEqual(normalizeCard('x', 'web'), {});
@@ -25,15 +27,16 @@ test('normalizeCard keeps known parts and values only; "needs" only where it mea
 });
 
 test('classes, presets and the count of parts not shown', () => {
-  const s = { rel: 'hide', next: 'needs' };
-  assert.deepEqual(cardClasses(s), ['cv-h-rel', 'cv-n-next']);
+  const s = { rel: 'hide', phases: 'hide' };
+  assert.deepEqual(cardClasses(s), ['cv-h-rel', 'cv-h-phases']);
   assert.equal(choiceOf(s, 'sum'), 'show');
   assert.equal(hiddenCount(s), 2);
   assert.equal(presetOf(s), null);
   assert.equal(presetOf({ ...CARD_PRESETS.minimal }), 'minimal');
   assert.deepEqual(Object.keys(PRESET_NAMES), Object.keys(CARD_PRESETS));
-  // Compact as approved: these hidden, deploys and next steps only when needed.
-  assert.deepEqual(CARD_PRESETS.compact, { rel: 'hide', via: 'hide', dep: 'needs', next: 'needs', folder: 'hide', id: 'hide', src: 'hide', prompt: 'hide', linked: 'hide' });
+  // Compact as approved (the PR / STG / deploy / next-step parts are the progress bar now, always shown).
+  assert.deepEqual(CARD_PRESETS.compact, { rel: 'hide', folder: 'hide', id: 'hide', src: 'hide', prompt: 'hide', linked: 'hide' });
+  for (const gone of ['prs', 'stg', 'via', 'dep', 'next']) assert.ok(!CARD_ITEMS.some((i) => i.id === gone), gone);
   // Every preset only uses known parts and values they allow.
   for (const p of Object.values(CARD_PRESETS)) assert.deepEqual(normalizeCard(p, 'web'), p);
 });
@@ -55,10 +58,12 @@ test('Task settings has the Cards tab; the filter bar has no button for it', () 
 test('the sample card has every part, and every part has its picture', () => {
   const card = sampleCard();
   const part = {
-    rel: 'class="rel-wrap"', sum: 'class="task-sum"', prs: 'data-cv="prs"', stg: 'data-cv="stg"', via: 'class="pr-via"',
-    dep: 'class="env-wrap"', next: 'class="next action cv-needs"', folder: 'class="folder"', branch: 'class="branch"',
+    rel: 'class="rel-wrap"', sum: 'class="task-sum"', folder: 'class="folder"', branch: 'class="branch"',
     when: 'class="when"', id: 'class="id"', src: 'class="src"', prompt: 'class="row-preview"', linked: 'class="key-src sure"',
+    phases: 'class="pg-sec"',
   };
+  // Where it is: always shown, so it is in the sample but has no choice.
+  assert.ok(card.includes('class="pg-bar"') && card.includes('class="next pg-now'));
   assert.deepEqual(Object.keys(part).sort(), CARD_ITEMS.map((i) => i.id).sort());
   for (const [id, cls] of Object.entries(part)) assert.ok(card.includes(cls), id);
   for (const it of CARD_ITEMS) {
@@ -72,7 +77,7 @@ test('the sample card has every part, and every part has its picture', () => {
     }
   }
   // Made-up data only: one key shape, no real names.
-  assert.deepEqual([...new Set(card.match(/\b[A-Z]{2,}-\d+\b/g))].sort(), ['ABC-118', 'ABC-120', 'ABC-123']);
+  assert.deepEqual([...new Set(card.match(/\b[A-Z]{2,}-\d+\b/g))].sort(), ['ABC-120', 'ABC-123']);
   assert.ok(!/<script|on[a-z]+=|href="http/i.test(card + CARD_ITEMS.map((i) => partHtml(i.id, 'needs')).join('')));
 });
 

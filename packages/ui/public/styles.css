@@ -2406,6 +2406,92 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .next.wait { color: var(--text-dim); background: var(--bg-elev); }
 .next.remind { background: color-mix(in srgb, var(--warn) 11%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
 .next.remind > .icon { color: var(--warn); }
+
+/* Where a task is (progress.js): a segment per phase (DEV / STG / PR / PROD),
+   a tick per step; the one thing to do now under it; every step in its popup. */
+.prog { position: relative; margin: 8px 0 0 21px; }
+.pg-bar { display: flex; gap: 8px; width: calc(100% + 14px); margin: 0 -7px; padding: 5px 7px 6px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pg-bar:hover, .pg-bar.open { background: var(--bg-row-hover); }
+.pg-bar.pending { opacity: .5; }
+.pg-bar.pending .pg-ticks i { animation: none; background: color-mix(in srgb, var(--text-dim) 26%, transparent); }
+.pg-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pg-seg { flex: 1 1 0; min-width: 0; display: grid; gap: 4px; }
+.pg-seg.cur { flex-grow: 1.7; }
+.pg-seg .pl { display: flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; line-height: 14px; color: var(--text-dim); white-space: nowrap; overflow: hidden; }
+.pg-seg .pl .icon { width: 11px; height: 11px; flex: none; }
+.pg-seg .pl .sub { font-size: 11px; font-weight: 600; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; }
+.pg-seg.done .pl { color: var(--ok-fg); }
+.pg-seg.cur .pl { color: var(--text); }
+.pg-seg.cur.bad .pl .sub { color: var(--err-fg); }
+.pg-seg .fl { flex: none; min-width: 15px; height: 14px; padding: 0 4px; border-radius: 999px; background: var(--warn); color: #1a1815; font-size: 10px; font-weight: 800; letter-spacing: 0; line-height: 14px; text-align: center; margin-left: 2px; }
+.pg-seg .gh-new { margin-left: 2px; }
+.pg-ticks { display: flex; gap: 2px; height: 5px; }
+.pg-ticks i { flex: 1; border-radius: 2px; background: color-mix(in srgb, var(--text-dim) 26%, transparent); }
+.pg-ticks i.ok { background: var(--ok); }
+.pg-ticks i.cur { background: var(--info); animation: pg-pulse 1.8s ease-in-out infinite; }
+.pg-ticks i.x { background: var(--err); }
+.pg-ticks i.w { background: var(--warn); }
+.pg-ticks i.skip { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ok) 65%, transparent) 0 2px, transparent 2px 4px); }
+@keyframes pg-pulse { 50% { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .pg-ticks i.cur { animation: none; } }
+.next.pg-now { margin-top: 5px; flex-wrap: nowrap; }
+.next.pg-now .txt { flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.next.pg-now .tm { color: var(--text-dim); }
+.next.pg-now .btn { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; }
+.next.pg-now .btn .icon { width: 12px; height: 12px; }
+.pr-pop.pg-pop { right: auto; width: 460px; max-width: 460px; max-height: min(80vh, 640px); padding: 0 0 4px; }
+.pg-pop > .pp-head { position: sticky; top: 0; z-index: 2; padding: 9px 12px 7px; background: var(--bg-elev); border-radius: var(--radius) var(--radius) 0 0; }
+.pg-pop .lg { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; white-space: nowrap; }
+.pg-pop .lg i { width: 10px; height: 4px; border-radius: 2px; display: inline-block; margin-left: 4px; }
+.pg-pop .lg i.ok { background: var(--ok); }
+.pg-pop .lg i.cur { background: var(--info); }
+.pg-pop .lg i.x { background: var(--err); }
+.pg-pop .lg i.skip { background: repeating-linear-gradient(135deg, var(--ok) 0 2px, transparent 2px 4px); }
+.pp-todo { padding: 2px 12px 8px; border-bottom: 1px solid var(--border); }
+.pp-todo .pp-sec { padding: 6px 0 0; }
+.pp-todo .next.pg-now { margin-left: 0; }
+.pp-ph { padding: 6px 12px 4px; }
+.pp-ph + .pp-ph { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.pp-ph.cur { background: color-mix(in srgb, var(--info) 7%, transparent); }
+.pp-hd { display: flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: .06em; color: var(--text-dim); margin-bottom: 2px; }
+.pp-hd b { color: var(--text); }
+.pp-hd .gt { margin-left: auto; letter-spacing: 0; font-size: 11.5px; display: inline-flex; align-items: center; gap: 3px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pp-hd .gt.ok { color: var(--ok-fg); }
+.pp-hd .gt .icon { width: 12px; height: 12px; flex: none; }
+.pp-st { display: grid; grid-template-columns: 16px 118px minmax(0, 1fr); gap: 6px; align-items: start; padding: 2px 0; }
+.pp-st .ic { width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--text-dim) 50%, transparent); display: grid; place-items: center; box-sizing: border-box; }
+.pp-st .ic .icon { width: 10px; height: 10px; }
+.pp-st.ok .ic { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+.pp-st.x .ic { background: var(--err); border-color: var(--err); color: #fff; }
+.pp-st.cur .ic { border: 2px solid var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 22%, transparent); }
+.pp-st.w .ic { border: 2px solid var(--warn); }
+.pp-st.skip .ic { border-style: dashed; border-color: var(--ok); }
+.pp-st .nm { color: var(--text-dim); }
+.pp-st.ok .nm, .pp-st.w .nm { color: var(--text); }
+.pp-st.cur .nm { color: var(--text); font-weight: 600; }
+.pp-st.skip .nm { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-dim) 50%, transparent); }
+.pp-st.x .nm, .pp-st.x .nt { color: var(--err-fg); }
+.pp-st .nt { color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; }
+.pp-st .nt code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+.pp-x { margin: 4px 0 4px 22px; padding: 6px 8px; border-radius: 8px; background: color-mix(in srgb, var(--text-dim) 9%, transparent); }
+.pp-xh { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.pp-xh .icon { width: 13px; height: 13px; flex: none; }
+.pp-xh .tm { font-weight: 400; }
+.pp-xh .grow { flex: 1; }
+.stg-x .pp-pr { padding: 6px 0 4px; }
+.stg-x .pp-pr + .pp-pr { border-top-color: color-mix(in srgb, var(--border) 60%, transparent); }
+.stg-x .pp-line { padding-left: 0; }
+.stg-x .sg-acts { margin-left: 0; }
+.lnk { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; color: var(--accent-fg); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; white-space: nowrap; }
+.lnk:hover { text-decoration: underline; }
+.lnk:disabled { opacity: .6; cursor: default; }
+.lnk .icon { width: 13px; height: 13px; flex: none; }
+.pg-pop > .pp-foot { margin-top: 4px; padding: 7px 12px 3px; }
+/* Tasks grouped by phase */
+.pg-sec { display: flex; align-items: baseline; gap: 8px; margin: 16px 2px 6px; font-size: 12px; color: var(--text-dim); }
+.pg-sec b { font-size: 12px; letter-spacing: .08em; color: var(--text); }
+.pg-sec .nd { color: var(--err-fg); font-weight: 600; }
+.pg-sec .line { flex: 1; height: 1px; background: var(--border); align-self: center; }
 .task-folded {
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 22px;
   border: 1px dashed var(--border); border-radius: var(--radius); color: var(--dim-2); font-size: 13px;
@@ -2432,6 +2518,11 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
   .next { margin-left: 0; padding: 6px 8px; font-size: 12px; flex-wrap: wrap; row-gap: 6px; }
   .next .txt { flex: 1 1 calc(100% - 60px); }
   .next .btn { margin-left: auto; }
+  .prog { margin-left: 0; }
+  .next.pg-now { flex-wrap: nowrap; }
+  .next.pg-now .txt { flex: 1 1 auto; }
+  .next.pg-now .btn .mono { display: none; }
+  .pp-st { grid-template-columns: 16px 104px minmax(0, 1fr); }
   .task-folded { padding: 10px 12px; }
   .topbar .sync { display: none; }                        /* the gear's tooltip has the time */
   .topbar .actions { flex-wrap: wrap; justify-content: flex-end; }
@@ -3161,7 +3252,7 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .gh-ev .acts .btn .icon { width: 12px; height: 12px; flex: none; }
 .gh-pop .gp-foot { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 10px; border-top: 1px solid var(--border); color: var(--dim-2); font-size: 11.5px; }
 .gh-pop .gp-foot .err { color: var(--err-fg); }
-.pr-chip .gh-new, .pr-sum .gh-new { width: 7px; height: 7px; border-radius: 50%; background: var(--info); margin-left: 4px; flex: none; }
+.pr-chip .gh-new, .pr-sum .gh-new, .pg-seg .gh-new { width: 7px; height: 7px; border-radius: 50%; background: var(--info); margin-left: 4px; flex: none; }
 /* Task settings › GitHub activity & notifications */
 .nt-table { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 12.5px; }
 .nt-table th { text-align: left; font-weight: 600; font-size: 11px; color: var(--dim-2); padding: 4px 6px; border-bottom: 1px solid var(--border); }
@@ -3260,20 +3351,12 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 
 /* ------------------------------------------------------------ Show on cards
    cardView.js: classes on the list (and on the sample card of Task settings ›
-   Cards) hide a part (cv-h-<id>) or show it only while it needs the user
-   (cv-n-<id>; the part has .cv-needs then). */
+   Cards) hide a part (cv-h-<id>). "Group by phase" off is a re-render
+   (tasks.js); its rule only hides headings left in a sample. */
 .cv-empty,
 .cv-root.cv-h-rel .rel-wrap,
 .cv-root.cv-h-sum .task-sum,
-.cv-root.cv-h-prs [data-cv="prs"],
-.cv-root.cv-n-prs [data-cv="prs"]:not(.cv-needs),
-.cv-root.cv-h-stg [data-cv="stg"],
-.cv-root.cv-n-stg [data-cv="stg"]:not(.cv-needs),
-.cv-root.cv-h-via .pr-via,
-.cv-root.cv-h-dep .env-wrap,
-.cv-root.cv-n-dep .env-wrap:not(.cv-needs),
-.cv-root.cv-h-next .task-info > .next,
-.cv-root.cv-n-next .task-info > .next.wait,
+.cv-root.cv-h-phases .pg-sec,
 .cv-root.cv-h-folder .task-group .row-meta .folder,
 .cv-root.cv-h-branch .row-meta .branch,
 .cv-root.cv-h-when .row-meta .when,
