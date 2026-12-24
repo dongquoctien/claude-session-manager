@@ -188,6 +188,8 @@
       <g id="i-palette" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></g>
       <g id="i-corner-down-right" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></g>
       <g id="i-check-check" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></g>
+      <g id="i-download" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></g>
+      <g id="i-upload" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></g>
       <g id="i-file-code" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></g>
     </defs>
   </svg>
@@ -1049,6 +1051,17 @@
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-archive"/></svg> Trash</h3>
         <p class="desc">Conversations deleted in csm go to its own trash (<code>~/.claude/.csm-trash</code>) and can be restored from there (<code>csm trash</code>, <code>csm restore</code>).</p>
         <div class="inline-row set-trash"><span id="set-trash-text" class="grow"></span><button type="button" id="set-trash-empty" class="btn btn-ghost btn-text-danger" hidden>Delete those for good…</button></div>
+      </section>
+
+      <section class="set-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-file-code"/></svg> Settings file</h3>
+        <p class="desc">Keep a copy of these settings, or move them to another computer. <b>Export</b> saves every tab to a .json file (Cards: this window's choice). The Jira token is never in it: paste it again after an import. <b>Import</b> fills this dialog from such a file; nothing changes until you Save.</p>
+        <div class="inline-row set-file">
+          <button type="button" id="set-export" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24"><use href="#i-download"/></svg><span>Export…</span></button>
+          <button type="button" id="set-import" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24"><use href="#i-upload"/></svg><span>Import…</span></button>
+          <input type="file" id="set-import-file" accept=".json,application/json" hidden>
+        </div>
+        <div id="set-file-state" class="set-file-state" hidden></div>
       </section>
       </div>
       </div>

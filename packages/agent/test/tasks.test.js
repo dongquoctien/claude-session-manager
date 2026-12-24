@@ -315,3 +315,22 @@ test('/api/open runs a next step in an existing conversation: resumed with the c
     assert.equal(bad.status, 400, JSON.stringify(command));
   }
 });
+
+test('/api/settings/check: a settings file checked as on a save, nothing written', async () => {
+  const file = path.join(cfg, 'csm-settings.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const got = await api('/api/settings');
+  assert.match(got.body.version, /^\d+\.\d+\.\d+/, 'the version goes into an exported file');
+  const r = await api('/api/settings/check', { method: 'POST', body: { settings: {
+    jiraSite: 'http://plain.example.com', projectKeys: ['ABC', 'not a key'], approvalsNeeded: 9,
+    rules: 'odd', deploys: { envs: 'odd' }, plan: null, unknownField: 1,
+  } } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.settings.jiraSite, '', 'only https sites');
+  assert.deepEqual(r.body.settings.projectKeys, ['ABC']);
+  assert.equal(r.body.settings.approvalsNeeded, 5);
+  assert.equal(typeof r.body.settings.rules.commands, 'object', 'odd parts come back as defaults');
+  assert.ok(!('unknownField' in r.body.settings));
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'nothing written');
+  for (const settings of [null, [], 'x']) assert.equal((await api('/api/settings/check', { method: 'POST', body: { settings } })).status, 400);
+});

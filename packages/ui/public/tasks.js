@@ -11,7 +11,7 @@
  * delete and live status work exactly as in Folders / Recent.
  */
 
-import { createSettingsTabs } from './settingsTabs.js';
+import { createSettingsTabs, TAB_NAMES } from './settingsTabs.js';
 import { createStaging } from './staging.js';
 import { createDeploys, when as whenShort } from './deploys.js';
 import { createProgress } from './progress.js';
@@ -2038,6 +2038,7 @@ export function createTasks(ctx) {
   const $setToken = $('set-token');
   const $setGh = $('set-gh');
   const $setGhLogin = $('set-gh-login');
+  const $setFile = $('set-file-state');
   const $setGhWarn = $('set-gh-warn');
   /** gh's accounts from the last /api/settings?gh=1 (null = not known yet). */
   let ghAccounts = null;
@@ -2430,58 +2431,20 @@ export function createTasks(ctx) {
     }
     current = r;
     hasToken = r.hasJiraToken;
-    const s = r.settings;
-    $('set-site').value = s.jiraSite;
-    $('set-email').value = s.jiraEmail;
-    $('set-taskcmd').value = s.taskCommand;
+    fill(r.settings);
     $setToken.value = '';
-    for (const cb of $setForm.querySelectorAll('[data-src]')) cb.checked = s.keySources[cb.dataset.src] !== false;
-    pills.get('projectKeys').set(s.projectKeys);
-    pills.get('finishedStatuses').set(s.finishedStatuses);
-    pills.get('githubRepos').set(s.githubRepos);
-    for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) pills.get(`rules.${k}`).set(s.rules[k]);
-    $('set-refresh').value = String(s.refreshMinutes);
-    $('set-idle').checked = s.refreshOnIdle;
-    $('set-rq-on').checked = s.reviewRemindDays > 0;
-    $('set-rq-days').value = String(s.reviewRemindDays || 2);
-    $('set-rq-days').disabled = !(s.reviewRemindDays > 0);
-    $('set-approvals').value = String(s.approvalsNeeded || 1);
-    pills.get('skipPrLabels').set(s.skipPrLabels || []);
-    paintReviewLog(r.reviewLog);
-    $('set-develop').value = s.rules.developBranch;
-    $('set-master').value = s.rules.masterBranch;
-    for (const inp of $setForm.querySelectorAll('[data-rule]')) inp.value = s.rules.commands[inp.dataset.rule] || '';
-    $setRoutines.replaceChildren(...s.routines.map((x) => routineRow(x)));
-    $setFilters.replaceChildren(...s.jiraFilters.map((f) => filterRow(f)));
     $setFilterIn.value = '';
     $setFilterErr.hidden = true;
-    pills.get('skipProjects').set(s.skipProjects);
-    $('set-q-hide').checked = s.queueHideStarted;
-    $('set-q-menu').checked = s.queueInMenu;
-    $('set-term').value = s.terminalColors;
-    $('set-term-dark').value = s.terminalSchemes.dark;
-    $('set-term-light').value = s.terminalSchemes.light;
-    $('set-stg-book').value = s.staging.workbook;
-    $('set-stg-name').value = s.staging.name;
-    pills.get('stagingTesters').set(s.staging.testers);
-    $('set-stg-every').value = String(s.staging.every);
-    for (const tr of $('set-deploy-envs').children) {
-      const e = s.deploys.envs[Number(tr.dataset.env)] || { name: '', branch: '', workflows: [] };
-      tr.querySelector('[data-f=name]').value = e.name;
-      tr.querySelector('[data-f=branch]').value = e.branch;
-      tr.querySelector('[data-f=workflows]').value = e.workflows.join(', ');
-    }
-    $('set-remerge').value = s.deploys.remerge;
-    $('set-deploy-every').value = String(s.deploys.every);
     $('set-stg-state').replaceChildren();
+    $setFile.hidden = true;
+    paintReviewLog(r.reviewLog);
     paintTerminal(r.terminal);
     paintTrash();
     paintToken();
-    if (ctx.hooks && ctx.hooks.settingsOpen) ctx.hooks.settingsOpen(s);
     $setGh.replaceChildren(el('span', null, 'Checking gh…'));
     ghAccounts = null;
     ghActive = null;
-    paintGhLogin(s.githubLogin || '');
+    paintGhLogin(r.settings.githubLogin || '');
     api('/api/settings?gh=1').then((g) => {
       const gh = g.gh || {};
       $setGh.replaceChildren();
@@ -2502,6 +2465,50 @@ export function createTasks(ctx) {
     if (ctx.cardView) ctx.cardView.opened($('st-panel-cards'), setTabs.paint);
     setTabs.opened(typeof tab === 'string' ? tab : undefined);
     $setForm.querySelector('.st-tab[aria-selected="true"]').focus();
+  }
+
+  /** Put settings in the form: when it opens, and from Import. */
+  function fill(s) {
+    $('set-site').value = s.jiraSite;
+    $('set-email').value = s.jiraEmail;
+    $('set-taskcmd').value = s.taskCommand;
+    for (const cb of $setForm.querySelectorAll('[data-src]')) cb.checked = s.keySources[cb.dataset.src] !== false;
+    pills.get('projectKeys').set(s.projectKeys);
+    pills.get('finishedStatuses').set(s.finishedStatuses);
+    pills.get('githubRepos').set(s.githubRepos);
+    for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) pills.get(`rules.${k}`).set(s.rules[k]);
+    $('set-refresh').value = String(s.refreshMinutes);
+    $('set-idle').checked = s.refreshOnIdle;
+    $('set-rq-on').checked = s.reviewRemindDays > 0;
+    $('set-rq-days').value = String(s.reviewRemindDays || 2);
+    $('set-rq-days').disabled = !(s.reviewRemindDays > 0);
+    $('set-approvals').value = String(s.approvalsNeeded || 1);
+    pills.get('skipPrLabels').set(s.skipPrLabels || []);
+    $('set-develop').value = s.rules.developBranch;
+    $('set-master').value = s.rules.masterBranch;
+    for (const inp of $setForm.querySelectorAll('[data-rule]')) inp.value = s.rules.commands[inp.dataset.rule] || '';
+    $setRoutines.replaceChildren(...s.routines.map((x) => routineRow(x)));
+    $setFilters.replaceChildren(...s.jiraFilters.map((f) => filterRow(f)));
+    pills.get('skipProjects').set(s.skipProjects);
+    $('set-q-hide').checked = s.queueHideStarted;
+    $('set-q-menu').checked = s.queueInMenu;
+    $('set-term').value = s.terminalColors;
+    $('set-term-dark').value = s.terminalSchemes.dark;
+    $('set-term-light').value = s.terminalSchemes.light;
+    $('set-stg-book').value = s.staging.workbook;
+    $('set-stg-name').value = s.staging.name;
+    pills.get('stagingTesters').set(s.staging.testers);
+    $('set-stg-every').value = String(s.staging.every);
+    for (const tr of $('set-deploy-envs').children) {
+      const e = s.deploys.envs[Number(tr.dataset.env)] || { name: '', branch: '', workflows: [] };
+      tr.querySelector('[data-f=name]').value = e.name;
+      tr.querySelector('[data-f=branch]').value = e.branch;
+      tr.querySelector('[data-f=workflows]').value = e.workflows.join(', ');
+    }
+    $('set-remerge').value = s.deploys.remerge;
+    $('set-deploy-every').value = String(s.deploys.every);
+    paintGhLogin(s.githubLogin || '');
+    if (ctx.hooks && ctx.hooks.settingsOpen) ctx.hooks.settingsOpen(s);
   }
 
   /** Task settings › Review requests: what the log holds. */
@@ -2687,6 +2694,125 @@ export function createTasks(ctx) {
       save.disabled = false;
     }
   });
+
+  // ----------------------------------------------- settings file (App tab)
+
+  /** The line under Export / Import: what happened, then what to look at. */
+  function paintFile(kind, text, more = []) {
+    $setFile.replaceChildren();
+    $setFile.hidden = false;
+    const head = el('div', kind === 'err' ? 'new-error' : 'ok-line');
+    if (kind !== 'err') head.append(icon('circle-check'));
+    head.append(el('span', null, text));
+    $setFile.append(head);
+    for (const m of more) {
+      const line = el('div', 'hint');
+      line.append(icon('circle-alert'), el('span', null, m));
+      $setFile.append(line);
+    }
+    $setFile.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** Export: what is saved (not what is being typed), plus this window's Cards choice. */
+  $('set-export').addEventListener('click', () => {
+    const out = {
+      csm: 'settings',
+      version: current.version || '',
+      exportedAt: new Date().toISOString(),
+      settings: current.settings,
+      ...(ctx.cardView ? { cards: ctx.cardView.state() } : {}),
+    };
+    const day = new Date();
+    const name = `csm-settings-${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}.json`;
+    const doc = $setForm.ownerDocument;
+    const url = URL.createObjectURL(new Blob([`${JSON.stringify(out, null, 2)}\n`], { type: 'application/json' }));
+    const a = doc.createElement('a');
+    a.href = url;
+    a.download = name;
+    doc.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    const unsaved = setTabs.changes();
+    paintFile('ok', `Exported to ${name}. The Jira token is not in it.`,
+      unsaved.length ? [`Exported what is saved: the changes not saved yet (${unsaved.map((x) => TAB_NAMES[x]).join(', ')}) are not in it.`] : []);
+  });
+
+  $('set-import').addEventListener('click', () => {
+    const inp = $('set-import-file');
+    inp.value = '';
+    inp.click();
+  });
+  $('set-import-file').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) await importSettings(file);
+  });
+
+  /**
+   * A file exported here (`{csm: 'settings', settings, cards}`), or a copy of
+   * csm-settings.json itself. The agent checks every field as on a save; the
+   * dialog is filled with what is valid and nothing is kept until Save.
+   * @param {File} file
+   */
+  async function importSettings(file) {
+    if (file.size > 1_000_000) return paintFile('err', `${file.name} is too big for a settings file.`);
+    let raw;
+    try {
+      raw = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+    } catch {
+      return paintFile('err', `${file.name} is not a JSON file.`);
+    }
+    const wrapped = raw && raw.csm === 'settings' && raw.settings && typeof raw.settings === 'object';
+    const sent = wrapped ? raw.settings : raw;
+    const known = Object.keys(current.settings);
+    if (!sent || typeof sent !== 'object' || Array.isArray(sent) || !Object.keys(sent).some((k) => known.includes(k))) {
+      return paintFile('err', `${file.name} is not a csm settings file.`);
+    }
+    let s;
+    try {
+      s = (await api('/api/settings/check', { method: 'POST', body: JSON.stringify({ settings: sent }) })).settings;
+    } catch (err) {
+      return paintFile('err', `Couldn't read ${file.name}: ${err.message}`);
+    }
+    const notes = [];
+    // The stored Jira token goes to the saved site: a file must not move it elsewhere.
+    const site = current.settings.jiraSite;
+    if (hasToken && site && s.jiraSite !== site) {
+      if (s.jiraSite) notes.push(`The file names another Jira site (${s.jiraSite}). ${site} is kept, because your stored token is sent to it: change the site on the Tasks tab and paste that site's token.`);
+      s.jiraSite = site;
+      if (!s.jiraEmail) s.jiraEmail = current.settings.jiraEmail;
+    }
+    let lost = [];
+    try { lost = dropped(overlay(s, sent), s); } catch { /* an odd file: what is valid is shown */ }
+    if (lost.length) notes.push(`Not valid, left out: ${lost.map((x) => x.text).join('; ')}.`);
+    current = { ...current, settings: s };
+    fill(s);
+    if (wrapped && raw.cards && typeof raw.cards === 'object' && ctx.cardView) ctx.cardView.load(raw.cards);
+    setTabs.paint();
+    const from = wrapped && raw.exportedAt && Number.isFinite(Date.parse(raw.exportedAt))
+      ? ` (exported ${new Date(raw.exportedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}${raw.version ? ` from version ${raw.version}` : ''})` : '';
+    setTimeout(() => {
+      const ch = setTabs.changes();
+      paintFile('ok', ch.length
+        ? `Read ${file.name}${from}. Check the tabs marked with a dot (${ch.map((x) => TAB_NAMES[x]).join(', ')}), then Save. Cancel keeps your settings as they are.`
+        : `Read ${file.name}${from}: the same as your settings, nothing to save.`, notes);
+    }, 80);
+  }
+
+  /**
+   * `raw` laid over `base` where the types agree (so `dropped` can compare
+   * what the file asked for with what was kept, whatever the file left out).
+   */
+  function overlay(base, raw) {
+    if (Array.isArray(base)) return Array.isArray(raw) ? raw : base;
+    if (base && typeof base === 'object') {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+      const out = { ...base };
+      for (const k of Object.keys(base)) if (k in raw) out[k] = overlay(base[k], raw[k]);
+      return out;
+    }
+    return typeof raw === typeof base ? raw : base;
+  }
 
   $settingsBtn.addEventListener('click', () => openSettings());
   $sync.addEventListener('click', () => openSettings());

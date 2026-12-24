@@ -89,7 +89,7 @@ export { readReviewLog, parseReviewLog, appendReviewLog, reviewLogStats, reviewL
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';
 export {
-  worstState, commitOf, keyDates, ancestorsIn, runOf, matchesWorkflow, workflowsOf, envCell, prodCell, droppedKeys, branchRef, deployReader,
+  worstState, aheadOfReset, commitOf, keyDates, ancestorsIn, runOf, matchesWorkflow, workflowsOf, envCell, prodCell, droppedKeys, branchRef, deployReader,
   DEPLOY_STATES, MAX_COMMITS, LOST_KEEP_DAYS,
 } from './deploys.js';
 export { taskProgress, attachProgress, approvalCount, approvedEnough, envRoles } from './progress.js';

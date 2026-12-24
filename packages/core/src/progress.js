@@ -13,6 +13,7 @@
  */
 
 import { taskRepos } from './stagingSheet.js';
+import { aheadOfReset } from './deploys.js';
 
 /**
  * @typedef {'ok'|'cur'|'x'|'w'|'skip'|''} StepState
@@ -189,7 +190,8 @@ export function taskProgress(t, rules, o = {}) {
       const g = (devCell.repos || []).find((x) => x.lost);
       const again = !!(t.deploy && t.deploy.step && t.deploy.step.branch === devCell.branch);
       s3.st = past('dev') && !again ? 'ok' : 'x';
-      s3.note = [{ t: 'Removed by a reset' }, ...(g && g.lost.by ? [{ t: ` · ${g.lost.by}` }] : []), ...(g ? [{ at: g.lost.at }] : [])];
+      s3.note = [{ t: 'Removed by a reset' }, ...(g && g.lost.by ? [{ t: ` · ${g.lost.by}` }] : []), ...(g ? [{ at: g.lost.at }] : []),
+        ...(!again && aheadOfReset(devCell, cells, rows, develop) ? [{ t: ` · not needed: it is on ${N.stg}` }] : [])];
       if (s3.st === 'x') s3.sub = 'Removed';
     } else if (dc === 'fail') {
       s3.st = past('dev') ? 'skip' : 'x';
@@ -214,7 +216,7 @@ export function taskProgress(t, rules, o = {}) {
     dev.push(s1, s2, s3, s4);
 
     if (phase === 'dev') {
-      if (dc === 'gone' && !(t.deploy && t.deploy.step)) {
+      if (dc === 'gone' && !(t.deploy && t.deploy.step) && !aheadOfReset(devCell, cells, rows, develop)) {
         const g = (devCell.repos || []).find((x) => x.lost);
         add({ phase: 'dev', src: 'own', id: 'devGone', kind: 'bad', short: [{ t: `Removed from ${N.dev}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])],
           text: [{ t: `A reset of ${devCell.branch}${g && g.lost.by ? ` by ${g.lost.by}` : ''} took it out of ${N.dev}. Merge it again to test it there.` }] });

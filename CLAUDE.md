@@ -334,6 +334,8 @@ user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
 `/api/startup` takes nothing from the request: it reads what is due.
+`/api/settings/check` (Import) only returns `normalizeSettings` of the
+file it is given; it writes nothing.
 `/api/deploys/refresh` takes nothing either. "Merge it again"
 (`/api/open` `command` `{kind: 'rule', id: 'remerge', key, branch?}`): the
 branch must be one the last deploys check found the task taken out of
@@ -878,6 +880,13 @@ the **release** one. Verified on a real team's repos (read-only):
   every next step). Replaces "QA is testing". A reset event (kind `reset`,
   activity store via `activity.add`) → bell popup + Windows toast; its
   button runs the command for **that** reset's branch (`t.deploy.remerge`).
+  **Not when the task is further along** (`aheadOfReset`): taken out of
+  the first branch (develop) while it is in the staging branch (on / run /
+  wait / fail) or In Batch / QA Failed / QA Passed in the sheet — QA tests
+  it on staging, so there is nothing to merge again and nothing to tell
+  (no step, no toast); the progress bar keeps DEV ticked with "not needed:
+  it is on STG". A reset of the staging branch itself always counts.
+  "Selected" in the sheet is not on staging yet, so it still counts.
 - **Cost:** one aliased GraphQL query for every head, compares only for a
   head that moved, runs per repo × branch in parallel with them. Branch
   commits are kept in `~/.claude/csm-deploys.json` (`[oid,msg,at,...parents]`)
@@ -1244,6 +1253,18 @@ old Compact is still Compact. Cards › List › **Group by phase** is here too.
   (`TAB_SETTINGS` says which settings are whose; a test checks that every
   setting is on exactly one tab — **a new setting must be added there**), and
   a value the agent refused opens its tab. `openSettings('today')` opens one.
+- **Settings file (Task settings › App):** **Export** downloads what is
+  SAVED (not what is being typed; the line says so when tabs have unsaved
+  changes) as `{csm: 'settings', version, exportedAt, settings, cards}` —
+  `cards` = this window's Cards choice. The Jira token is never in it.
+  **Import** takes that file or a bare `csm-settings.json`, has the agent
+  check it (`/api/settings/check`), fills the dialog (`fill`) and changes
+  nothing until Save: the unsaved dots say what the file changes, and
+  what was not valid is listed (`dropped` over `overlay(kept, file)`).
+  **A file never moves the Jira site while a token is stored** (the token
+  is sent to the saved site): the site is kept and the line says why.
+  In Electron the download opens Windows' Save dialog (no `will-download`
+  handler); a test sets the path through `will-download`.
 - **A menu inside a scrolling list hangs on the overlay** (plan.js
   `showMenu`): in the row it was clipped — with one ticket in Today's plan
   the list is 60px high and the ▾ menu could not be seen.

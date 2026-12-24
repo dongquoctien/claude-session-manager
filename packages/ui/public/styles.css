@@ -2965,6 +2965,15 @@ button.task-chip:focus-visible, .routine-chip button:focus-visible, .mini-btn:fo
 .set-trash { margin-top: 6px; }
 .set-trash .grow { flex: 1 1 auto; font-size: 12.5px; color: var(--text); }
 .set-trash .btn { padding: 5px 12px; }
+/* Task settings › App › Settings file */
+.set-file { margin-top: 6px; gap: 8px; flex-wrap: wrap; }
+.set-file .btn { padding: 5px 12px; }
+.set-file .btn .icon { width: 14px; height: 14px; }
+.set-file-state { margin-top: 8px; display: grid; gap: 4px; }
+.set-file-state .ok-line, .set-file-state .hint { display: flex; align-items: flex-start; gap: 6px; margin-top: 0; }
+.set-file-state .icon { flex: none; margin-top: 2px; }
+.set-file-state .hint { color: var(--warn-fg, var(--text-dim)); }
+.set-file-state .new-error { margin: 0; }
 
 @media (max-width: 600px) {
   .queue { margin-left: -2px; margin-right: -2px; }

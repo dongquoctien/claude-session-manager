@@ -199,3 +199,16 @@ test('deployReader: heads in one query, commits newest page first, runs and forc
   // Text in the query only ever comes from checked repo and branch names.
   assert.ok(gh.calls.every((a) => !a.join(' ').includes('bad; repo')));
 });
+
+test('aheadOfReset: out of develop while on staging needs no new merge; a staging reset always matters', async () => {
+  const { aheadOfReset } = await import('../src/deploys.js');
+  const dev = { branch: 'develop', state: 'gone' };
+  const stg = (state) => ({ branch: 'staging', state });
+  const prod = { branch: 'main', release: true, state: 'none' };
+  assert.equal(aheadOfReset(dev, [dev, stg('on'), prod], [], 'develop'), true, 'deployed on staging');
+  assert.equal(aheadOfReset(dev, [dev, stg('wait'), prod], [], 'develop'), true, 'merged into staging, not deployed yet');
+  assert.equal(aheadOfReset(dev, [dev, stg('none'), prod], [], 'develop'), false, 'not on staging');
+  assert.equal(aheadOfReset(dev, [dev, stg('none')], [{ kind: 'batch' }], 'develop'), true, 'In Batch in the sheet');
+  assert.equal(aheadOfReset(dev, [dev, stg('none')], [{ kind: 'selected' }], 'develop'), false, '"Selected" only waits for a batch');
+  assert.equal(aheadOfReset(stg('gone'), [dev, stg('gone')], [{ kind: 'batch' }], 'develop'), false, 'a staging reset');
+});

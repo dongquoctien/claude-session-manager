@@ -45,6 +45,24 @@ export function worstState(states) {
 }
 
 /**
+ * Is a task already further along than the environment a reset took it out
+ * of? Taken out of the first branch (develop) while it is in the staging
+ * branch (merged there, deploying or deployed), or In Batch / QA Failed /
+ * QA Passed in the staging sheet: QA tests it on staging, so merging it
+ * into develop again is not needed. A reset of the staging branch itself
+ * always matters.
+ * @param {{ branch: string, release?: boolean }} cell  the cell it is gone from
+ * @param {{ branch: string, release?: boolean, state: string }[]} cells  all of the task's cells
+ * @param {{ kind: string }[]} rows  its rows in the staging sheet
+ * @param {string} developBranch
+ */
+export function aheadOfReset(cell, cells, rows, developBranch) {
+  if (!cell || cell.release || cell.branch !== developBranch) return false;
+  const onStage = (cells || []).some((c) => !c.release && c.branch !== developBranch && ['on', 'run', 'wait', 'fail'].includes(c.state));
+  return onStage || (rows || []).some((r) => ['batch', 'passed', 'failed'].includes(r.kind));
+}
+
+/**
  * @typedef {Object} Commit
  * @property {string} oid
  * @property {string} msg       its first line
