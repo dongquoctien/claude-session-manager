@@ -60,7 +60,7 @@ test('the sample card has every part, and every part has its picture', () => {
   const part = {
     rel: 'class="rel-wrap"', sum: 'class="task-sum"', folder: 'class="folder"', branch: 'class="branch"',
     when: 'class="when"', id: 'class="id"', src: 'class="src"', prompt: 'class="row-preview"', linked: 'class="key-src sure"',
-    phases: 'class="pg-sec"',
+    phases: 'class="pg-sec"', front: 'class="front-badge"',
   };
   // Where it is: always shown, so it is in the sample but has no choice.
   assert.ok(card.includes('class="pg-bar"') && card.includes('class="next pg-now'));
@@ -79,6 +79,19 @@ test('the sample card has every part, and every part has its picture', () => {
   // Made-up data only: one key shape, no real names.
   assert.deepEqual([...new Set(card.match(/\b[A-Z]{2,}-\d+\b/g))].sort(), ['ABC-120', 'ABC-123']);
   assert.ok(!/<script|on[a-z]+=|href="http/i.test(card + CARD_ITEMS.map((i) => partHtml(i.id, 'needs')).join('')));
+});
+
+test('Follow the terminal in front: a List switch, on unless turned off', () => {
+  const it = CARD_ITEMS.find((i) => i.id === 'front');
+  assert.equal(it && it.group, 'list');
+  assert.ok(!it.three);
+  // Every preset leaves it on: it is not a part of the card's size.
+  for (const p of Object.values(CARD_PRESETS)) assert.equal(choiceOf(p, 'front'), 'show');
+  assert.deepEqual(normalizeCard({ front: 'hide' }, 'widget'), { front: 'hide' });
+  assert.deepEqual(normalizeCard({ front: 'needs' }, 'web'), {});
+  // The sample shows the marked row; hidden, CSS takes the mark off it.
+  assert.ok(sampleCard().includes('class="row in-front"'));
+  assert.ok(css.includes('.cv-root.cv-h-front .row.in-front'));
 });
 
 test('sameCard compares by what shows', () => {

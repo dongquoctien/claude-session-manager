@@ -39,6 +39,34 @@ const BOOTSTRAP = encodeCommand(
   + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__csm.Trim()))))',
 );
 
+/**
+ * The same, for a helper that keeps running: only the FIRST line of stdin is
+ * the script, so the script can go on reading lines (commands) after it.
+ */
+const BOOTSTRAP_LINE = encodeCommand(
+  '$__csm = [Console]::In.ReadLine(); '
+  + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__csm.Trim()))))',
+);
+
+/**
+ * Start a PowerShell helper that stays up (hidden). The script goes over
+ * stdin as its first line; stdin stays open for the script to read the next
+ * ones, and closing it is the script's cue to end. The caller owns the
+ * process: read its stdout, end its stdin, kill it if it lingers.
+ * @param {string} script
+ * @returns {import('node:child_process').ChildProcessWithoutNullStreams}
+ */
+export function spawnPowerShell(script) {
+  const child = spawn(
+    powershellExe(),
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', BOOTSTRAP_LINE],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] },
+  );
+  child.stdin.on('error', () => {}); // it may exit before reading everything
+  child.stdin.write(Buffer.from(script, 'utf8').toString('base64') + '\n');
+  return /** @type {any} */ (child);
+}
+
 /** How long a helper whose answer is complete may take to exit before it is ended. */
 const END_GRACE_MS = 5000;
 

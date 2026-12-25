@@ -30,7 +30,8 @@ packages/
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
                          update check (update.js),
-                         where a task is: DEV / STG / PR / PROD (progress.js)
+                         where a task is: DEV / STG / PR / PROD (progress.js),
+                         which terminal is in front (frontWindow.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
@@ -43,6 +44,8 @@ packages/
                          progress.js = a task's progress bar, the line
                          under it, its popup;
                          cardView.js = Task settings › Cards (parts of a card shown);
+                         front.js = mark / scroll to the terminal in front;
+                         toTop.js = the Back to top button;
                          settingsTabs.js = the tabs of Task settings;
                          startup.js = the desktop app's start screen
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
@@ -112,7 +115,7 @@ npm run desktop:dist     # build Windows .exe installer
   of "open right now" (`liveSessions.js`). One `<pid>.json` per running
   interactive `claude`: `sessionId`, `status` (`busy` | `idle` | `waiting`,
   absent for the first second of startup), `waitingFor`, `statusUpdatedAt`,
-  `kind`, `entrypoint`. Removed on a normal exit, but **left behind when the
+  `promptedAt` (the user's last prompt to it), `kind`, `entrypoint`. Removed on a normal exit, but **left behind when the
   process is killed** (verified: `Stop-Process -Force`) — so liveness is
   "file exists AND PID alive". `procStart` is the process creation time as a
   Windows FILETIME, equal to the real creation time to the 100ns; it's the
@@ -281,6 +284,64 @@ change, watch only while a client listens. The Sessions tab stays subscribed;
 it patches badges in place and refetches the list once when an unknown
 session id goes live.
 
+## Follow the terminal in front (`core/frontWindow.js`, `agent/src/front.js`, `ui/public/front.js`)
+
+Click a claude terminal → the list marks that conversation ("In front",
+accent bar) and scrolls to it: no key to read and search for. Task settings ›
+Cards › List › **Follow the terminal in front** (on; per window kind, like
+the rest of Cards). Verified on 12 real claude processes, one WT window each:
+- **The foreground, else the z-order:** "in front" = the window in front
+  when it is a claude terminal; else (the list itself, a browser, an editor
+  in front) the claude terminal highest in the z-order (EnumWindows,
+  skipping minimized and cloaked = other virtual desktop) — still the
+  terminal the user was in last, and an answer at start with no history.
+  **The z-order alone was one click late** (0.10.2 test build: click A, then
+  B → the list showed A): EVENT_SYSTEM_FOREGROUND comes before the clicked
+  window is moved up the z-order. So the foreground window comes first, and
+  every foreground change is looked at again 300ms later (a thread timer).
+- **PID → window** = the switch trick (AttachConsole + GetConsoleWindow +
+  GA_ROOTOWNER): 12 of 12 found, 27ms cold / 7ms warm for all 12. Redone only
+  when the PIDs change, a mapped window is gone, or a terminal window it does
+  not know comes to the front (a tab dragged out, a claude just started).
+- **Several claude tabs in one window:** WT's window title IS the selected
+  tab's title, which is the console title claude sets (`✳ <name>` idle,
+  `◑ <name>` working; 11 of 11 equal). The tab = the PID whose console
+  title matches, the glyph left out; a tie → the one prompted last.
+- **No polling:** one PowerShell helper (C# compiled once, ~65 MB, ~0 CPU)
+  with `SetWinEventHook` on EVENT_SYSTEM_FOREGROUND, plus title changes of
+  the process hosting the top window (a tab switch changes the title, not
+  the foreground). The working glyph flips now and then (◐/◑, measured):
+  only the z-order walk again (~1ms). First answer ~0.3s after start.
+  `spawnPowerShell`: the script is stdin's FIRST line, the next lines are
+  the PIDs (one line per change); stdin closed → it ends (also when the
+  agent dies). Restarted 3s after it ends by itself, given up after 5 ends in
+  10 min. Ctrl+C in a terminal while attached must not end it
+  (`SetConsoleCtrlHandler`). It writes nothing to any console, sets no
+  title, moves no window.
+- **Prompt fallback:** `promptedAt` → the conversation prompted last, only
+  for a process the window helper can't place (a terminal inside an editor;
+  other systems). A prompt can come from a scheduled job too: for a window
+  it knows, the window decides.
+- **Runs only while a list follows** (a client on `/api/front`): the widget
+  while its card is open, the browser tab while visible (or pinned), the
+  Sessions view only; 30s grace after the last one leaves. At start nothing
+  is sent until the window answers (≤ 3s, then the prompt fallback), so the
+  list never scrolls to a guess and then again.
+- **Never pulls the list away:** pointer over the list, scrolled / typed in
+  the last 5s, a menu / popup / dialog open, or typing in the search box
+  (only while that window has the focus: the box keeps the focus inside a
+  window the user has left) → no scroll; a pill at the bottom "In front: …
+  Show ⌄/⌃" (the arrow says where the row is). Not listed → the pill says
+  why: hidden by the search (Clear search) or a filter (Show all). A
+  routine's conversation (Tasks layout: no row) marks its chip, or the +N
+  it is behind, with a note "in Routines › X" for 6s.
+- **A re-render cancels a smooth scroll** (Jira / GitHub data coming in
+  while it scrolls: it stayed at the top once). For 2s after a scroll, a
+  render that leaves the row out of view scrolls there again.
+- Testing: `front` options of `createServer` (`createWatcher`, `supported`)
+  fake the helper; drive pages with `offscreen: true` windows — a hidden
+  window does not repaint a scroll, its capture shows the old frame.
+
 ## Delete = move-to-trash (never rm)
 
 `core/trash.js` moves the `.jsonl` + sibling dir into
@@ -334,6 +395,8 @@ user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
 `/api/startup` takes nothing from the request: it reads what is due.
+`/api/front` takes nothing either: it says which live conversation is in
+front (a session id from the registry).
 `/api/settings/check` (Import) only returns `normalizeSettings` of the
 file it is given; it writes nothing.
 `/api/deploys/refresh` takes nothing either. "Merge it again"
@@ -1191,7 +1254,9 @@ which parts show: presets **Full / Compact / Minimal** or part by part. (An
 eye button in the filter bar came first: dropped, it looked out of place.)
 The PR / STG / via / deploy / next-step parts went with the progress bar
 (always shown); a choice saved for them is dropped (`normalizeCard`), so an
-old Compact is still Compact. Cards › List › **Group by phase** is here too.
+old Compact is still Compact. Cards › List › **Group by phase** and
+**Follow the terminal in front** are here too (off = `front: 'hide'`; every
+preset leaves it on).
 - **Per window kind, in localStorage:** the widget (`csm-card-view:widget`)
   starts Compact, the browser (`csm-card-view`) Full. Not in the settings
   file (`TAB_SETTINGS.cards` is empty), but it waits for the dialog's Save
@@ -1230,6 +1295,15 @@ old Compact is still Compact. Cards › List › **Group by phase** is here too.
 - Full-page scroll: `body { min-height: 100% }` (NOT `height: 100%`, which
   clamps body to the viewport and breaks sticky bars on scroll).
 - No emoji in the UI — inline Lucide SVG sprite + `icon(name)` helper.
+- **Back to top** (`toTop.js`): a round button at the bottom right, inside
+  `#view-sessions` — so it moves into the pinned window with the list and is
+  gone on Monitor / Office and behind the start screen. Shown past
+  max(300px, 60% of the view). What scrolls differs: the widget's card
+  (body), else the page (browser, pinned window). Raised above the "In
+  front" pill and the toast (`body:has(…)`): both sit at the bottom and are
+  as wide as the 440–480px windows. A re-render can cut a smooth scroll
+  short, so 900ms after the click it jumps the rest of the way — unless the
+  user scrolled by hand meanwhile.
 - **No `<datalist>` for options with a label** (New session › Task is its
   own list, `.combo`): Chromium/Electron draws value and label on one line
   and a long Jira summary ran over the key.

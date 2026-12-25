@@ -3,6 +3,8 @@ import { createPlan } from './plan.js';
 import { createActivity } from './activity.js';
 import { createStartup } from './startup.js';
 import { createCardView } from './cardView.js';
+import { createFront } from './front.js';
+import { createToTop } from './toTop.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -73,6 +75,7 @@ if (isWidget) {
     if (origin) document.body.style.setProperty('--widget-origin', origin);
     if (typeof closeOnOpen === 'boolean') widgetCloseOnOpen = closeOnOpen;
     document.body.classList.toggle('widget-open', !!open);
+    if (front) front.sync(); // follow the terminal in front only while the card is open
     if (open) {
       document.getElementById('search').focus();
       document.getElementById('search').select();
@@ -207,12 +210,19 @@ let lastCheckedIndex = -1;  // anchor for shift-click range selection
 const selKey = (s) => `${s.id}|${s.projectSlug}`;
 
 const $list = document.getElementById('list');
+// Back to top (bottom right, once the list is scrolled down).
+const toTop = createToTop(document.getElementById('to-top'));
 // Show on cards: the widget and the browser each keep their own choice.
 const cardView = createCardView({
   kind: isWidget ? 'widget' : 'web',
   el,
   root: () => $list,
+  committed: () => { if (front) { front.sync(); front.apply(); } },
 });
+/** Follow the terminal in front (front.js); made once the list's parts exist. */
+let front = null;
+/** Titles of every conversation fetched, for the front pill when its row is filtered out. */
+const seenTitles = new Map();
 const $search = document.getElementById('search');
 const $fork = document.getElementById('fork');
 const $skipperms = document.getElementById('skipperms');
@@ -714,6 +724,60 @@ const activity = createActivity({
   rerenderIfTasks: () => { if (viewMode === 'tasks' && selected.size === 0 && !tasks.menuOpen()) render(lastSessions); },
   showInMaster: () => setFilter('master'),
 });
+// Follow the terminal in front: mark the conversation the user is in, scroll to it.
+front = createFront({
+  token: TOKEN, el, icon,
+  list: () => $list,
+  enabled: () => cardView.follows(),
+  // The list on screen: the widget's card open, else this tab visible (or the pinned window).
+  shown: () => (isWidget ? document.body.classList.contains('widget-open')
+    : (document.visibilityState === 'visible' || !!pipWin) && !$views.sessions.hidden),
+  // Using the list: a menu, popup or dialog is open, or the search box has the focus.
+  busy: () => tasks.menuOpen() || plan.menuOpen() || activity.isOpen() || !$filtersPop.hidden
+    || !$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen()
+    // (the search keeps the focus inside a window the user has left: only typing counts)
+    || ($search.ownerDocument.hasFocus() && $search.ownerDocument.activeElement === $search) || selected.size > 0,
+  titleOf: (id) => shortTitle(seenTitles.get(id) || 'a conversation not in this list'),
+  why: frontWhy,
+});
+document.addEventListener('visibilitychange', () => front.sync());
+
+/**
+ * Why the conversation in front has no row here, and what shows it:
+ * a routine's (Tasks layout: in its chip), hidden by the search, by a filter.
+ */
+function frontWhy(id) {
+  const s = lastSessions.find((x) => x.id === id);
+  if (s && viewMode === 'tasks' && s.task && s.task.routine) {
+    const routines = (tasks.info() && tasks.info().routines) || [];
+    const r = routines.find((x) => x.id === s.task.routine);
+    const chip = $list.querySelector(`.routine-chip[data-routine="${CSS.escape(s.task.routine)}"]`);
+    // One of the routines behind +N: mark the +N that fits.
+    const target = chip && chip.getClientRects().length ? chip
+      : [...$list.querySelectorAll('.routine-chip.rc-more')].find((n) => n.getClientRects().length) || $list.querySelector('.routine-row');
+    return { note: `in Routines › ${r ? r.label : 'a routine'}`, action: 'Show', target };
+  }
+  if (s) return null; // listed, folded away: the mark is all
+  if ($search.value.trim()) {
+    return { note: 'hidden by the search', action: 'Clear search', run: () => { clearTimeout(searchTimer); $search.value = ''; refresh(); } };
+  }
+  if (FILTER_KEYS.some((k) => k !== 'all' && k !== 'select' && isFilterOn(k))) {
+    return { note: 'hidden by a filter', action: 'Show all', run: showAllFilters };
+  }
+  return null; // not in the scan yet (no message sent): the list refetches it
+}
+
+/** Every filter off (the front pill's "Show all"). */
+function showAllFilters() {
+  activeFilter = 'all';
+  for (const c of $chips) c.setAttribute('aria-pressed', String(c.dataset.filter === 'all'));
+  for (const d of [$branchFilter, $branchFilterPop, $statusFilter, $statusFilterPop, $deployFilter, $deployFilterPop]) d.value = '';
+  if (tasks.jiraFilterActive()) tasks.resetJiraFilters();
+  $hideOrphans.checked = false;
+  paintFilters();
+  refresh();
+}
+
 // Task settings sections owned by other modules: Today's plan, GitHub activity.
 for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
   const fns = [plan.hooks, activity.hooks].map((h) => h[name]).filter(Boolean);
@@ -732,11 +796,14 @@ function showOrphans() {
 function render(fetched) {
   renderList(fetched);
   cardView.apply($list);
+  if (front) front.apply();
+  toTop.refresh();
 }
 
 function renderList(fetched) {
   tasks.closeMenu();
   lastSessions = fetched;
+  for (const s of fetched) seenTitles.set(s.id, s.title);
   $list.innerHTML = '';
   allRows = [];
   activeIndex = -1;
@@ -4308,6 +4375,7 @@ function switchTab(name) {
     v.hidden = k !== name;
   }
   showFeedInPill(name === 'sessions' ? 'live' : 'stream');
+  if (front) front.sync();
   // Office shares the Monitor SSE stream, so opening either starts it.
   if (name === 'monitor' || name === 'office') Monitor.start();
   if (name === 'office') Office.start();
@@ -4943,6 +5011,9 @@ async function pinSessions() {
   pipResizeObserver.observe($filterbar);
   syncFilterbarHeight();
   setPinButton(true);
+  front.sync();
+  front.apply();
+  toTop.refresh();
   w.addEventListener('pagehide', unpinSessions);
   $search.focus();
 
@@ -4969,6 +5040,9 @@ function unpinSessions() {
   filterbarObserver.observe($filterbar); // re-arm the page's own observer
   syncFilterbarHeight();
   setPinButton(false);
+  front.sync();
+  front.apply();
+  toTop.refresh();
 }
 
 if ('documentPictureInPicture' in window && !desktop) {
@@ -5022,6 +5096,7 @@ if (startVersion && /^\d+\.\d+\.\d+$/.test(startVersion)) {
   refresh();
 }
 connectLive(); // cheap registry feed (not the metrics stream) — stays on
+front.sync(); // the terminal in front (only while the list shows and the option is on)
 paintPill();
 // Light auto-refresh so new conversations show up without a manual reload.
 // Only the Sessions view polls (Monitor is SSE-driven), and we skip while a

@@ -23,6 +23,7 @@ export {
   isPidAlive,
 } from './liveSessions.js';
 export { focusSessionWindow } from './focus.js';
+export { createFrontWatcher, frontSupported, parseFrontLine, frontScript } from './frontWindow.js';
 export { dockPipWindow, PIP_WINDOW_TITLE } from './dock.js';
 export { openSession, placeWhenLive, placeLaunched } from './open.js';
 export {

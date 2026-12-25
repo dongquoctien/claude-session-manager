@@ -68,6 +68,7 @@ import { createStartupService } from './startupService.js';
 import { createDeployService } from './deployService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
+import { createFrontHub } from './front.js';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4777;
@@ -127,6 +128,7 @@ const MIME = {
  * @param {string} [opts.token]  override token (testing)
  * @param {number} [opts.cacheMs] how long a scan is reused (default 3000)
  * @param {Parameters<typeof createLiveHub>[0]} [opts.live]  live hub options (testing)
+ * @param {Partial<Parameters<typeof createFrontHub>[0]>} [opts.front]  "terminal in front" options (testing)
  * @param {string[]} [opts.wtSettingsFiles]  Windows Terminal settings.json files (testing:
  *   never the real ones)
  * @returns {{ server: http.Server, token: string }}
@@ -144,6 +146,7 @@ export function createServer(opts = {}) {
   const token = opts.token || crypto.randomBytes(24).toString('base64url');
   const cacheMs = opts.cacheMs ?? 3000;
   const liveHub = createLiveHub(opts.live);
+  const frontHub = createFrontHub({ liveHub, ...(opts.front || {}) });
   const taskService = opts.taskService || createTaskService(opts.taskDeps);
   const planService = createPlanService({ taskService, now: opts.planNow });
   const activity = createActivityService({ taskService, ...(opts.activityDeps || {}) });
@@ -327,6 +330,10 @@ export function createServer(opts = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/live') {
         return handleLive(req, res, liveHub);
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/front') {
+        return handleFront(req, res, frontHub);
       }
 
       if (req.method === 'GET' && url.pathname === '/api/monitor') {
@@ -1072,6 +1079,8 @@ export function createServer(opts = {}) {
     }
   });
 
+  // The "terminal in front" helper is a process of its own: never outlive the server.
+  server.on('close', () => frontHub.close());
   return { server, token };
 }
 
@@ -1284,6 +1293,36 @@ function handleLive(req, res, hub) {
   });
   const heartbeat = setInterval(() => { if (!closed) res.write(': ping\n\n'); }, 15000);
 
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  req.on('close', cleanup);
+  req.on('error', cleanup);
+  res.on('error', cleanup);
+}
+
+/**
+ * Server-Sent Events feed of the conversation the user is in (`event: front`,
+ * data `{ id, via: window|prompt, at }`), for "Follow the terminal in front".
+ * Takes nothing from the request: a page only opens it while it shows the
+ * list and has the option on (each client keeps the helper running).
+ */
+function handleFront(req, res, hub) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  });
+  res.write('retry: 3000\n\n');
+  let closed = false;
+  const unsubscribe = hub.subscribe((f) => {
+    if (!closed) res.write(`event: front\ndata: ${JSON.stringify(f)}\n\n`);
+  });
+  const heartbeat = setInterval(() => { if (!closed) res.write(': ping\n\n'); }, 15000);
   const cleanup = () => {
     if (closed) return;
     closed = true;

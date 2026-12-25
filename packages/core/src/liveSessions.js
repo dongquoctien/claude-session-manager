@@ -30,6 +30,7 @@ import { runPowerShell } from './powershell.js';
  * @property {string|null} waitingFor  what a `waiting` session waits on, if given
  * @property {number|null} since       when `status` last changed (ms epoch)
  * @property {number|null} startedAt   process start (ms epoch)
+ * @property {number|null} promptedAt  when the user last sent it a prompt (ms epoch)
  * @property {string|null} kind        e.g. `interactive`
  * @property {string|null} entrypoint  e.g. `cli`
  */
@@ -128,6 +129,9 @@ export function liveSessionMap(opts = {}) {
       waitingFor: str(r.waitingFor),
       since: num(r.statusUpdatedAt) ?? num(r.updatedAt) ?? num(r.startedAt),
       startedAt: num(r.startedAt),
+      // When the user last sent it a prompt: which conversation they are in,
+      // where the window can't tell (agent/src/front.js).
+      promptedAt: num(r.promptedAt),
       kind: str(r.kind),
       entrypoint: str(r.entrypoint),
     };
