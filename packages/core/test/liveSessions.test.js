@@ -49,7 +49,7 @@ test('fields are normalized; since prefers statusUpdatedAt, then updatedAt', () 
   const dir = tmpDir();
   writeRec(dir, {
     pid: ALIVE_PID, sessionId: 's1', status: 'waiting', waitingFor: 'permission',
-    startedAt: 100, updatedAt: 200, statusUpdatedAt: 300,
+    startedAt: 100, updatedAt: 200, statusUpdatedAt: 300, promptedAt: 250,
     procStart: '134391018044130220', kind: 'interactive', entrypoint: 'cli',
     name: 'derived-name', nameSource: 'derived',
   });
@@ -60,6 +60,7 @@ test('fields are normalized; since prefers statusUpdatedAt, then updatedAt', () 
     waitingFor: 'permission',
     since: 300,
     startedAt: 100,
+    promptedAt: 250,
     kind: 'interactive',
     entrypoint: 'cli',
   });

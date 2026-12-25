@@ -32,6 +32,7 @@ export const CARD_ITEMS = [
   { id: 'prompt', label: 'Last prompt', group: 'row', desc: 'The last thing typed in it' },
   { id: 'linked', label: 'How it was filed', group: 'row', desc: '"linked by you", "via /rename"… (a guess always says so)' },
   { id: 'phases', label: 'Group by phase', group: 'list', desc: 'Tasks under DEV / STG / PR / PROD, in that order; off = the ones that need you first, then the newest' },
+  { id: 'front', label: 'Follow the terminal in front', group: 'list', desc: 'Mark the conversation whose terminal you click (or last typed in), and scroll to it unless you are using the list' },
 ];
 
 const IDS = new Set(CARD_ITEMS.map((i) => i.id));
@@ -136,6 +137,7 @@ export const SAMPLE = {
   src: { base: '<span class="src">customName</span>', ctx: 'row-meta' },
   prompt: { base: '<div class="row-preview">/start-task ABC-123</div>' },
   phases: { base: '<div class="pg-sec"><b>STG</b><span>3 tasks</span><span class="nd">1 needs you</span><span class="line"></span></div>' },
+  front: { base: `<span class="front-badge">${ic('app-window')}<span>In front</span></span><span class="live-badge idle"><span class="live-dot"></span><span class="live-text">Idle</span></span>`, ctx: 'row-meta' },
 };
 
 /** The whole sample card: the usual look, with something for the user to do. */
@@ -145,9 +147,9 @@ export function sampleCard() {
     + `<span class="st st-progress">In Progress</span>${SAMPLE.sum.base}${SAMPLE.rel.base}`
     + `<span class="task-repos">${ic('folder')}<span>web</span></span><span class="group-count">1</span></div></div>`
     + `<div class="task-info">${PROGRESS}</div>`
-    + `<div class="row"><span class="row-star">${ic('star')}</span><div class="row-main">`
+    + `<div class="row in-front"><span class="row-star">${ic('star')}</span><div class="row-main">`
     + '<div class="row-title">ABC-123 Limit sign-in attempts</div><div class="row-meta">'
-    + '<span class="live-badge idle"><span class="live-dot"></span><span class="live-text">Idle</span></span>'
+    + SAMPLE.front.base
     + `${SAMPLE.linked.base}${SAMPLE.folder.base}${SAMPLE.branch.base}${SAMPLE.when.base}${SAMPLE.id.base}${SAMPLE.src.base}</div>`
     + `${SAMPLE.prompt.base}</div><span class="row-open" data-mode="open"><span>Open</span>${ic('play')}</span></div>`
     + '</section>';
@@ -166,6 +168,7 @@ export function partHtml(id, v = 'base') {
  *   kind: 'widget'|'web',
  *   el: (tag: string, cls?: string|null, text?: string) => HTMLElement,
  *   root: () => HTMLElement|null,
+ *   committed?: () => void,
  * }} h
  */
 export function createCardView(h) {
@@ -352,10 +355,13 @@ export function createCardView(h) {
       state = normalizeCard(draft, h.kind);
       try { localStorage.setItem(key, JSON.stringify(state)); } catch { /* private mode: this page only */ }
       applyTo(h.root(), state);
+      if (h.committed) h.committed();
       return true;
     },
     state: () => ({ ...state }),
     /** Tasks grouped under their phase (DEV / STG / PR / PROD)? */
     grouped: () => choiceOf(state, 'phases') !== 'hide',
+    /** Mark the conversation in front and scroll to it (front.js)? */
+    follows: () => choiceOf(state, 'front') !== 'hide',
   };
 }

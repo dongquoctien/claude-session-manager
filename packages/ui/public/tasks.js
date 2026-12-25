@@ -1104,6 +1104,7 @@ export function createTasks(ctx) {
   /** One routine chip: open / resume it, ▾ for a new session or an older one. */
   function routineChip(r) {
     const chip = el('span', 'routine-chip');
+    chip.dataset.routine = r.id; // its conversation in front marks it (front.js)
     const main = el('button', 'rc-main');
     main.type = 'button';
     main.append(el('span', null, r.label));

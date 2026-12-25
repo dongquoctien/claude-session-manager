@@ -3373,6 +3373,83 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .cv-root.cv-h-src .row-meta .src,
 .cv-root.cv-h-prompt .row-preview,
 .cv-root.cv-h-linked .row-meta .key-src.sure { display: none !important; }
+.cv-root.cv-h-front .front-badge { display: none !important; }
+.cv-root.cv-h-front .row.in-front { box-shadow: none; background: var(--bg-row); }
+
+/* Follow the terminal in front (front.js): the conversation whose terminal the
+   user is in. Accent bar + tint on its row, "In front" before its live badge,
+   a faint bar on its task's head; one flash when the list scrolls to it. */
+.row.in-front { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 11%, var(--bg-row)); }
+.row.in-front:hover, .row.in-front.active { background: color-mix(in srgb, var(--accent) 16%, var(--bg-row-hover)); }
+.row.in-front.flash { animation: front-flash 1.2s ease-out 1; }
+@keyframes front-flash {
+  0%, 25% { background: color-mix(in srgb, var(--accent) 34%, var(--bg-row)); }
+  100% { background: color-mix(in srgb, var(--accent) 11%, var(--bg-row)); }
+}
+.front-badge {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  font-size: 11px; font-weight: 600; line-height: 16px; color: var(--accent);
+  border-radius: 999px; padding: 0 7px 0 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.front-badge .icon { width: 12px; height: 12px; }
+.task-group.has-front > .task-head { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+/* A routine's conversation has no row in the Tasks layout: its chip is marked. */
+.routine-chip.has-front, .routine-row.has-front { box-shadow: 0 0 0 1.5px var(--accent); }
+.routine-row.has-front { border-radius: var(--radius); }
+.routine-chip.flash, .routine-row.flash { animation: front-ring 1.2s ease-out 1; }
+@keyframes front-ring { 0%, 25% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent); } }
+@media (prefers-reduced-motion: reduce) {
+  .row.in-front.flash, .routine-chip.flash, .routine-row.flash { animation: none; }
+}
+/* While the user is on the list it does not scroll: this pill offers it. */
+.front-pill {
+  position: fixed; left: 16px; right: 16px; bottom: 24px; margin: 0 auto;
+  width: fit-content; max-width: min(540px, calc(100% - 32px)); z-index: 60;
+  display: flex; align-items: center; gap: 8px; padding: 5px 5px 5px 12px;
+  border-radius: 999px; background: var(--bg-elev); color: var(--text); font-size: 12.5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  animation: front-pill-in 0.18s ease-out;
+}
+@keyframes front-pill-in { from { transform: translateY(8px); opacity: 0; } }
+.front-pill > .icon { width: 14px; height: 14px; color: var(--accent); flex: none; }
+.front-pill .fp-t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.front-pill .fp-t b { font-weight: 600; }
+.front-pill .fp-note { flex: none; color: var(--text-dim); white-space: nowrap; }
+.front-pill .fp-note::before { content: '· '; }
+.front-pill button {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 999px;
+  padding: 4px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.front-pill .fp-go { background: var(--accent); color: var(--on-accent); }
+.front-pill .fp-go .icon { width: 13px; height: 13px; }
+.front-pill .fp-go .fp-up { transform: rotate(180deg); }
+.front-pill .fp-x { background: transparent; color: var(--text-dim); padding: 4px 6px; }
+.front-pill .fp-x:hover { color: var(--text); }
+.front-pill .fp-x .icon { width: 13px; height: 13px; }
+body.widget .front-pill { bottom: 14px; }
+
+/* Back to top (toTop.js): bottom right of the list, once it is scrolled down.
+   Raised above the "In front" pill and the toast, which sit at the bottom
+   too and are as wide as the window in the widget and the pinned window. */
+.to-top {
+  position: fixed; right: 24px; bottom: 24px; z-index: 55;
+  width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center;
+  border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-dim); cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  opacity: 0; transform: translateY(8px); pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease, bottom 0.15s ease;
+}
+.to-top.show { opacity: 1; transform: none; pointer-events: auto; }
+.to-top:hover { color: var(--text); border-color: var(--accent); }
+.to-top:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.to-top .icon { width: 16px; height: 16px; }
+body:has(.front-pill) .to-top, body:has(.toast.show) .to-top { bottom: 72px; }
+/* The card's own margin (12px) and its thin scrollbar are inside the window. */
+body.widget .to-top { right: 28px; bottom: 24px; }
+body.widget:has(.front-pill) .to-top, body.widget:has(.toast.show) .to-top { bottom: 62px; }
+@media (prefers-reduced-motion: reduce) { .to-top { transition: none; } }
 
 /* Task settings › Cards */
 .cv-presets { display: flex; gap: 6px; margin: 2px 0 14px; }
