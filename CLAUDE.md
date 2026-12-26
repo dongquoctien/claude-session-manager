@@ -320,8 +320,16 @@ the rest of Cards). Verified on 12 real claude processes, one WT window each:
   not know comes to the front (a tab dragged out, a claude just started).
 - **Several claude tabs in one window:** WT's window title IS the selected
   tab's title, which is the console title claude sets (`✳ <name>` idle,
-  `◑ <name>` working; 11 of 11 equal). The tab = the PID whose console
-  title matches, the glyph left out; a tie → the one prompted last.
+  `◑ <name>` working; 11 of 11 equal). The helper sends **only** the PIDs
+  whose console title matches, glyph left out; a tie → the agent takes the
+  one prompted last of those. No claude tab matches (another program's tab
+  is selected) → the claude tab picked last in that window. Titles are read
+  again when none matches (≤ every 400ms, plus one look 450ms later).
+  Sending every tab's PID with the match first was a bug: the agent
+  re-sorted them by last prompt, so with sessions opened as tabs
+  (`terminalTabs`) switching tabs never moved the mark. Verified live:
+  three tabs in one window, switched by UIA, one tab renaming itself; the
+  mark followed every switch.
 - **No polling:** one PowerShell helper (C# compiled once, ~65 MB, ~0 CPU)
   with `SetWinEventHook` on EVENT_SYSTEM_FOREGROUND, plus title changes of
   the process hosting the top window (a tab switch changes the title, not
@@ -426,6 +434,11 @@ one of the user's **own rows as last read** + `set: selected | batch |
 passed` or `take: due | priority | tester`, with the `tok` of what was
 shown; a new row names a repo of one of their tasks and a tester of the
 settings. Cell text, branches and row numbers in a request are ignored.
+`/api/staging/bulk` is those same two kinds, several at once (≤ 30 tasks
+to add, ≤ 100 cells), checked the same way, in one write. `background:
+true` only changes when the answer comes (a job id at once);
+`/api/staging/jobs` takes nothing and says how csm's own writes went
+(what in words, state, outcome: no cells of the sheet).
 `/api/staging/signin` / `signout` take nothing: the sign-in window opens
 on the SAVED workbook's site (SharePoint only); the app's cookies are only
 sent to SharePoint by Chromium itself.
@@ -944,6 +957,23 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
   The link is kept when a sharing link given as the workbook is resolved;
   Test checks a typed one leads to the same rows (`linkOk`) and, in the
   desktop app, whether the download holds the same (`web.state`).
+- **A write the shared file never showed is held** (`late` and in this
+  computer's Excel copy → `pending`, `mine`, `expect` = what was written).
+  Seen on the real workbook with v0.10.4: an Add landed in Excel's cache
+  only. Excel claimed a clean close (no dialog at the write), but every later
+  open met "Performing cleanup" and the row was not on SharePoint. csm,
+  reading downloads, offered the same Add again, and Excel refused it
+  ("has a row for this branch"). Note that **a pending upload only moves
+  while Excel has the file open**, and with downloads csm hardly opens
+  it any more. Now:
+  - While held, nothing more is written, and the rows it added count as
+    listed (no Add offered again).
+  - A download that shows `expect` clears it (no Excel needed; downloads
+    stay every minute).
+  - A read that closes the workbook cleanly clears it too.
+  - A write Excel refuses (`exists` / `changed` / `twice`) while the
+    rows came from a download is read again **through Excel**, which sets
+    `pending` if it meets the upload dialog. The error says so.
 - **Columns by title, not position**: the first visible sheet whose header
   row (first 5) has Ticket, Repo, Branch, Assignee, Status.
 - **Other people edit it all day.** A row is found by its ticket + repo +
@@ -954,6 +984,30 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
   number's formula is copied from the row above. Afterwards the sheet is read
   again: the toast says so when it could not be checked. Two rows of the
   user's that say the same are never changed.
+- **Writes run in the background** (`startJob`, `/api/staging/jobs`). A write
+  is a hidden Excel open + write + save + close, then the check on the shared
+  file (≤ 30s of downloads, maybe an Excel read): seconds to over a minute,
+  more when Excel meets its upload dialog (60s for a write). The Add dialog
+  waited for all of it, could not be closed, and looked frozen. Now the
+  request is checked at once (rows as shown, tokens, git, settings, Jira's
+  facts reused from the dialog for 2 min: `factsOf`) and answered with a job
+  (202); the dialog closes, the page asks `GET jobs` every 1.5s and toasts
+  the outcome. One Excel at a time still (`turn`): a job behind another is
+  `queued`, and `pending` is checked again when its turn comes (the one
+  before may have left changes Excel could not upload). While a job is on
+  its way its tasks are **busy**: step `stgWriting` (no button), no row
+  buttons, `plan` / Add refuse them (409), the bulk dialog leaves them out.
+  Without `background` the request waits for the job (tests).
+- **Update the staging sheet** (`bulkInfo` / `bulk`, the "All tasks…" link
+  in the STG popup, and a strip on top of the Tasks layout when 2+ tasks'
+  steps ask something): every task's missing rows (status + tester per
+  task) and every cell that can change, in one dialog. Ticked at first =
+  what each task's step asks (the step's changes, the repos `stgAdd`
+  names); Jira differences and older missing repos are offered unticked;
+  Suggested / All / None. Everything ticked goes in **one** Excel write
+  (`writeSheet` takes edits and adds together): one open instead of one
+  per task, and all or nothing (one row not as shown → nothing written; the
+  error names it, `exists` with its ticket when several tasks add that repo).
 - **Read on demand:** when a page shows its tasks and the last read is older
   than `staging.every` minutes (15), **beside** GitHub (it used to wait for
   it: chips ~9s after a start). The floating button's

@@ -2478,6 +2478,11 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .pp-xh .icon { width: 13px; height: 13px; flex: none; }
 .pp-xh .tm { font-weight: 400; }
 .pp-xh .grow { flex: 1; }
+/* Title + time stay on one line; the links wrap as a group under them when the popup is narrow. */
+.stg-x .pp-xh { flex-wrap: wrap; row-gap: 3px; }
+.stg-x .pp-xh > span:not(.grow):not(.pp-xl) { white-space: nowrap; }
+.pp-xl { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; margin-left: auto; }
+.pp-xl .lnk { white-space: nowrap; }
 .stg-x .pp-pr { padding: 6px 0 4px; }
 .stg-x .pp-pr + .pp-pr { border-top-color: color-mix(in srgb, var(--border) 60%, transparent); }
 .stg-x .pp-line { padding-left: 0; }
@@ -2636,6 +2641,33 @@ label.sx-row { cursor: pointer; }
 .sx-ch .why { color: var(--dim-2); font-size: 12px; }
 .sx-more { margin-top: 8px; font-size: 12.5px; }
 .sx-more:empty { display: none; }
+/* "Update the staging sheet": every task at once. */
+.modal.modal-stg.stg-bulk { width: min(760px, calc(100% - 24px)); }
+.sb-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; font-size: 12.5px; color: var(--dim-2); }
+.sb-bar .grow { flex: 1 1 auto; }
+.sb-list { display: flex; flex-direction: column; gap: 10px; }
+.sb-task { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.sb-head { display: flex; align-items: center; gap: 10px; padding: 9px 11px; font-size: 13px; cursor: pointer; background: color-mix(in srgb, var(--text) 3%, transparent); }
+.sb-head input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.sb-head b { flex: none; }
+.sb-head .sum { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim-2); }
+.sb-head .st { flex: none; font-size: 11.5px; color: var(--dim-2); white-space: nowrap; }
+.sb-step { padding: 0 11px 8px 36px; font-size: 12px; color: var(--dim-2); background: color-mix(in srgb, var(--text) 3%, transparent); }
+.sb-task > .sx-row, .sb-add { border-top: 1px solid var(--border); }
+.sb-task > .sx-row { padding-left: 36px; }
+.sb-add .sx-row { padding-left: 36px; }
+.sb-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 11px 8px 36px; font-size: 12.5px; }
+.sb-form .l { font-weight: 600; color: var(--dim-2); }
+.sb-form select.field-input { width: auto; height: 29px; padding: 3px 6px; font-size: 12.5px; }
+.sb-form .sx-ro { height: 29px; font-size: 12.5px; }
+.sx-row .warn-t { flex: none; color: var(--warn-fg, var(--warn)); font-size: 11.5px; white-space: nowrap; }
+.stg-strip > .icon { color: var(--accent); }
+@media (max-width: 600px) {
+  .sb-task > .sx-row, .sb-add .sx-row, .sb-form { padding-left: 11px; }
+  .sb-step { padding-left: 11px; }
+  .sb-head .st { display: none; }
+  .sx-row .warn-t { white-space: normal; }
+}
 @media (max-width: 600px) {
   .sx-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sx-ch { grid-template-columns: minmax(0, 1fr) auto; }

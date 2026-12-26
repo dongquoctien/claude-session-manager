@@ -64,6 +64,20 @@ test('the window decides; nothing is sent before it answers', async () => {
   assert.equal(live.size, 0);
 });
 
+test('tabs of one window: the selected tab, not the one prompted last', () => {
+  // Sessions opened as tabs (`wt -w csm new-tab`): B was prompted last, the
+  // user switches tabs. The helper sends the tab whose title is the window's.
+  const live = fakeLive({ [A]: { pid: 1, promptedAt: 100 }, [B]: { pid: 2, promptedAt: 900 } });
+  const { createWatcher, made } = fakeWatcher();
+  const hub = createFrontHub({ liveHub: live, createWatcher, supported: true, firstWaitMs: 1000 });
+  const got = [];
+  hub.subscribe((f) => got.push(f.id));
+  made[0].o.onMapped([1, 2]);
+  for (const pid of [1, 2, 1]) made[0].o.onFront({ hwnd: 6, pids: [pid] });
+  assert.deepEqual(got, [A, B, A]);
+  hub.close();
+});
+
 test('a prompt moves the mark only for a process the window cannot place', () => {
   const live = fakeLive({ [A]: { pid: 1, promptedAt: 100 }, [C]: { pid: 3, promptedAt: 50 } });
   const { createWatcher, made } = fakeWatcher();

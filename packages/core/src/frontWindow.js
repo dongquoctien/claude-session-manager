@@ -22,6 +22,11 @@ import { spawnPowerShell, PS_TYPE_LOADER, psUseType } from './powershell.js';
  *    title claude sets (`✳ <name>` idle, `◑ <name>` working; 11 of 11
  *    equal). So when one window hosts several claude tabs, the tab is
  *    the one whose console title matches the window title (glyph left out).
+ *    Only the matching PIDs are sent: the agent picks the one prompted last
+ *    of what it gets, which with every tab's PID sent was always the same
+ *    tab (seen with sessions opened as tabs: switching tabs never moved the
+ *    mark). No tab matches (another program's tab is selected) → the claude
+ *    tab picked last in that window.
  *  - Triggers: Windows' own events — EVENT_SYSTEM_FOREGROUND, and the
  *    window title changing (a tab switch) — no polling. The glyph flips
  *    now and then while claude works (◐/◑, measured), which only re-runs the
@@ -31,8 +36,9 @@ import { spawnPowerShell, PS_TYPE_LOADER, psUseType } from './powershell.js';
  * only while a list follows it (agent/src/front.js), fed the live PIDs on
  * stdin, one line per change. It prints:
  *   `ready` · `mapped <pid,…>` (PIDs it found a window for) ·
- *   `front <hwnd> <pid,…>` (the claude window on top and the PIDs in it,
- *   the selected tab's first — usually just one).
+ *   `front <hwnd> <pid,…>` (the claude window on top and the PIDs that can
+ *   be its selected tab: usually one; several when their titles tie; all of
+ *   the window's when it can't tell).
  */
 
 const FRONT_CS = String.raw`
@@ -85,6 +91,10 @@ public static class CsmFront {
   static IntPtr nameHook = IntPtr.Zero; static uint nameHookPid = 0;
   static IntPtr zFound = IntPtr.Zero;
   static UIntPtr recheck = UIntPtr.Zero;
+  // Per window hosting several claude tabs: the tab picked last by its title.
+  static Dictionary<IntPtr, uint> lastTab = new Dictionary<IntPtr, uint>();
+  // The window title a late second look was asked for (once per title).
+  static string retried = "";
   static string last = "";
 
   public static void Start() {
@@ -145,10 +155,7 @@ public static class CsmFront {
     Safe();
     // Windows says "foreground changed" before it has finished moving the
     // window up the z-order: look again a moment later.
-    if (ev == EV_FOREGROUND) {
-      if (recheck != UIntPtr.Zero) KillTimer(IntPtr.Zero, recheck);
-      recheck = SetTimer(IntPtr.Zero, UIntPtr.Zero, 300, IntPtr.Zero);
-    }
+    if (ev == EV_FOREGROUND) Later(300);
   }
 
   static void Safe() { try { Evaluate(); } catch { } }
@@ -171,9 +178,22 @@ public static class CsmFront {
     foreach (var kv in rootOf) if (kv.Value == top) cands.Add(kv.Key);
     cands.Sort();
     if (cands.Count > 1) {
-      var pick = ByTitle(top, cands);
-      if (pick.Count == 0 && (DateTime.UtcNow - titlesAt).TotalMilliseconds > 400) { ReadTitles(cands); pick = ByTitle(top, cands); }
-      if (pick.Count > 0) { foreach (var p in cands) if (!pick.Contains(p)) pick.Add(p); cands = pick; }
+      string w = WinTitle(top);
+      var pick = ByTitle(w, cands);
+      if (pick.Count == 0) {
+        // Titles change (claude names the conversation): read them again, at
+        // most every 400ms, and once more a moment later when that was too soon
+        // (two quick tab switches) — no event may come after this one.
+        if ((DateTime.UtcNow - titlesAt).TotalMilliseconds > 400) { ReadTitles(cands); pick = ByTitle(w, cands); }
+        else if (retried != w) { retried = w; Later(450); }
+      }
+      if (pick.Count == 1) lastTab[top] = pick[0];
+      // No claude tab has the window's title (a tab of another program is
+      // selected): the claude tab of this window picked last, if still there.
+      else if (pick.Count == 0) { uint t; if (lastTab.TryGetValue(top, out t) && cands.Contains(t)) pick.Add(t); }
+      // Only the tabs that can be the selected one: the agent takes the one
+      // prompted last of several (titles tie), so the rest must not be sent.
+      if (pick.Count > 0) cands = pick;
     }
     HookTitles(top);
     string line = "front " + top.ToInt64() + " " + string.Join(",", cands);
@@ -193,6 +213,9 @@ public static class CsmFront {
     }
     rootOf = r2; titleOf = t2; roots = new HashSet<IntPtr>(r2.Values);
     mappedAt = titlesAt = DateTime.UtcNow;
+    var keep = new Dictionary<IntPtr, uint>();
+    foreach (var kv in lastTab) if (r2.ContainsKey(kv.Value) && r2[kv.Value] == kv.Key) keep[kv.Key] = kv.Value;
+    lastTab = keep;
     var ids = new List<uint>(r2.Keys); ids.Sort();
     Say("mapped " + string.Join(",", ids));
   }
@@ -223,11 +246,20 @@ public static class CsmFront {
       finally { FreeConsole(); }
     }
     titlesAt = DateTime.UtcNow;
+    retried = "";
   }
 
-  static List<uint> ByTitle(IntPtr top, List<uint> cands) {
-    var sb = new StringBuilder(1024); GetWindowText(top, sb, 1024);
-    string w = Norm(sb.ToString());
+  // Evaluate again in ms (one timer: a later call replaces an earlier one).
+  static void Later(uint ms) {
+    if (recheck != UIntPtr.Zero) KillTimer(IntPtr.Zero, recheck);
+    recheck = SetTimer(IntPtr.Zero, UIntPtr.Zero, ms, IntPtr.Zero);
+  }
+
+  static string WinTitle(IntPtr h) { var sb = new StringBuilder(1024); GetWindowText(h, sb, 1024); return sb.ToString(); }
+
+  // The PIDs whose console title is the window's title (= its selected tab's).
+  static List<uint> ByTitle(string title, List<uint> cands) {
+    string w = Norm(title);
     var out1 = new List<uint>();
     if (w.Length == 0) return out1;
     foreach (var p in cands) { string t; if (titleOf.TryGetValue(p, out t) && Norm(t) == w) out1.Add(p); }

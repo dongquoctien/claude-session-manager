@@ -27,7 +27,14 @@ test('the helper script: .NET only on its path, reads PIDs until stdin closes', 
   // The window in front decides when it is a claude terminal (the z-order lags the event), and a second look follows.
   assert.match(s, /IntPtr top = FrontRoot\(\);/);
   assert.match(s, /if \(roots\.Contains\(fg\) && Usable\(fg\)\) return fg;/);
-  assert.match(s, /SetTimer\(IntPtr\.Zero, UIntPtr\.Zero, 300, IntPtr\.Zero\)/);
+  assert.match(s, /if \(ev == EV_FOREGROUND\) Later\(300\);/);
+  assert.match(s, /SetTimer\(IntPtr\.Zero, UIntPtr\.Zero, ms, IntPtr\.Zero\)/);
+  // Several claude tabs in one window: only the PIDs whose title is the
+  // window's are sent. With every tab's PID the agent took the one prompted
+  // last whatever tab was selected (switching tabs never moved the mark).
+  assert.match(s, /if \(pick\.Count > 0\) cands = pick;/);
+  assert.ok(!/if \(!pick\.Contains\(p\)\) pick\.Add\(p\)/.test(s), 'the other tabs are not appended');
+  assert.match(s, /lastTab\.TryGetValue\(top, out t\) && cands\.Contains\(t\)/, 'no title match: the tab picked last');
   for (const never of ['SetConsoleTitle', 'SetForegroundWindow', 'SetWindowPos', 'keybd_event']) assert.ok(!s.includes(never), never);
 });
 
