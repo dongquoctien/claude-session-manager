@@ -300,15 +300,22 @@ export function createServer(opts = {}) {
         await staging.skip(body.key, body.skip !== false);
         return send(res, 200, { ok: true });
       }
-      if (!['POST plan', 'POST write', 'GET add', 'POST add'].includes(what)) return send(res, 404, { error: 'not found' });
+      // Writes on their way / just finished (ids, states, outcomes: nothing of the sheet).
+      if (what === 'GET jobs') return send(res, 200, { jobs: staging.jobs() });
+      if (!['POST plan', 'POST write', 'GET add', 'POST add', 'GET bulk', 'POST bulk'].includes(what)) return send(res, 404, { error: 'not found' });
       const all = await getSessions();
       const data = await staging.attach(taskService.info(all, settings), all, settings, { fresh: true });
+      // background: answered at once with a job (202); the page asks GET jobs how it went.
+      const opts = { background: body.background === true };
+      const done = (r) => send(res, r && r.job ? 202 : 200, r);
       if (what === 'POST plan') return send(res, 200, { changes: staging.plan(settings, data, body.changes).map((x) => x.change) });
-      if (what === 'POST write') return send(res, 200, await staging.write(settings, data, Array.isArray(body.changes) ? body.changes : []));
+      if (what === 'POST write') return done(await staging.write(settings, data, Array.isArray(body.changes) ? body.changes : [], opts));
+      if (what === 'GET bulk') return send(res, 200, await staging.bulkInfo(settings, data, all));
+      if (what === 'POST bulk') return done(await staging.bulk(settings, data, all, { adds: body.adds, changes: body.changes }, opts));
       const k = key(what === 'GET add' ? url.searchParams.get('key') : body.key);
       if (!k) return send(res, 400, { error: 'not a task key' });
       if (what === 'GET add') return send(res, 200, await staging.addInfo(settings, data, all, k));
-      return send(res, 200, await staging.add(settings, data, all, { key: k, repos: body.repos, status: body.status, tester: typeof body.tester === 'string' ? body.tester : '' }));
+      return done(await staging.add(settings, data, all, { key: k, repos: body.repos, status: body.status, tester: typeof body.tester === 'string' ? body.tester : '' }, opts));
     } catch (err) {
       if (err && err.status) return send(res, err.status, { error: err.message });
       throw err;

@@ -29,6 +29,12 @@ let webState = 'signin';
 let dlTable = null;
 let onSleep = null;
 const clone = (x) => JSON.parse(JSON.stringify(x));
+/** A write as excel.js makes it: cells of rows found by what they hold, new rows at the bottom. */
+function apply(ops) {
+  for (const e of ops.edits || []) table.find((r) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => r[k] === e.match[k]))[e.field] = e.to;
+  const added = (ops.adds || []).map((a) => { const row = last() + 1; table.push(R(row, a)); return { repo: a.repo, row }; });
+  return { ok: true, cells: (ops.edits || []).length, added, ms: 5 };
+}
 
 const R = (row, o) => ({ row, no: row - 1, ticket: 'ABC-1', repo: 'api', branch: 'ABC-1-fix', assignee: 'Sam', tester: '', due: '', priority: '', status: 'Waiting', note: '', ...o });
 let table = [
@@ -99,9 +105,7 @@ before(async () => {
         assert.equal(book, FILE, 'writes go to the file itself');
         calls.write.push(ops);
         if (onWrite) return onWrite(ops);
-        for (const e of ops.edits || []) table.find((r) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => r[k] === e.match[k]))[e.field] = e.to;
-        const added = (ops.adds || []).map((a) => { const row = last() + 1; table.push(R(row, a)); return { repo: a.repo, row }; });
-        return { ok: true, cells: (ops.edits || []).length, added, ms: 5 };
+        return apply(ops);
       },
     },
   });
@@ -364,7 +368,27 @@ test('signed in to SharePoint in the desktop app: downloaded, no Excel reads, wr
   assert.deepEqual(w.body, { ok: true, cells: 1, uploaded: true, verified: 'local', shared: false, on: 'excel', late: true });
   assert.equal(calls.slept - slept, 14, 'downloaded 15 times, 2s apart');
   assert.equal(x(), n + 1, 'then Excel once');
+  // Excel saved it but has not uploaded it: held, so the same change is not
+  // offered and written again on top of a copy the team does not have.
+  let held = (await tasks()).staging.pending;
+  assert.deepEqual([held.mine, held.waiting], [true, true]);
+  const again = await api('/api/staging/plan', { changes: [{ id: 'abc-1|admin|abc-1-ui|in batch', take: 'due' }] });
+  assert.equal(again.status, 409);
+  assert.match(again.body.error, /could not upload to the shared file yet/);
+  // Still not on SharePoint a minute later: held, read by download (no Excel).
+  clock += 2 * MIN;
+  n = x();
+  await tasks();
+  await settle();
+  assert.equal((await tasks()).staging.pending.waiting, true);
+  assert.equal(x(), n, 'downloaded, not Excel');
+  // The upload went: the next download shows it and nothing is held any more.
   dlTable = null;
+  clock += 2 * MIN;
+  await tasks();
+  await settle();
+  assert.equal((await tasks()).staging.pending, null, 'cleared by the download');
+  assert.equal(x(), n, 'no Excel for that either');
 
   // Signed out (or the cookies expired): Excel reads, and the page offers Sign in again.
   webState = 'signin';
@@ -406,11 +430,122 @@ test('signed in to SharePoint in the desktop app: downloaded, no Excel reads, wr
   assert.equal(x(), n + 1, 'Refresh asks Excel');
   assert.equal((await tasks()).staging.pending, null, 'which closed it cleanly');
 
+  // Excel refuses a write because its copy is not what the download showed
+  // (a row csm added that Excel never uploaded): it says so, and reads
+  // through Excel, which tells whether it holds changes it never uploaded.
+  table.find((r) => r.repo === 'admin').due = ''; // so Jira's date can be taken again
+  await api('/api/staging/refresh', {});
+  const p4 = (await api('/api/staging/plan', { changes: [{ id: 'abc-1|admin|abc-1-ui|in batch', take: 'due' }] })).body;
+  assert.ok(p4.changes && p4.changes.length, JSON.stringify(p4));
+  const { tok: tok4 } = p4.changes[0];
+  assert.equal((await tasks()).staging.source, 'web');
+  onWrite = (ops) => ({ ok: false, code: 'changed', error: ops.edits[0].id });
+  closeInfo = { dialog: 'Performing cleanup', dismissed: true, cleared: false };
+  n = x();
+  w = await api('/api/staging/write', { changes: [{ id: 'abc-1|admin|abc-1-ui|in batch', take: 'due', tok: tok4 }] });
+  onWrite = null;
+  assert.equal(w.status, 409);
+  assert.match(w.body.error, /Nothing was written.*holds an earlier change it has not uploaded yet/);
+  await settle();
+  assert.equal(x(), n + 1, 'read again through Excel');
+  held = (await tasks()).staging.pending;
+  assert.deepEqual([!!held, held.mine], [true, false], 'Excel met its upload dialog: held');
+  closeInfo = null;
+  await api('/api/staging/refresh', {});
+  assert.equal((await tasks()).staging.pending, null);
+
   // Sign out: forgotten, Sign in offered again.
   assert.deepEqual((await api('/api/staging/signout', {})).body, { ok: true });
   assert.equal(calls.signOut, 1);
   assert.equal((await tasks()).staging.web.state, 'signin');
   table = table.filter((r) => r.repo !== 'admin');
+  await api('/api/staging/refresh', {});
+});
+
+/** Ask GET jobs until the job has ended. */
+async function jobEnd(id) {
+  for (let i = 0; i < 100; i++) {
+    const j = (await api('/api/staging/jobs')).body.jobs.find((x) => x.id === id);
+    if (!j || j.state === 'done' || j.state === 'failed') return j;
+    await settle();
+  }
+  throw new Error('the job never ended');
+}
+
+test('writes run in the background: answered at once, the task busy until the write ends', async () => {
+  await api('/api/staging/refresh', {});
+  let d = await tasks();
+  assert.equal(d.tasks['ABC-1'].staging.step.id, 'stgAdd');
+  // Excel takes its time: the write waits until the test lets it go.
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  onWrite = async (ops) => { await gate; onWrite = null; return apply(ops); };
+  const r = await api('/api/staging/add', { key: 'ABC-1', repos: ['admin'], status: 'waiting', tester: '', background: true });
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  assert.equal(r.body.job.what, 'Add ABC-1 (admin) as Waiting');
+  await settle();
+  d = await tasks();
+  assert.deepEqual(d.tasks['ABC-1'].staging.busy, { what: 'Add ABC-1 (admin) as Waiting', state: 'writing' });
+  assert.deepEqual([d.tasks['ABC-1'].staging.step.id, d.tasks['ABC-1'].staging.step.label], ['stgWriting', null], 'no Add offered meanwhile');
+  assert.deepEqual(d.staging.jobs.map((j) => [j.what, j.state]), [['Add ABC-1 (admin) as Waiting', 'writing']]);
+  assert.match((await api('/api/staging/add?key=ABC-1')).body.error, /writing ABC-1 to the staging sheet right now/);
+  assert.ok(!(await api('/api/staging/bulk')).body.tasks.some((t) => t.key === 'ABC-1'), 'nor in Update the staging sheet');
+  assert.equal((await api('/api/staging/jobs')).body.jobs.find((j) => j.id === r.body.job.id).state, 'writing');
+  release();
+  const j = await jobEnd(r.body.job.id);
+  assert.equal(j.state, 'done');
+  assert.deepEqual(j.result, { ok: true, added: [{ repo: 'admin', row: 5 }], uploaded: null, verified: 'shared', shared: true, on: 'link' });
+  d = await tasks();
+  assert.equal(d.tasks['ABC-1'].staging.busy, undefined);
+  assert.deepEqual(d.staging.jobs, []);
+  assert.equal(d.tasks['ABC-1'].staging.rows.find((x) => x.repo === 'admin').status, 'Waiting');
+});
+
+test('"Update the staging sheet": what every task asks for, and the ticked part in ONE write', async () => {
+  const b = (await api('/api/staging/bulk')).body;
+  assert.deepEqual(b.tasks.map((t) => t.key), ['ABC-1', 'ABC-3']);
+  const [t1, t3] = b.tasks;
+  assert.deepEqual(t1.add.rows.map((r) => [r.repo, r.branch, r.rec]), [['api', 'ABC-1-fix', false]], 'a repo with no row: offered, not ticked (the step does not ask for it)');
+  assert.deepEqual([t1.add.status, t1.add.tester, t1.add.priority, t1.add.due.text], ['waiting', 'Kim', 'High', '17 Dec']);
+  assert.deepEqual(t1.changes.map((c) => [c.repo, c.column, c.to, c.rec]), [['admin', 'Status', 'Selected', true], ['admin', 'Tester', 'Kim', false]], 'the step\'s change ticked, Jira\'s difference not');
+  assert.deepEqual(t3.changes.map((c) => [c.column, c.rec]), [['Status', true], ['Due date', false], ['Priority', false], ['Tester', false]]);
+  assert.equal(b.next, 6);
+  assert.ok(!JSON.stringify(b).includes('colleague') && !JSON.stringify(b).includes('ABC-2'), 'nobody else\'s rows');
+
+  const pick = (c) => ({ id: c.id, ...(c.set !== undefined ? { set: c.set } : { take: c.take }), tok: c.tok });
+  const n = calls.write.length;
+  assert.equal((await api('/api/staging/bulk', {})).status, 400);
+  assert.equal((await api('/api/staging/bulk', { changes: [{ ...pick(t1.changes[0]), tok: 'other' }] })).status, 409);
+  assert.equal((await api('/api/staging/bulk', { adds: [{ key: 'ABC-1', repos: ['api'], status: 'passed' }] })).status, 400);
+  assert.equal((await api('/api/staging/bulk', { adds: [{ key: 'ABC-1', repos: ['api'], status: 'waiting' }, { key: 'ABC-1', repos: ['api'], status: 'waiting' }] })).status, 400);
+  assert.equal(calls.write.length, n);
+
+  const w = await api('/api/staging/bulk', {
+    adds: [{ key: 'ABC-1', repos: ['api'], status: 'waiting', tester: 'Holly', branch: 'evil' }],
+    changes: [pick(t1.changes[0]), pick(t3.changes[0]), pick(t3.changes[1])],
+  });
+  assert.deepEqual(w.body, { ok: true, cells: 3, added: [{ repo: 'api', row: 6 }], uploaded: null, verified: 'shared', shared: true, on: 'link' });
+  assert.equal(calls.write.length, n + 1, 'one write for all of it');
+  const ops = calls.write.at(-1);
+  assert.deepEqual(ops.edits.map((e) => [e.match.ticket, e.field, e.to]), [['ABC-1', 'status', 'Selected'], ['ABC-3', 'status', 'QA Passed'], ['ABC-3', 'due', dateCell('2026-12-17')]]);
+  assert.deepEqual(ops.adds, [{ ticket: 'ABC-1', repo: 'api', branch: 'ABC-1-fix', assignee: 'Sam', tester: 'Holly', due: dateCell('2026-12-17'), priority: 'High', status: 'Waiting' }]);
+  const d = await tasks();
+  assert.deepEqual(d.tasks['ABC-1'].staging.rows.map((r) => [r.repo, r.status]), [['admin', 'Selected'], ['api', 'Waiting']]);
+  assert.equal(d.tasks['ABC-3'].staging.chip.label, 'QA Passed');
+
+  // In the background, refused by Excel: the job says why, as a write would.
+  const again = (await api('/api/staging/bulk')).body.tasks.find((t) => t.key === 'ABC-1');
+  const sel = again.changes.find((c) => c.set === 'selected');
+  onWrite = (o) => ({ ok: false, code: 'changed', error: o.edits[0].id });
+  const r = await api('/api/staging/bulk', { changes: [pick(sel)], background: true });
+  assert.equal(r.status, 202);
+  assert.equal(r.body.job.what, 'Change 1 cell (1 task)');
+  const j = await jobEnd(r.body.job.id);
+  onWrite = null;
+  assert.deepEqual([j.state, j.status], ['failed', 409]);
+  assert.match(j.error, /Somebody changed ABC-1 \(api\) since it was read\. Nothing was written/);
+  await settle();
+  table = table.filter((x) => x.ticket !== 'ABC-1' && x.ticket !== 'ABC-3').concat([R(4, { ticket: 'ABC-3', branch: 'ABC-3-x', status: 'In Batch' })]);
   await api('/api/staging/refresh', {});
 });
 

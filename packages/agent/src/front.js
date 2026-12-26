@@ -81,7 +81,9 @@ export function createFrontHub(opts) {
       if (id && !ids.includes(id)) ids.push(id);
     }
     if (!ids.length) return;
-    // Several tabs whose titles match equally: the one prompted last.
+    // The helper sends only the tabs that can be the selected one (by title):
+    // one → that tab; several (titles tie, or it can't tell) → the one
+    // prompted last of those.
     const id = ids.length === 1 ? ids[0] : byPrompt(ids)[0][0];
     set(id, 'window');
     announce();

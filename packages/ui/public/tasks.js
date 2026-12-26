@@ -744,6 +744,7 @@ export function createTasks(ctx) {
     api, el, icon, toast, load, closeMenu,
     info: () => info || {},
     rerender: () => ctx.rerender(),
+    menuOpen: () => !!(openMenu && openMenu.menu.isConnected),
     openPop: togglePop,
     overlay: $('stg-overlay'),
   });
@@ -1446,6 +1447,9 @@ export function createTasks(ctx) {
     if (info && info.routines && info.routines.length) list.append(routinesRow());
     const queue = queueBlock();
     if (queue) list.append(queue);
+    // Several tasks the staging sheet asks something of: one Update for all; csm's writes on their way.
+    const sheetStrip = staging.strip();
+    if (sheetStrip) list.append(sheetStrip);
     const groups = new Map();
     const noTask = [];
     for (const s of sessions) {
