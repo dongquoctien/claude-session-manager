@@ -17,7 +17,12 @@ const KINDS = [
   { k: 'reviewedMerge', icon: 'git-merge', name: 'A PR I reviewed is merged', sub: 'Off by default: most of them are' },
   { k: 'reset', icon: 'history', name: 'A reset takes my ticket out of an environment', sub: 'While it is still being tested (Deploys tab): merge it again' },
 ];
-const ICON = { comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge', reset: 'history' };
+const ICON = {
+  comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge', reset: 'history',
+  qaFail: 'circle-alert', jiraAsk: 'message-circle', qaPass: 'circle-check', jiraMention: 'bell',
+};
+/** Jira comments (Task settings › Notify › Jira comments has their rows: comments.js). */
+const JIRA = new Set(['qaFail', 'jiraAsk', 'qaPass', 'jiraMention']);
 /** A reviewer's level at the start of a comment: "[HIGH] …". */
 const LEVEL_RE = /^\[(blocker|critical|high|medium|low|nit)\]\s*/i;
 
@@ -61,7 +66,7 @@ export function createActivity(ctx) {
     $bell.title = n ? `GitHub activity: ${n} not read yet` : 'GitHub activity on your PRs and the PRs you reviewed';
     $bell.setAttribute('aria-label', $bell.title);
     // A blue dot on the PR chip of a task with something not read yet.
-    const unread = new Set(on ? data.events.filter((e) => !e.read && e.mine).map(refOf) : []);
+    const unread = new Set(on ? data.events.filter((e) => !e.read && e.mine && !e.jira).map(refOf) : []);
     if (tasks.setUnreadPrs(unread)) ctx.rerenderIfTasks();
     if (open) fill();
   }
@@ -120,6 +125,19 @@ export function createActivity(ctx) {
         break;
       case 'reset':
         add(e.by ? b(e.by) : 'Someone', ' reset ', b(e.base), `${e.env ? ` (${e.env})` : ''}: `, el('span', 'pr', e.key || 'your ticket'), ' was taken out', el('span', 'pr', ` · ${repoName(e)}`));
+        break;
+      case 'qaFail':
+        add(b(e.by), ` reported ${e.result === 'blocked' ? 'it could not be tested' : e.result === 'incomplete' ? 'testing is not finished' : 'a failure'}${e.env ? ` on ${String(e.env).toUpperCase()}` : ''}`);
+        break;
+      case 'jiraAsk':
+        add(b(e.by), e.role ? el('span', `role ${e.role === 'QA' ? 'qa' : 'pl'}`, e.role) : '', e.ai ? ' asked you something' : ' wrote to you');
+        if (e.due) t.append(el('span', 'need', `reply by ${when(e.due)}`));
+        break;
+      case 'qaPass':
+        add(b(e.by), ` passed it${e.env ? ` on ${String(e.env).toUpperCase()}` : ''}`);
+        break;
+      case 'jiraMention':
+        add(b(e.by), ' mentioned you');
         break;
       default:
         add(prName(e));
@@ -184,6 +202,19 @@ export function createActivity(ctx) {
       acts.append(link('btn-ghost', 'external-link', 'On GitHub', gh, e));
     } else if (e.kind === 'reply') {
       acts.append(link('btn-ghost', 'external-link', 'Open the thread', gh, e));
+    } else if (JIRA.has(e.kind)) {
+      const cid = String(e.id || '').replace(/^jira:/, '');
+      const step = e.kind === 'qaFail' ? tasks.commentStep(e.key, 'qaFix') : e.kind === 'jiraAsk' ? tasks.commentStep(e.key, 'qaReply', cid) : null;
+      if (step) {
+        acts.append(button('btn-primary', 'play', step.command, step.live
+          ? `Switch to “${step.title}” (open now; it did this task's work) and copy ${step.command} to paste there`
+          : `Resume “${step.title}” (it did this task's work) and send it ${step.command}`, (x) => {
+          markRead([e.id]);
+          step.run(x);
+        }));
+        acts.lastChild.querySelector('span').classList.add('mono');
+      }
+      if (/^https:\/\//.test(e.url || '')) acts.append(link('btn-ghost', 'external-link', 'Open in Jira', e.url, e));
     } else if (e.kind === 'reset') {
       const step = tasks.remergeStep(e.key, e.base);
       if (step) {
@@ -215,7 +246,15 @@ export function createActivity(ctx) {
     m.append(el('span', 'tm', `${e.mine ? '' : 'you reviewed · '}${when(e.kind === 'resolve' ? e.seenAt : e.at)}`));
     bd.append(m);
     if (e.kind === 'resolve' && !e.mine) bd.append(el('div', 'm', 'your comment:'));
-    if (e.text) bd.append(quote(e.text));
+    if (e.text && e.jira && e.ai) {
+      // Claude's one line of what the comment says (it is marked as such).
+      const q = el('div', 'q');
+      const mk = el('span', 'ai-s');
+      mk.title = "Claude's reading of the comment";
+      mk.append(icon('sparkles'));
+      q.append(mk, document.createTextNode(e.text));
+      bd.append(q);
+    } else if (e.text) bd.append(quote(e.text));
     if (e.kind === 'reply' && e.quote) bd.append(el('div', 'm sub', `on your comment: ${e.quote}`));
     if (e.kind === 'merge' || e.kind === 'reviewedMerge') {
       const by = el('div', 'm');
@@ -245,7 +284,7 @@ export function createActivity(ctx) {
     pop.replaceChildren();
     const ev = data ? data.events : [];
     const head = el('div', 'gp-head');
-    head.append(icon('bell'), b('GitHub activity'), el('span', 'grow'));
+    head.append(icon('bell'), b(ev.some((e) => e.jira) ? 'Activity' : 'GitHub activity'), el('span', 'grow'));
     if (data && data.unread) {
       const all = el('button', 'lnk', 'Mark all read');
       all.type = 'button';
@@ -262,7 +301,8 @@ export function createActivity(ctx) {
     pop.append(head);
 
     const tabs = el('div', 'gp-tabs');
-    const groups = [['all', 'All', () => true], ['mine', 'My PRs', (e) => e.mine], ['reviewed', 'PRs I reviewed', (e) => !e.mine]];
+    const groups = [['all', 'All', () => true], ['mine', 'My PRs', (e) => e.mine && !e.jira], ['reviewed', 'PRs I reviewed', (e) => !e.mine],
+      ...(ev.some((e) => e.jira) ? [['jira', 'Jira', (e) => !!e.jira]] : [])];
     for (const [id, label, f] of groups) {
       const t = el('button', `gp-tab${tab === id ? ' on' : ''}`);
       t.type = 'button';
@@ -275,7 +315,7 @@ export function createActivity(ctx) {
     pop.append(tabs);
 
     const list = el('div', 'gp-list');
-    const shown = ev.filter(groups.find((g) => g[0] === tab)[2]);
+    const shown = ev.filter((groups.find((g) => g[0] === tab) || groups[0])[2]);
     if (!shown.length) {
       list.append(el('div', 'gp-empty', !data || !data.at
         ? `Nothing yet. csm looks every ${data ? data.every : 2} min while this list or the floating button is open; the first look only takes a snapshot, so only what happens after it shows here.`

@@ -759,6 +759,8 @@ export function createTaskService(deps = {}) {
     startFolder,
     filterName,
     ticketFacts,
+    /** Jira credentials of the saved site (null = not set up): comments are read with them. */
+    jiraCred: (settings) => credentials(settings),
     /** Settings or token changed: re-read the token, refetch on next request. */
     reset() {
       cred = undefined;

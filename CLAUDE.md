@@ -32,7 +32,10 @@ packages/
                          terminal colours (terminalTheme.js),
                          update check (update.js),
                          where a task is: DEV / STG / PR / PROD (progress.js),
-                         which terminal is in front (frontWindow.js)
+                         which terminal is in front (frontWindow.js),
+                         Jira comments: QA results + questions
+                         (jiraComments.js), Claude reading one
+                         (claudeRead.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
@@ -48,7 +51,9 @@ packages/
                          front.js = mark / scroll to the terminal in front;
                          toTop.js = the Back to top button;
                          settingsTabs.js = the tabs of Task settings;
-                         startup.js = the desktop app's start screen
+                         startup.js = the desktop app's start screen;
+                         comments.js = Task settings › Notify ›
+                         Jira comments (people, roles, commands)
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js,
                          ghToast.js = GitHub notification text,
@@ -448,6 +453,17 @@ whole number of minutes 1–30. Other people's comment text is stored and
 shown as text only (≤ 300 chars, `textContent`, XML-escaped in toasts);
 links are GitHub's own URLs from the search, and a toast button only ever
 opens an https://github.com/ URL.
+Jira comments: `/api/comments/*` answer 409 unless a Jira site is saved
+and Jira comments are on. `people` is GET (`?q=` = a user search on
+the **saved** site, ≥ 2 chars); `dismiss` takes a comment id (digits)
+the store holds **and someone else wrote**, nothing else; `refresh`
+takes nothing (≤ every 15s). Jira is only ever read (GET, `jiraGet`:
+the saved origin, `/rest/api/3/` only, no redirects). Comment text
+reaches the page as text only (≤ 600 chars, `textContent`); a link is
+built here (`commentUrl`: saved site + checked key + digits) and a toast
+button opens only `https://<host>/browse/<KEY>[?focusedCommentId=<n>]`
+(`isJiraUrl`). Fix / Reply are command **references** (`{kind: 'rule',
+id: 'qaFix' | 'qaReply', key}`) built from `settings.comments`.
 
 ## Jira tasks (`core/tasks.js` + friends, `agent/src/taskService.js`, `ui/public/tasks.js`)
 
@@ -851,6 +867,86 @@ actions, PRs with a `skipPrLabels` label. Verified on real data:
   unread count in its badge (state `gh`, 9+ above 9); menu **GitHub
   activity (N new)…** and **Notify me** › session waits + the 6 kinds +
   Notification settings….
+
+## Jira comments (`core/jiraComments.js`, `core/claudeRead.js`, `agent/src/commentService.js`, `ui/public/comments.js`)
+
+csm could not tell that QA had failed a ticket, or that someone had asked
+the user something and was waiting: both live only in the ticket's
+comments. Now the comments of the user's unfinished tasks' tickets are
+read; QA's results go into the progress bar (a red STG / DEV / PROD step,
+the rounds), and failures and questions become the card's line, a mark on
+the row of the conversation that did the work, events in the bell and
+Windows toasts. Verified on 3 real tickets (comments of 0.3–4k chars):
+- **Read:** `GET /rest/api/3/issue/<key>/comment?orderBy=-created`
+  (newest 50), ADF → text (`adfText`: mentions as `@Name` + their
+  account ids, tables as `a | b`, media `[image]`), bots (app accounts)
+  left out, ≤ 4,000 chars each. **Only for a ticket whose Jira `updated`
+  changed** since its comments were read (the issue search now asks for
+  `updated` + `reporter`), ≤ 40 tickets, 4 at a time; a ticket with no
+  `updated` (a parent seen through its sub-task) on the Jira refresh
+  interval. **When** (Task settings › Jira comments › Check for new
+  comments, `comments.every`): 0 (default) = whenever the tasks' issues
+  are read again (`refreshMinutes`; a pass ≥ 30s after the last); or
+  every 1–60 minutes on its own clock — one `search/jql` with
+  `fields=updated` per 50 tickets (`fetchUpdated`), then only the
+  changed tickets' comments (the task data's `updated` if that search
+  fails). Not sooner, whatever the task data says. Claude reads each
+  comment once, so the interval costs no Claude.
+  `/rest/api/3/myself` once: the user's comments answer the
+  others. Store `~/.claude/csm-jira-comments.json` (tickets, readings,
+  closed questions, people seen; text older than 14 days cut to 300).
+  Comments are read for the task's key (the rolled-up parent), not its
+  sub-tasks.
+- **Claude reads each comment once** (Task settings, on by default):
+  `claude -p --model haiku --tools "" --strict-mcp-config
+  --no-session-persistence --output-format json --json-schema …`
+  (`launchEnv()`, `windowsHide`), the comment on **stdin** as data, never
+  on the command line; the answer must match the schema and each value
+  is checked (`parseRead`). Gives `result` (failed / blocked /
+  incomplete / passed / none), `ask` (me / other / none), `retest`, `env`
+  and one line. Measured on 4 real QA comments: 4.3–5.3s, ~$0.01 each, all
+  four right — two failures, a pass with a question "not blocking", a
+  request that reports no result. Other people's comments of the last 14
+  days first, then the user's own after a failure still open (does it ask
+  for a re-test?) — in the same pass. ≤ 25 a pass, the rest next time; a
+  failed reading is tried again after 1h. One-line summaries are marked
+  with a sparkle everywhere.
+- **Without Claude** (off, not installed, failed): `readByRules` — never
+  a verdict (a wrong red is worse than none). A QA comment is "QA
+  replied", a mention "mentions you"; the user's own comment asks for a
+  re-test only when it says so ("ready for your re-test", "please verify
+  again").
+- **People** (Task settings › Notify › Jira comments): everyone seen on
+  the tickets (comment authors, Reporter), most seen first, a role each:
+  QA / Planner / Decides / Requester / Dev. **QA**'s results are test
+  rounds and get Fix / Reply (`comments.fix` / `reply`, run in the
+  conversation that did the work like every next step). Anyone else who
+  asks shows with their role and only **Open in Jira**: a planner's or
+  requester's question is answered by the user, not a command. Nobody
+  marked QA yet → anyone's results count. A ticket's Reporter is
+  Requester on it unless set. Add someone = a user search on the site.
+- **Questions:** an ask with no answer = no comment of the user's after
+  it, not closed with **No answer needed** (`dismiss`, undo in the same
+  place), ≤ 14 days old. Due = `replyHours` (default 4) **working**
+  hours, Mon–Fri 09:00–18:00 local (`workingDue`): amber an hour before,
+  red after. A failure that also asks something gets only its Fix.
+- **Progress:** rounds per phase by the comment's environment (none
+  named → where QA tests now: STG during PR). Failed → that phase's QA
+  step red, item `qaFix` (prio 0: first of all); the user asked for a
+  re-test after it → QA testing round N+1; passed → ticked. **Being
+  fixed** (`qaFixing`, blue info line, spinner mark): the conversation
+  that did the work is busy and was prompted after the failure.
+  Questions: items `qaReply` / `jiraAsk` (prio 1, ≤ 3, due first), kind
+  `bad` once late. The popup has a **Jira comments** line under its head
+  (not at the bottom: it read as part of PROD) that opens the comments
+  view in its place — To answer / Answered / Being read / Nothing to
+  answer — and the QA rounds inside their phase.
+- **Events** (`activity.add`, ids `jira:<commentId>`): `qaFail`,
+  `jiraAsk` (toast on), `qaPass`, `jiraMention` (list only, `QUIET_KINDS`).
+  The first pass only takes a snapshot. The bell gets a **Jira** tab;
+  the widget's Notify me has a Jira comments heading.
+- Tests fake Jira and Claude (`commentDeps`: fetchComments, fetchMyself,
+  searchUsers, readComment, claudeAvailable): nothing leaves the machine.
 
 ## Staging sheet (`core/stagingSheet.js`, `core/excel.js`, `core/xlsx.js`, `desktop/src/msSession.js`, `agent/src/stagingService.js`, `ui/public/staging.js`)
 

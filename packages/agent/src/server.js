@@ -67,6 +67,7 @@ import { createActivityService } from './activityService.js';
 import { createStagingService } from './stagingService.js';
 import { createStartupService } from './startupService.js';
 import { createDeployService } from './deployService.js';
+import { createCommentService } from './commentService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 import { createFrontHub } from './front.js';
@@ -153,6 +154,7 @@ export function createServer(opts = {}) {
   const activity = createActivityService({ taskService, ...(opts.activityDeps || {}) });
   const staging = createStagingService({ taskService, ...(opts.stagingDeps || {}) });
   const deploys = createDeployService({ activity, ...(opts.deployDeps || {}) });
+  const comments = createCommentService({ taskService, activity, ...(opts.commentDeps || {}) });
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
@@ -425,6 +427,9 @@ export function createServer(opts = {}) {
           extraKeys: planService.keys(settings),
         });
         const data = taskService.info(all, settings);
+        // Jira comments: read again when a ticket changed (Jira's refresh
+        // brings its `updated`), in the background like the deploys.
+        comments.maybeRead(settings, data);
         await staging.attach(data, all, settings, { fresh: !!key });
         // Deploys: gh only (no Excel), so the floating button's polling reads
         // them too: a reset that takes a ticket out is told even with no page open.
@@ -443,6 +448,7 @@ export function createServer(opts = {}) {
           } : null;
           return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
+        comments.attach(data, settings, all);
         // Where each task is (DEV / STG / PR / PROD) and what to do now: from
         // everything above, so it goes last.
         attachProgress(data, settings);
@@ -481,6 +487,35 @@ export function createServer(opts = {}) {
         await activity.markRead({ ids: Array.isArray(body.ids) ? body.ids : [], all: body.all === true });
         const v = activity.view(readSettings(), { summary: true });
         return send(res, 200, { ok: true, unread: v.unread });
+      }
+
+      if (url.pathname.startsWith('/api/comments/')) {
+        // Jira comments (commentService.js). people: seen on the user's
+        // tickets, or ?q= people of the saved Jira site by name (GET only);
+        // dismiss: "No answer needed" on a comment the store holds (someone
+        // else's), or taken back; refresh: read now (at most every 15s).
+        const settings = readSettings();
+        if (!comments.on(settings)) return send(res, 409, { error: 'Set up Jira (Task settings › Tasks / Jira) and turn on Jira comments first.' });
+        if (req.method === 'GET' && url.pathname === '/api/comments/people') {
+          const q = (url.searchParams.get('q') || '').trim();
+          try {
+            return send(res, 200, await comments.people(settings, q.length >= 2 ? q : ''));
+          } catch (err) {
+            return send(res, 502, { error: String(err && err.message ? err.message : err) });
+          }
+        }
+        if (req.method === 'POST' && url.pathname === '/api/comments/dismiss') {
+          const body = (await readJson(req)) || {};
+          if (typeof body.id !== 'string' || !/^\d{1,15}$/.test(body.id)) return send(res, 400, { error: 'not a comment id' });
+          const ok = await comments.dismiss(body.id, body.undo === true);
+          return send(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'not a comment on your tickets' });
+        }
+        if (req.method === 'POST' && url.pathname === '/api/comments/refresh') {
+          const all = await getSessions();
+          await comments.refresh(settings, taskService.info(all, settings));
+          return send(res, 200, { ok: true });
+        }
+        return send(res, 404, { error: 'not found' });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/pr/asked') {

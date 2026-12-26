@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchIssues, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from '../src/jira.js';
+import { fetchIssues, fetchUpdated, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from '../src/jira.js';
 
 const cred = { site: 'https://x.atlassian.net', email: 'me@example.com', token: 'tok' };
 const issue = (key, extra = {}) => ({ key, fields: {
@@ -109,4 +109,14 @@ test('ticket facts: due date, priority, and the people of Reporter and the co-wo
   assert.deepEqual(out.get('ABC-2'), { due: null, priority: null, people: [] });
   assert.equal(new URL(f.calls[1].url).searchParams.get('fields'), 'duedate,priority,reporter,customfield_10,customfield_11');
   assert.ok(f.calls.every((c) => c.init.method === 'GET'));
+});
+
+test('fetchUpdated: only the updated field, one search per 50 keys', async () => {
+  const f = fakeFetch((u) => ({ body: { issues: u.searchParams.get('jql').match(/[A-Z]+-\d+/g).map((k) => ({ key: k, fields: { updated: `2026-12-27T10:00:00.000+0700 ${k}` } })) } }));
+  const keys = Array.from({ length: 51 }, (_, i) => `ABC-${i + 1}`);
+  const out = await fetchUpdated(cred, keys, { fetch: f });
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls.every((c) => c.init.method === 'GET' && new URL(c.url).searchParams.get('fields') === 'updated'));
+  assert.equal(out.size, 51);
+  assert.equal(out.get('ABC-7'), '2026-12-27T10:00:00.000+0700 ABC-7');
 });

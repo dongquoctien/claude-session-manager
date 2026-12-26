@@ -18,7 +18,7 @@ export const TAB_SETTINGS = {
   github: (s) => [s.githubRepos, s.githubLogin, s.rules.developBranch, s.rules.masterBranch, s.reviewRemindDays, s.approvalsNeeded, s.skipPrLabels],
   deploys: (s) => [s.deploys],
   next: (s) => [s.rules.inProgress, s.rules.merged, s.rules.inReview, s.rules.ready, s.rules.released, s.rules.commands],
-  notify: (s) => [s.activity],
+  notify: (s) => [s.activity, s.comments],
   staging: (s) => [s.staging],
   // Cards: kept in this window (cardView.js), not in the settings file.
   cards: () => [],

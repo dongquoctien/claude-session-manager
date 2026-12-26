@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { configDir } from './paths.js';
-import { ACTIVITY_KINDS } from './ghActivity.js';
+import { ACTIVITY_KINDS, QUIET_KINDS } from './ghActivity.js';
 
 /**
  * Task settings, kept on this machine only (`~/.claude/csm-settings.json`).
@@ -20,6 +20,12 @@ export const KEY_SOURCES = ['branch', 'worktree', 'rename', 'prompt', 'aiTitle']
 export const RULE_COMMANDS = ['openPrDevelop', 'openPrMaster', 'prPost', 'feedback', 'cleanWorktree'];
 /** Rules that run another rule's command: asking for (another) review is the post command. */
 export const RULE_ALIASES = { askReview: 'prPost', askAgain: 'prPost', reapprove: 'prPost' };
+/** Jira comment steps whose button runs a command of Task settings › Jira comments. */
+export const COMMENT_COMMANDS = { qaFix: 'fix', qaReply: 'reply' };
+/** Task settings › Jira comments › Check for new comments: minutes; 0 = when Jira is refreshed. */
+export const COMMENT_EVERY = [0, 1, 2, 5, 10, 15, 30, 60];
+/** What a person on the user's tickets is to them (Task settings › Jira comments). */
+export const PERSON_ROLES = ['qa', 'planner', 'decides', 'requester', 'dev'];
 
 const MAX_LIST = 50;
 const MAX_STR = 200;
@@ -80,6 +86,21 @@ const MAX_ROUTINES = 20;
  * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
  * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
  * @property {DeploySettings} deploys  environments: their branch and deploy workflows
+ * @property {CommentSettings} comments  Jira comments on the user's tickets
+ */
+
+/**
+ * @typedef {Object} CommentSettings
+ * @property {boolean} on        read the comments of the user's tasks' tickets (needs Jira)
+ * @property {boolean} claude    Claude reads each new comment (`claude -p`, cheapest model)
+ * @property {number} every      look for new comments every this many minutes, on its
+ *           own (COMMENT_EVERY); 0 = whenever Jira is refreshed (`refreshMinutes`)
+ * @property {number} replyHours  a question to the user is due this many working
+ *           hours later (Mon–Fri 09:00–18:00)
+ * @property {{ id: string, name: string, role: string }[]} people  Jira accounts and
+ *           what they are to the user (PERSON_ROLES): QA's comments are test results
+ * @property {string} fix        command of "QA failed → Fix" ({key}; '' = Open in Jira)
+ * @property {string} reply      command of "QA asked → Reply" ({key}; '' = Open in Jira)
  */
 
 /**
@@ -190,11 +211,12 @@ export function defaultSettings() {
     plan: { files: [], remind: false, remindAt: '15:00', showButton: true },
     activity: {
       every: 2,
-      notify: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, k !== 'reviewedMerge'])),
+      notify: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, !QUIET_KINDS.includes(k)])),
       list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
     },
     staging: { workbook: '', link: '', name: '', testers: [], every: 15 },
     deploys: { envs: [], remerge: '', every: 5 },
+    comments: { on: true, claude: true, every: 0, replyHours: 4, people: [], fix: '', reply: '' },
   };
 }
 
@@ -408,6 +430,20 @@ export function normalizeSettings(raw) {
   out.deploys.remerge = cleanCommand(dp.remerge);
   const dEvery = Number(dp.every);
   if (Number.isFinite(dEvery)) out.deploys.every = Math.min(60, Math.max(2, Math.round(dEvery)));
+  const cm = r.comments && typeof r.comments === 'object' ? r.comments : {};
+  for (const k of ['on', 'claude']) if (typeof cm[k] === 'boolean') out.comments[k] = cm[k];
+  const cEvery = Number(cm.every);
+  if (COMMENT_EVERY.includes(cEvery)) out.comments.every = cEvery;
+  const hrs = Number(cm.replyHours);
+  if (Number.isFinite(hrs)) out.comments.replyHours = Math.min(40, Math.max(1, Math.round(hrs)));
+  for (const p of Array.isArray(cm.people) ? cm.people : []) {
+    if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !/^[A-Za-z0-9:_-]{6,128}$/.test(p.id)) continue;
+    if (!PERSON_ROLES.includes(p.role) || out.comments.people.some((x) => x.id === p.id)) continue;
+    out.comments.people.push({ id: p.id, name: cleanStr(p.name, 80), role: p.role });
+    if (out.comments.people.length >= MAX_LIST) break;
+  }
+  out.comments.fix = cleanCommand(cm.fix);
+  out.comments.reply = cleanCommand(cm.reply);
   return out;
 }
 
@@ -490,6 +526,10 @@ export function buildFirstCommand(settings, fc, taskKey) {
     if (!env || !tpl) return null;
     if (tpl.includes('{key}') && !key) return null;
     return cleanCommand(tpl.replaceAll('{branch}', env.branch).replaceAll('{key}', key || '')) || null;
+  }
+  if (fc.kind === 'rule' && Object.hasOwn(COMMENT_COMMANDS, String(fc.id))) {
+    // A Jira comment's button (QA failed → Fix, QA asked → Reply).
+    return settings.comments ? fill(settings.comments[COMMENT_COMMANDS[String(fc.id)]]) : null;
   }
   if (fc.kind === 'rule') {
     const id = Object.hasOwn(RULE_ALIASES, String(fc.id)) ? RULE_ALIASES[String(fc.id)] : String(fc.id);
