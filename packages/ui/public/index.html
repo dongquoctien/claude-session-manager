@@ -995,6 +995,9 @@
         </div>
         <div id="set-stg-state" class="hint"></div>
         <p class="hint">With a sharing link, open the file once in the Excel desktop app first: csm then finds the file's own address by itself.</p>
+        <label class="field-label" for="set-stg-link">Sharing link, to check writes <span class="muted">(optional)</span></label>
+        <input id="set-stg-link" class="field-input mono" type="text" spellcheck="false" placeholder="https://….sharepoint.com/:x:/… (Share › Copy link of the same workbook)" />
+        <p class="hint">After a write csm reads the shared file itself through this link, so "written" means your team can see it. Without it csm can only read this computer's copy, which also holds changes Excel has not uploaded yet. Filled in by itself when the Workbook box was given a sharing link.</p>
         <div class="set-grid">
           <div>
             <label class="field-label" for="set-stg-name">My name in its Assignee column</label>
@@ -1012,13 +1015,22 @@
           <input id="set-stg-every" class="field-input" type="number" min="5" max="120" step="5" />
           <span>minutes while this list is open</span>
         </div>
-        <p class="hint">Read with Excel on this computer, hidden: it is signed in already. It takes a few seconds and closes again.</p>
+        <p class="hint">Fastest, in the desktop app: sign in to SharePoint once (the staging sheet in a task's STG phase › Sign in). csm then downloads the workbook and reads it in under a second, without Excel, every minute while the list is open; Test says whether it can. Otherwise it reads with Excel on this computer, hidden: it is signed in already, takes a few seconds and closes again. Writes always go through Excel.</p>
         <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>The address stays in <code>~/.claude/csm-settings.json</code> on this computer, not in the code. csm writes only after you confirm, only to rows with your name, and nothing at all if a cell changed since you saw it.</span></div>
       </section>
       </div>
       <!-- Cards: built by cardView.js (sample card + one picture per part). -->
       <div class="st-panel" role="tabpanel" id="st-panel-cards" data-panel="cards" aria-labelledby="st-tab-cards" hidden></div>
       <div class="st-panel" role="tabpanel" id="st-panel-app" data-panel="app" aria-labelledby="st-tab-app" hidden>
+      <section class="set-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg> Terminal window</h3>
+        <p class="desc">Where csm opens or resumes a conversation in Windows Terminal.</p>
+        <div class="checks">
+          <label class="toggle"><input type="checkbox" id="set-term-tabs" /> Open every session as a tab of one window</label>
+        </div>
+        <p class="hint">The first session opens csm's own window (named <code>csm</code>), the next ones become its tabs. Your other Windows Terminal windows are never used. Off: a window per session.</p>
+      </section>
+
       <section class="set-sec" id="set-term-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-palette"/></svg> Terminal colours</h3>
         <p class="desc">Colours of the Windows Terminal tab csm opens or resumes a conversation in. csm's own schemes are added to Windows Terminal as a fragment: your settings.json is changed only by the Tab bar button below.</p>

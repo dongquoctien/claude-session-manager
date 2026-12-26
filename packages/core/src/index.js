@@ -51,6 +51,7 @@ export {
   RULE_COMMANDS,
   TERMINAL_COLORS,
   CSM_SCHEMES,
+  CSM_WT_WINDOW,
 } from './settings.js';
 export {
   detectTask,
@@ -70,6 +71,7 @@ export { nextStep, inMaster } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
 export { fetchIssues, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from './jira.js';
 export { readSheet, writeSheet } from './excel.js';
+export { readXlsxBuffer, xlsxSheets, stagingTable } from './xlsx.js';
 export { branchPushState } from './gitPushed.js';
 export { isShareLink, shareRoot, recentWorkbooks, resolveShareLink } from './workbookLink.js';
 export {

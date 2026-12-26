@@ -22,7 +22,7 @@ export const TAB_SETTINGS = {
   staging: (s) => [s.staging],
   // Cards: kept in this window (cardView.js), not in the settings file.
   cards: () => [],
-  app: (s) => [s.terminalColors, s.terminalSchemes],
+  app: (s) => [s.terminalColors, s.terminalSchemes, s.terminalTabs],
 };
 export const TAB_NAMES = { tasks: 'Tasks', jira: 'Jira', today: 'Today', github: 'GitHub', deploys: 'Deploys', next: 'Next step', notify: 'Notify', staging: 'Staging', cards: 'Cards', app: 'App' };
 

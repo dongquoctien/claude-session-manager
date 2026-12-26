@@ -74,6 +74,8 @@ const MAX_ROUTINES = 20;
  * @property {'follow'|'dark'|'light'|'off'} terminalColors  colour scheme of the
  *           Windows Terminal csm opens: follow csm's theme, always one, or WT's own
  * @property {{ dark: string, light: string }} terminalSchemes  scheme names used
+ * @property {boolean} terminalTabs  open every session as a tab of ONE Windows
+ *           Terminal window (named `CSM_WT_WINDOW`) instead of a window each
  * @property {PlanSettings} plan  "Today's plan": where the day's list is read from
  * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
  * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
@@ -101,6 +103,10 @@ const MAX_ROUTINES = 20;
  * @typedef {Object} StagingSettings
  * @property {string} workbook   its SharePoint / OneDrive address (a sharing link
  *           works too), or a full path to an .xlsx file ('' = the feature is off)
+ * @property {string} link       a sharing link of the same workbook ('' = none): only
+ *           read, through its download, to check a write on the shared file itself
+ *           rather than on this computer's copy (Excel's cache can hold changes it
+ *           has not uploaded yet)
  * @property {string} name       the user's name in its Assignee column
  * @property {string[]} testers  names of the Tester column csm may fill in, when
  *           the ticket's Reporter or a co-worker is one of them
@@ -139,6 +145,12 @@ const MAX_ROUTINES = 20;
 export const TERMINAL_COLORS = ['follow', 'dark', 'light', 'off'];
 /** Names of the schemes csm installs (core/terminalTheme.js). */
 export const CSM_SCHEMES = { dark: 'CSM Dark', light: 'CSM Light' };
+/**
+ * Name of the Windows Terminal window the sessions open in as tabs
+ * (settings.terminalTabs): `wt -w <name> new-tab` creates it the first time
+ * and adds a tab to it after that — the user's other WT windows are never used.
+ */
+export const CSM_WT_WINDOW = 'csm';
 const MAX_FILTERS = 10;
 
 /** @returns {Settings} */
@@ -174,13 +186,14 @@ export function defaultSettings() {
     queueInMenu: true,
     terminalColors: 'follow',
     terminalSchemes: { ...CSM_SCHEMES },
+    terminalTabs: false,
     plan: { files: [], remind: false, remindAt: '15:00', showButton: true },
     activity: {
       every: 2,
       notify: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, k !== 'reviewedMerge'])),
       list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
     },
-    staging: { workbook: '', name: '', testers: [], every: 15 },
+    staging: { workbook: '', link: '', name: '', testers: [], every: 15 },
     deploys: { envs: [], remerge: '', every: 5 },
   };
 }
@@ -359,6 +372,7 @@ export function normalizeSettings(raw) {
     const v = cleanSchemeName(ts[k]);
     if (v) out.terminalSchemes[k] = v;
   }
+  if (typeof r.terminalTabs === 'boolean') out.terminalTabs = r.terminalTabs;
   const pl = r.plan && typeof r.plan === 'object' ? r.plan : {};
   out.plan.files = cleanList(pl.files, (s) => s.length <= 300 && /\.(md|txt)$/i.test(s), 5);
   if (typeof pl.remind === 'boolean') out.plan.remind = pl.remind;
@@ -373,6 +387,8 @@ export function normalizeSettings(raw) {
   }
   const sg = r.staging && typeof r.staging === 'object' ? r.staging : {};
   out.staging.workbook = cleanWorkbook(sg.workbook);
+  const link = cleanWorkbook(sg.link);
+  if (/^https:\/\/[^/]+\/:x:\//i.test(link)) out.staging.link = link; // a sharing link only
   const me = cleanStr(sg.name, 60);
   if (NAME_RE.test(me)) out.staging.name = me;
   out.staging.testers = cleanList(sg.testers, (s) => NAME_RE.test(s), 20);

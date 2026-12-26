@@ -17,10 +17,18 @@ const FILE = 'https://acme-my.sharepoint.com/personal/team/Documents/Q.xlsx';
 let baseUrl;
 let server;
 let cfg;
-const calls = { read: 0, write: [], books: [], facts: [] };
+const calls = { read: 0, write: [], books: [], facts: [], dl: [], signIn: [], signOut: 0, slept: 0 };
 let readFails = null;
+/** How the workbook closed at the next read (a dialog csm had to close = changes Excel could not upload). */
+let closeInfo = null;
 let onWrite = null;
 let git = {};
+// The desktop app's SharePoint download: not signed in until a test signs
+// in. dlTable: what SharePoint holds (null: the same as the sheet).
+let webState = 'signin';
+let dlTable = null;
+let onSleep = null;
+const clone = (x) => JSON.parse(JSON.stringify(x));
 
 const R = (row, o) => ({ row, no: row - 1, ticket: 'ABC-1', repo: 'api', branch: 'ABC-1-fix', assignee: 'Sam', tester: '', due: '', priority: '', status: 'Waiting', note: '', ...o });
 let table = [
@@ -67,6 +75,15 @@ before(async () => {
     activityDeps: { probeActivity: async () => ({ ok: false }) },
     stagingDeps: {
       now: () => clock,
+      sleep: async (ms) => { calls.slept++; clock += ms; if (onSleep) onSleep(); },
+      download: async (url) => {
+        calls.dl.push(url);
+        if (webState !== 'ok') return { ok: false, code: webState, error: webState === 'signin' ? 'not signed in to SharePoint' : 'SharePoint answered 500' };
+        return { ok: true, buf: Buffer.from(JSON.stringify(dlTable || table)), ms: 3 };
+      },
+      readXlsx: (buf) => { const rows = JSON.parse(String(buf)); return { ok: true, sheet: 'QUEUE', last: Math.max(...rows.map((x) => x.row)), rows, close: null }; },
+      signIn: async (url) => { calls.signIn.push(url); webState = 'ok'; return { ok: true }; },
+      signOut: async () => { calls.signOut++; webState = 'signin'; },
       branchPushState: async (folder, branch) => git[branch] || { known: true, ahead: 0, dirty: 0, noRemote: false },
       resolveShareLink: async (l) => {
         if (l !== LINK) return { ok: false, code: 'link', error: 'This is a sharing link: open it once.' };
@@ -76,7 +93,7 @@ before(async () => {
       readSheet: async (book) => {
         calls.read++;
         calls.books.push(book);
-        return readFails || { ok: true, sheet: 'QUEUE', last: last(), rows: JSON.parse(JSON.stringify(table)), ms: 5 };
+        return readFails || { ok: true, sheet: 'QUEUE', last: last(), rows: JSON.parse(JSON.stringify(table)), ms: 5, close: closeInfo };
       },
       writeSheet: async (book, ops) => {
         assert.equal(book, FILE, 'writes go to the file itself');
@@ -123,6 +140,7 @@ test('the button\'s own polling never starts Excel; a page that shows the tasks 
   assert.equal(calls.read, 1, 'read a moment ago');
   const s = JSON.parse(fs.readFileSync(path.join(cfg, 'csm-settings.json'), 'utf8'));
   assert.equal(s.staging.workbook, FILE, 'the sharing link was replaced by the file\'s own address');
+  assert.equal(s.staging.link, LINK, 'and the link is kept, to check writes on the shared file through');
   assert.deepEqual([s.staging.name, s.projectKeys], ['Sam', ['ABC']], 'and nothing else');
   clock += 16 * MIN;
   await tasks();
@@ -161,9 +179,10 @@ test('plan → write: the cell is written with its old value, then the sheet is 
   assert.equal(calls.write.length, 0);
   const reads = calls.read;
   const w = await api('/api/staging/write', { changes: [{ id: id1, set: 'selected', tok: a.tok, to: 'QA Passed', row: 3 }, { id: id1, take: 'due', tok: b.tok }] });
-  assert.deepEqual(w.body, { ok: true, cells: 2, verified: true });
+  assert.deepEqual(w.body, { ok: true, cells: 2, uploaded: null, verified: 'shared', shared: true, on: 'link' });
   assert.deepEqual(calls.write[0].edits.map((e) => [e.field, e.from, e.to]), [['status', 'Waiting', 'Selected'], ['due', dateCell('2026-12-24'), dateCell('2026-12-17')]], 'text and row numbers of the request are ignored');
-  assert.equal(calls.read, reads + 1);
+  assert.equal(calls.read, reads + 2, 'the shared file through its link, then this computer\'s copy');
+  assert.equal(calls.books.at(-2), `${LINK}?download=1`);
   assert.equal((await tasks()).tasks['ABC-1'].staging.chip.label, 'Selected');
 });
 
@@ -200,6 +219,44 @@ test('somebody changed the cell meanwhile: nothing is written, and it says whose
   await settle();
 });
 
+test('changes Excel could not upload stop every write until a read closes the workbook cleanly', async () => {
+  const n = calls.write.length;
+  const c = { id: 'abc-1|api|abc-1-fix|qa failed', set: 'batch' };
+  closeInfo = { dialog: 'Performing cleanup', dismissed: true, cleared: false };
+  await api('/api/staging/refresh', {});
+  const d = await tasks();
+  assert.equal(d.staging.pending.mine, false);
+  assert.equal(d.staging.checks, 'shared');
+  const p = await api('/api/staging/plan', { changes: [c] });
+  assert.equal(p.status, 409);
+  assert.match(p.body.error, /could not upload to the shared file yet .*Nothing was written/);
+  assert.equal((await api('/api/staging/add?key=ABC-1')).status, 409, 'no new row either');
+  assert.ok(!fs.readFileSync(path.join(cfg, 'csm-staging.json'), 'utf8').includes('sharepoint'), 'kept on disk without the address');
+
+  closeInfo = { dialog: 'Performing cleanup', dismissed: false, cleared: true };
+  await api('/api/staging/refresh', {});
+  assert.equal((await tasks()).staging.pending, null, 'the upload went through while it closed');
+
+  // A write of csm's own that Excel could not upload: held too, and said so.
+  const { tok } = (await api('/api/staging/plan', { changes: [c] })).body.changes[0];
+  onWrite = (ops) => {
+    for (const e of ops.edits) table.find((r) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => r[k] === e.match[k]))[e.field] = e.to;
+    closeInfo = { dialog: 'Performing cleanup', dismissed: true, cleared: false }; // the read after it meets it again
+    return { ok: true, cells: ops.edits.length, added: [], ms: 5, uploaded: false };
+  };
+  const reads = calls.read;
+  const w = await api('/api/staging/write', { changes: [{ ...c, tok }] });
+  onWrite = null;
+  assert.deepEqual(w.body, { ok: true, cells: 1, uploaded: false, verified: 'local', shared: null, on: 'excel' });
+  assert.equal(calls.read, reads + 1, 'the shared file is not read for a write that never reached it');
+  assert.equal((await tasks()).staging.pending.mine, true);
+  assert.match((await api('/api/staging/plan', { changes: [{ id: 'abc-1|api|abc-1-fix|in batch', take: 'due' }] })).body.error, /csm's last write/);
+  closeInfo = null;
+  await api('/api/staging/refresh', {});
+  assert.equal((await tasks()).staging.pending, null);
+  assert.equal(calls.write.length, n + 1);
+});
+
 test('a new row: repo, branch, dates and tester come from GitHub, Jira and the settings', async () => {
   const d = (await api('/api/staging/add?key=ABC-1')).body;
   assert.deepEqual(d.rows.map((r) => [r.repo, r.branch, r.ticket, r.row]), [['admin', 'ABC-1-ui', 'ABC-1', 5]]);
@@ -212,7 +269,7 @@ test('a new row: repo, branch, dates and tester come from GitHub, Jira and the s
   assert.equal((await api('/api/staging/add', { key: 'ABC-1', repos: ['admin'], status: 'selected', tester: '' })).status, 409, 'Selected needs a pushed branch');
   const r = await api('/api/staging/add', { key: 'ABC-1', repos: ['admin'], status: 'waiting', tester: 'Holly', branch: 'evil' });
   git = {};
-  assert.deepEqual(r.body, { ok: true, added: [{ repo: 'admin', row: 5 }], verified: true });
+  assert.deepEqual(r.body, { ok: true, added: [{ repo: 'admin', row: 5 }], uploaded: null, verified: 'shared', shared: true, on: 'link' });
   assert.deepEqual(calls.write.at(-1).adds, [{ ticket: 'ABC-1', repo: 'admin', branch: 'ABC-1-ui', assignee: 'Sam', tester: 'Holly', due: dateCell('2026-12-17'), priority: 'High', status: 'Waiting' }]);
   assert.equal((await api('/api/staging/add?key=ABC-1')).status, 409, 'every repo has a row now');
 });
@@ -239,14 +296,144 @@ test('a failed read keeps the last rows and says why', async () => {
   assert.equal(d.tasks['ABC-3'].staging.chip.label, 'In Batch');
 });
 
+test('signed in to SharePoint in the desktop app: downloaded, no Excel reads, writes checked on the shared file', async () => {
+  const x = () => calls.read;
+  let d = await tasks();
+  assert.deepEqual(d.staging.web, { can: true, state: 'signin', error: null, signIn: true }, 'not signed in: the page offers Sign in');
+  assert.equal(d.staging.source, 'excel');
+
+  let n = x();
+  const s = await api('/api/staging/signin', {});
+  assert.deepEqual(s.body, { ok: true, read: true, source: 'web' });
+  assert.deepEqual(calls.signIn, [FILE], 'the saved workbook\'s address, nothing from the request');
+  assert.equal(x(), n, 'read downloaded, not through Excel');
+  d = await tasks();
+  assert.deepEqual([d.staging.source, d.staging.web.state, d.staging.checks], ['web', 'ok', 'shared']);
+  assert.ok(!fs.readFileSync(path.join(cfg, 'csm-staging.json'), 'utf8').includes('sharepoint'), 'kept without the address');
+
+  // Read every minute while it downloads (the page asks every 15s), not every 15.
+  const dl = calls.dl.length;
+  await tasks();
+  await settle();
+  assert.equal(calls.dl.length, dl, 'not due yet');
+  table.find((r) => r.ticket === 'ABC-3').status = 'QA Passed';
+  clock += 2 * MIN;
+  await tasks();
+  await settle();
+  assert.equal(calls.dl.length, dl + 1);
+  assert.equal((await tasks()).tasks['ABC-3'].staging.chip.label, 'QA Passed');
+  assert.equal(x(), n);
+  table.find((r) => r.ticket === 'ABC-3').status = 'In Batch';
+
+  // A write is checked on the shared file once Excel's upload lands (the 2nd download here): no Excel read after it.
+  table.push(R(5, { ticket: 'ABC-1', repo: 'admin', branch: 'ABC-1-ui' }));
+  await api('/api/staging/refresh', {});
+  const cid = 'abc-1|admin|abc-1-ui|waiting';
+  const { tok } = (await api('/api/staging/plan', { changes: [{ id: cid, set: 'selected' }] })).body.changes[0];
+  onWrite = (ops) => {
+    dlTable = clone(table); // SharePoint as it was
+    for (const e of ops.edits) table.find((r) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => r[k] === e.match[k]))[e.field] = e.to;
+    let polls = 0;
+    onSleep = () => { if (++polls === 1) dlTable = null; };
+    return { ok: true, cells: ops.edits.length, added: [], ms: 5, uploaded: true };
+  };
+  n = x();
+  const books = calls.books.length;
+  let w = await api('/api/staging/write', { changes: [{ id: cid, set: 'selected', tok }] });
+  onWrite = null;
+  onSleep = null;
+  assert.deepEqual(w.body, { ok: true, cells: 1, uploaded: true, verified: 'shared', shared: true, on: 'web' });
+  assert.equal(x(), n, 'no Excel read after the write');
+  assert.equal(calls.books.length, books, 'nor the sharing link');
+  assert.equal((await tasks()).tasks['ABC-1'].staging.rows.find((r) => r.repo === 'admin').status, 'Selected');
+
+  // SharePoint never shows it: 30s, then this computer's Excel copy (the link would only be the same file again).
+  git = {};
+  table.find((r) => r.repo === 'admin').status = 'QA Failed';
+  await api('/api/staging/refresh', {});
+  const { tok: tok2 } = (await api('/api/staging/plan', { changes: [{ id: 'abc-1|admin|abc-1-ui|qa failed', set: 'batch' }] })).body.changes[0];
+  onWrite = (ops) => {
+    dlTable = clone(table);
+    for (const e of ops.edits) table.find((r) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => r[k] === e.match[k]))[e.field] = e.to;
+    return { ok: true, cells: ops.edits.length, added: [], ms: 5, uploaded: true };
+  };
+  const slept = calls.slept;
+  n = x();
+  w = await api('/api/staging/write', { changes: [{ id: 'abc-1|admin|abc-1-ui|qa failed', set: 'batch', tok: tok2 }] });
+  onWrite = null;
+  assert.deepEqual(w.body, { ok: true, cells: 1, uploaded: true, verified: 'local', shared: false, on: 'excel', late: true });
+  assert.equal(calls.slept - slept, 14, 'downloaded 15 times, 2s apart');
+  assert.equal(x(), n + 1, 'then Excel once');
+  dlTable = null;
+
+  // Signed out (or the cookies expired): Excel reads, and the page offers Sign in again.
+  webState = 'signin';
+  n = x();
+  await api('/api/staging/refresh', {});
+  d = await tasks();
+  assert.equal(x(), n + 1);
+  assert.deepEqual([d.staging.source, d.staging.web.state], ['excel', 'signin']);
+  webState = 'error';
+  await api('/api/staging/refresh', {});
+  assert.deepEqual((await tasks()).staging.web, { can: true, state: 'error', error: 'SharePoint answered 500', signIn: true });
+  webState = 'ok';
+  await api('/api/staging/refresh', {});
+  assert.equal((await tasks()).staging.source, 'web');
+
+  // Changes Excel could not upload: a download can't tell when they went; Refresh asks Excel.
+  const { tok: tok3 } = (await api('/api/staging/plan', { changes: [{ id: 'abc-1|admin|abc-1-ui|in batch', take: 'due' }] })).body.changes[0];
+  onWrite = (ops) => {
+    for (const e of ops.edits) table.find((r) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => r[k] === e.match[k]))[e.field] = e.to;
+    closeInfo = { dialog: 'Performing cleanup', dismissed: true, cleared: false }; // Excel meets it again after
+    return { ok: true, cells: ops.edits.length, added: [], ms: 5, uploaded: false };
+  };
+  const dl2 = calls.dl.length;
+  w = await api('/api/staging/write', { changes: [{ id: 'abc-1|admin|abc-1-ui|in batch', take: 'due', tok: tok3 }] });
+  onWrite = null;
+  assert.equal(w.body.uploaded, false);
+  assert.equal(w.body.on, 'excel', 'never "checked on the shared file" for a write that did not reach it');
+  assert.equal(calls.dl.length, dl2, 'not downloaded for it');
+  assert.equal((await tasks()).staging.pending.mine, true);
+  clock += 2 * MIN;
+  await tasks();
+  await settle();
+  assert.equal(calls.dl.length, dl2, 'while held, read every 15 minutes (only Excel can clear it)');
+  await api('/api/staging/refresh', {});
+  assert.equal((await tasks()).staging.pending.mine, true, 'Excel still holds it');
+  closeInfo = null; // the user let Excel finish
+  n = x();
+  await api('/api/staging/refresh', {});
+  assert.equal(x(), n + 1, 'Refresh asks Excel');
+  assert.equal((await tasks()).staging.pending, null, 'which closed it cleanly');
+
+  // Sign out: forgotten, Sign in offered again.
+  assert.deepEqual((await api('/api/staging/signout', {})).body, { ok: true });
+  assert.equal(calls.signOut, 1);
+  assert.equal((await tasks()).staging.web.state, 'signin');
+  table = table.filter((r) => r.repo !== 'admin');
+  await api('/api/staging/refresh', {});
+});
+
 test('Test in the settings opens what is typed, only a workbook, and never changes it', async () => {
   const n = calls.write.length;
   const ok = (await api('/api/staging/test', { workbook: 'https://acme.sharepoint.com/sites/t/Q.xlsx?web=1', name: 'sam' })).body;
-  assert.deepEqual([ok.ok, ok.sheet, ok.mine, ok.names], [true, 'QUEUE', 1, []]);
+  assert.deepEqual([ok.ok, ok.sheet, ok.mine, ok.names, ok.web], [true, 'QUEUE', 1, [], { state: 'signin', error: 'not signed in to SharePoint' }]);
   assert.equal(calls.books.at(-1), 'https://acme.sharepoint.com/sites/t/Q.xlsx');
+  webState = 'ok';
+  assert.deepEqual((await api('/api/staging/test', { workbook: 'https://acme.sharepoint.com/sites/t/Q.xlsx', name: 'sam' })).body.web, { state: 'same', ms: 3 }, 'downloaded, the same as Excel read');
+  dlTable = [R(2)];
+  assert.equal((await api('/api/staging/test', { workbook: 'https://acme.sharepoint.com/sites/t/Q.xlsx', name: 'sam' })).body.web.state, 'differs');
+  dlTable = null;
+  webState = 'signin';
+  assert.equal((await api('/api/staging/test', { workbook: 'C:\\x\\Q.xlsx', name: 'sam' })).body.web, undefined, 'a file here is not downloaded');
   assert.deepEqual((await api('/api/staging/test', { workbook: 'C:\\x\\Q.xlsx', name: 'Nobody' })).body.names.sort(), ['Lee', 'Sam']);
   assert.equal((await api('/api/staging/test', { workbook: 'https://evil.example/Q.xlsx', name: 'Sam' })).status, 400);
-  assert.equal((await api('/api/staging/test', { workbook: `${LINK}?e=1`, name: 'Sam' })).body.workbook, FILE);
+  const viaLink = (await api('/api/staging/test', { workbook: `${LINK}?e=1`, name: 'Sam' })).body;
+  assert.deepEqual([viaLink.workbook, viaLink.link], [FILE, LINK], 'the address to save, and the link to check writes through');
+  const both = (await api('/api/staging/test', { workbook: FILE, link: `${LINK}?e=2`, name: 'Sam' })).body;
+  assert.equal(both.linkOk, true, 'a link typed beside the address is read: it leads to the same rows');
+  assert.equal(calls.books.at(-1), `${LINK}?download=1`);
+  assert.equal((await api('/api/staging/test', { workbook: FILE, link: 'https://acme.sharepoint.com/sites/t/Q.xlsx', name: 'Sam' })).status, 400);
   assert.match((await api('/api/staging/test', { workbook: `${LINK}x`, name: 'Sam' })).body.error, /^This is a sharing link/);
   assert.equal(calls.write.length, n);
 });

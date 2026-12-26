@@ -14,6 +14,7 @@ import {
   resolveShareLink as coreResolveShareLink,
   readSheet as coreReadSheet,
   writeSheet as coreWriteSheet,
+  readXlsxBuffer,
   branchPushState as coreBranchPushState,
   myStagingRows,
   listedRepos,
@@ -38,6 +39,13 @@ export const STAGING_FILE = 'csm-staging.json';
 /** "Is this branch pushed?" is asked again after this long. */
 const GIT_TTL_MS = 60_000;
 const MAX_PICKS = 50;
+/** Downloaded from SharePoint (no Excel, under a second): read again when the page asks and the last read is older than this. */
+const WEB_EVERY_MS = 60_000;
+/** After a write: the shared file is downloaded every 2 seconds, up to 15 times, for the change. */
+const WEB_TRIES = 15;
+const WEB_POLL_MS = 2000;
+/** Addresses the desktop app's sign-in can download. */
+const SHAREPOINT = /^https:\/\/[a-z0-9-]+\.sharepoint\.com\//i;
 /** Rows on their way: the others are finished and only shown. */
 const ACTIVE = ['waiting', 'selected', 'batch', 'failed'];
 
@@ -45,25 +53,50 @@ const low = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 const segs = (p) => String(p || '').toLowerCase().split(/[\\/]+/).filter(Boolean);
 
 /**
- * The team's staging sheet for the page: a shared workbook read through a
- * hidden Excel (core/excel.js), the user's rows tied to their tasks, what
- * differs from Jira, and the changes the user confirmed.
+ * The team's staging sheet for the page: a shared workbook, the user's rows
+ * tied to their tasks, what differs from Jira, and the changes the user
+ * confirmed.
  *
- *  - read on demand only: when the page asks for its tasks and the last read
- *    is older than `settings.staging.every` minutes (the floating button's
- *    own polling never starts Excel), or Refresh;
+ *  - **downloaded from SharePoint** in the desktop app, once the user signed
+ *    in there (desktop/src/msSession.js: the app's own browser cookies,
+ *    no app registration), and read with core/xlsx.js — under a second, no
+ *    Excel, the file as the server holds it. Read again when the page asks
+ *    for its tasks and the last read is older than a minute; Jira's dates
+ *    every `settings.staging.every` minutes. Through Excel instead while not
+ *    signed in, when the download fails, and while Excel holds changes it
+ *    could not upload (only closing the workbook in Excel tells whether they
+ *    went);
+ *  - else through a hidden Excel (core/excel.js), on demand only: when the
+ *    page asks for its tasks and the last read is older than
+ *    `settings.staging.every` minutes (the floating button's own polling
+ *    never starts Excel), or Refresh;
  *  - one Excel at a time;
  *  - the page gets the user's own rows only, and it names changes by
  *    reference (row id + "set to selected" / "take the due date"): the cell
  *    values are built here;
  *  - a write says what each cell held when it was shown. Anything else in it
- *    now → nothing is written. Afterwards the sheet is read again to check.
+ *    now → nothing is written. Writes always go through Excel (it merges
+ *    with other people's edits; uploading a whole file would not).
+ *    Afterwards it is checked on the shared file: downloaded (signed in),
+ *    else through its sharing link (`staging.link`), else on this
+ *    computer's Excel copy;
+ *  - **changes Excel could not upload** (its upload dialog had to be closed
+ *    while the workbook closed: `pending`) stop every write until a read
+ *    closes the workbook cleanly. Excel's cache keeps them and offers them
+ *    again at each open; writing on top of a copy the team does not have yet
+ *    is how two versions of a row are made.
  *
  * @param {Object} deps
  * @param {*} deps.taskService
  * @param {typeof coreReadSheet} [deps.readSheet] @param {typeof coreWriteSheet} [deps.writeSheet]
  * @param {typeof coreBranchPushState} [deps.branchPushState]
  * @param {() => number} [deps.now]
+ * @param {(ms: number) => Promise<void>} [deps.sleep]
+ * @param {(url: string) => Promise<{ ok: true, buf: Buffer, ms?: number } | { ok: false, code: string, error: string }>} [deps.download]
+ *   the workbook as SharePoint holds it, with the user's sign-in (desktop app only); code 'signin': not signed in
+ * @param {(url: string) => Promise<{ ok: boolean, code?: string, error?: string }>} [deps.signIn]  opens the sign-in window
+ * @param {() => Promise<void>} [deps.signOut]
+ * @param {typeof readXlsxBuffer} [deps.readXlsx]
  */
 export function createStagingService(deps) {
   const { taskService } = deps;
@@ -72,17 +105,38 @@ export function createStagingService(deps) {
   const pushState = deps.branchPushState || coreBranchPushState;
   const resolveLink = deps.resolveShareLink || ((link) => coreResolveShareLink(link, { readSheet }));
   const now = deps.now || Date.now;
+  const sleep = deps.sleep || ((ms) => new Promise((r) => { setTimeout(r, ms); }));
+  const download = deps.download || null;
+  const readXlsx = deps.readXlsx || readXlsxBuffer;
   const file = () => path.join(configDir(), STAGING_FILE);
 
-  /** @type {{ v: 1, id: string, at: number, sheet: string, last: number, mine: any[], listed: Record<string, string[]>, facts: Record<string, any> }|null} */
+  /**
+   * pending: Excel had changes to the workbook it could not upload (when,
+   * the dialog it showed, whether they were csm's own write).
+   * source: how the last read was made (downloaded from SharePoint, or Excel).
+   * @type {{ v: 1, id: string, at: number, sheet: string, last: number, mine: any[], listed: Record<string, string[]>, facts: Record<string, any>,
+   *   factsAt?: number, factsKeys?: string, excelAt?: number,
+   *   pending?: { at: number, dialog: string, mine: boolean }|null, source?: 'web'|'excel' }|null}
+   */
   let st = null;
   let loaded = false;
   let running = null;
   /** Last try (worked or not), of which workbook, and its error. */
   let tried = { id: '', at: 0, error: null };
   const gitSeen = new Map();
+  /**
+   * The last download of the workbook (desktop app): ok, not signed in
+   * ('signin'), or failed; of which workbook. Kept in memory only: the
+   * sign-in itself is the app's cookies.
+   * @type {{ id: string, state: 'ok'|'signin'|'error', error: string|null, at: number } | null}
+   */
+  let web = null;
 
   const on = (settings) => !!(settings.staging.workbook && settings.staging.name);
+  /** The desktop app can download this workbook once signed in. */
+  const canWeb = (settings) => !!download && SHAREPOINT.test(settings.staging.workbook);
+  /** It was downloaded last time, so it is read every minute, not every N. */
+  const webOk = (settings) => !!(web && web.id === idOf(settings) && web.state === 'ok');
   /** Branches of the deploy environments (Task settings › Deploys): a PR merged into one is on its way to staging. */
   const stageBranches = (settings) => ((settings.deploys && settings.deploys.envs) || []).map((e) => e.branch).filter(Boolean);
   /** The saved rows are of this workbook and this name. */
@@ -139,42 +193,114 @@ export function createStagingService(deps) {
     const saved = readSettings();
     if (saved.staging.workbook === link) {
       saved.staging.workbook = r.workbook;
+      // Kept: its download is the shared file itself, to check writes on.
+      if (!saved.staging.link) saved.staging.link = link;
       await writeSettings(saved);
     }
-    return { settings: { ...settings, staging: { ...settings.staging, workbook: r.workbook } }, read: r.read };
+    return { settings: { ...settings, staging: { ...settings.staging, workbook: r.workbook, link: settings.staging.link || link } }, read: r.read };
   }
 
-  /** Read the sheet now, then what Jira says of the rows still on their way. */
-  async function readNow(given) {
+  /** Excel's upload dialog had to be closed: what it held is on this computer only. */
+  const stuckOf = (close, mine) => (close && close.dismissed ? { at: now(), dialog: close.dialog, mine } : null);
+  const PENDING = 'Excel has changes to the staging workbook that it could not upload to the shared file yet';
+  /** Writes wait while Excel holds changes the team does not have. */
+  function pendingCheck(c) {
+    if (!c || !c.pending) return;
+    throw bad(409, `${PENDING} (${c.pending.mine ? 'csm\'s last write, ' : ''}seen ${hhmm(c.pending.at)}). Open the workbook in Excel and let it finish uploading (or do what it asks), then Refresh here. Nothing was written.`);
+  }
+  const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+  const cellSame = (x, y) => (typeof x === 'number' && typeof y === 'number' ? Math.abs(x - y) <= 1e-9 * Math.max(1, Math.abs(x)) : x === y);
+  /** Two reads of the sheet hold the same: same sheet, same rows, same cells. */
+  const sameTable = (a, b) => a.sheet === b.sheet && a.rows.length === b.rows.length
+    && a.rows.every((x, i) => Object.keys(x).every((k) => cellSame(x[k], b.rows[i][k])));
+
+  /**
+   * Download the workbook (its own address, else the sharing link beside it)
+   * and read it — no Excel. Remembers whether the user is signed in.
+   * @returns {Promise<{ ok: true, sheet: string, last: number, rows: any[], close: null } | { ok: false, code: string, error: string } | null>}
+   *   null: this agent can't download (browser-only agent, not SharePoint)
+   */
+  async function webRead(settings) {
+    if (!canWeb(settings)) return null;
+    const id = idOf(settings);
+    const urls = [settings.staging.workbook, settings.staging.link].filter((u, i, a) => u && SHAREPOINT.test(u) && a.indexOf(u) === i);
+    let d = null;
+    for (const u of urls) {
+      d = await download(u).catch((err) => ({ ok: false, code: 'net', error: String((err && err.message) || err) }));
+      if (d.ok || d.code === 'signin') break;
+    }
+    const r = d.ok ? readXlsx(d.buf) : d;
+    const state = r.ok ? 'ok' : d.code === 'signin' ? 'signin' : 'error';
+    web = { id, state, error: state === 'error' ? String(r.error || '').slice(0, 300) : null, at: now() };
+    return r;
+  }
+
+  /**
+   * Read the sheet now — downloaded when it can be, else through Excel —
+   * then what Jira says of the rows still on their way.
+   * @param {{ fresh?: boolean, excel?: boolean, web?: boolean }} [opts]
+   *   fresh: Refresh (Jira's dates too); excel: Excel's own view; web: the download only (no Excel when it fails)
+   */
+  async function readNow(given, opts = {}) {
     const own = await ownAddress(given);
     const settings = own.settings;
     const id = idOf(settings);
-    const r = own.read || await readSheet(settings.staging.workbook);
+    const prev = current(settings);
+    const every = settings.staging.every * 60_000;
+    // Changes Excel could not upload: only Excel can tell whether they went (Refresh, or every N minutes).
+    const askExcel = !opts.web && (!!opts.excel || !!(prev && prev.pending && (opts.fresh || now() - (prev.excelAt || 0) > every)));
+    let r = null;
+    let source = 'excel';
+    if (!own.read && !askExcel) {
+      const w = await webRead(settings);
+      if (w && w.ok) { r = w; source = 'web'; }
+    }
+    if (!r && opts.web) return { ok: false, error: (web && web.error) || 'not downloaded' };
+    if (!r) r = own.read || await readSheet(settings.staging.workbook);
     tried = { id, at: now(), error: r.ok ? null : explain(r) };
     if (!r.ok) return { ok: false, error: tried.error };
     const mine = myStagingRows(r.rows, settings.staging.name);
-    const prev = current(settings);
-    st = { v: 1, id, at: now(), sheet: r.sheet, last: r.last, mine, listed: listedRepos(r.rows), facts: (prev && prev.facts) || {} };
+    // Closed cleanly (or the upload went through while it closed): nothing is held any more.
+    // A download says nothing of it.
+    let pending = prev ? prev.pending || null : null;
+    if (source === 'excel') {
+      const p = stuckOf(r.close, false);
+      pending = p && pending ? { ...p, at: pending.at, mine: pending.mine } : p;
+    }
+    st = {
+      v: 1, id, at: now(), sheet: r.sheet, last: r.last, mine, listed: listedRepos(r.rows),
+      facts: (prev && prev.facts) || {}, factsAt: prev ? prev.factsAt || 0 : 0, factsKeys: prev ? prev.factsKeys || '' : '',
+      excelAt: source === 'excel' ? now() : (prev && prev.excelAt) || 0,
+      pending, source,
+    };
     const keys = [...new Set(mine.filter((x) => ACTIVE.includes(x.kind) && x.key).map((x) => x.key))].slice(0, 100);
-    try {
-      const got = await taskService.ticketFacts(settings, keys);
-      st.facts = Object.fromEntries([...got].map(([k, f]) => [k, { due: f.due, priority: f.priority, tester: testerOf(f.people, settings.staging.testers) }]));
-    } catch { /* Jira later: the last facts stay */ }
+    // Jira's dates: when the rows on their way changed, on Refresh, and every N minutes (a download is read far more often).
+    if (opts.fresh || st.factsKeys !== keys.join(',') || now() - st.factsAt > every) {
+      try {
+        const got = await taskService.ticketFacts(settings, keys);
+        st.facts = Object.fromEntries([...got].map(([k, f]) => [k, { due: f.due, priority: f.priority, tester: testerOf(f.people, settings.staging.testers) }]));
+        st.factsAt = now();
+        st.factsKeys = keys.join(',');
+      } catch { /* Jira later: the last facts stay */ }
+    }
     await save();
-    return { ok: true, rows: r.rows };
+    return { ok: true, rows: r.rows, source };
   }
 
-  function read(settings) {
+  /** @param {{ fresh?: boolean, excel?: boolean, web?: boolean }} [opts] */
+  function read(settings, opts = {}) {
     if (!on(settings)) return Promise.resolve({ ok: false, error: 'No workbook is set up.' });
-    if (!running) running = turn(() => readNow(settings)).finally(() => { running = null; });
+    if (!running) running = turn(() => readNow(settings, opts)).finally(() => { running = null; });
     return running;
   }
 
-  /** The last try is older than the interval. */
+  /** The last try is older than the interval: a minute while downloads work, else N minutes (Excel). */
   function due(settings) {
     const c = current(settings);
     const last = Math.max(c ? c.at : 0, tried.id === idOf(settings) ? tried.at : 0);
-    return now() - last > settings.staging.every * 60_000;
+    const pendingWait = c && c.pending; // only Excel can clear it: N minutes
+    return now() - last > (webOk(settings) && !pendingWait ? WEB_EVERY_MS : settings.staging.every * 60_000);
   }
 
   /** The page asked for its tasks: read in the background when it is time. */
@@ -242,6 +368,13 @@ export function createStagingService(deps) {
       sheet: c ? c.sheet : null,
       url: /^https:/.test(url) ? url + (/\.(xlsx|xlsm|xlsb)$/i.test(url) ? '?web=1' : '') : null,
       diffs: [],
+      pending: c && c.pending ? { at: c.pending.at, mine: !!c.pending.mine } : null,
+      // Downloaded from SharePoint, else read through Excel.
+      source: c ? c.source || 'excel' : null,
+      // The desktop app can download it (can); signed in or not, and the last download's error.
+      web: canWeb(settings) ? { can: true, state: web && web.id === id ? web.state : null, error: web && web.id === id ? web.error : null, signIn: !!deps.signIn } : { can: false },
+      // Writes are checked on the shared file (downloaded, or through its sharing link), else this computer's Excel copy.
+      checks: webOk(settings) || settings.staging.link ? 'shared' : 'local',
     };
     if (!c) return data;
 
@@ -335,6 +468,7 @@ export function createStagingService(deps) {
   function plan(settings, data, picks) {
     const c = current(settings);
     if (!c) throw bad(409, 'The sheet has not been read yet.');
+    pendingCheck(c);
     if (!Array.isArray(picks) || !picks.length) throw bad(400, 'nothing to change');
     const shown = new Map(Object.values(data.tasks).flatMap((t) => (t.staging ? t.staging.rows : [])).map((r) => [r.id, r]));
     const seen = new Set();
@@ -359,12 +493,58 @@ export function createStagingService(deps) {
   }
 
   const same = (a, b) => low(a) === low(b);
-  /** After a write: read again and check that every cell and row is there. */
-  async function verify(settings, edits, adds) {
-    const r = await read(settings);
-    if (!r.ok) return false;
-    return edits.every((e) => r.rows.some((x) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => same(x[k], e.match[k])) && same(x[e.field], e.to)))
-      && adds.every((a) => r.rows.some((x) => ['ticket', 'repo', 'branch', 'assignee', 'status'].every((k) => same(x[k], a[k]))));
+  /** How long the shared file may take to show a write Excel has uploaded. */
+  const SHARED_RETRY_MS = 4000;
+  /**
+   * After a write: check that every cell and row is there.
+   *  1. On the shared file, downloaded (signed in in the desktop app): every
+   *     2 seconds, up to 30s, while Excel's upload lands; each download also
+   *     refreshes the rows shown. No Excel.
+   *  2. Else (or not there in time) through its sharing link (its download
+   *     is what the server holds), and on this computer's Excel copy, which
+   *     alone can't tell: Excel's cache holds the write whether it reached
+   *     the shared file or not.
+   * @param {boolean|null} uploaded  what the write said (false: Excel could not upload it)
+   * @returns {Promise<{ verified: 'shared'|'local'|false, shared: boolean|null, on: 'web'|'link'|'excel'|null, late?: boolean }>}
+   *   shared: the shared file was read and shows it (true) / does not (false) / not read (null);
+   *   on: what showed it; late: the download did not show it within 30s
+   */
+  async function verify(settings, edits, adds, uploaded) {
+    const has = (rows) => edits.every((e) => rows.some((x) => ['ticket', 'repo', 'branch', 'assignee'].every((k) => same(x[k], e.match[k])) && same(x[e.field], e.to)))
+      && adds.every((a) => rows.some((x) => ['ticket', 'repo', 'branch', 'assignee', 'status'].every((k) => same(x[k], a[k]))));
+    let late = false;
+    let downloaded = false;
+    if (uploaded !== false && webOk(settings)) {
+      for (let i = 0; i < WEB_TRIES; i++) {
+        if (i) await sleep(WEB_POLL_MS);
+        const r = await read(settings, { web: true });
+        if (!r.ok) break; // signed out, network: the ways below
+        downloaded = true;
+        if (has(r.rows)) return { verified: 'shared', shared: true, on: 'web' };
+      }
+      late = downloaded;
+    }
+    let shared = null;
+    const link = settings.staging.link;
+    if (link && uploaded !== false && !downloaded) {
+      for (let i = 0; i < 2 && !shared; i++) {
+        if (i) await sleep(SHARED_RETRY_MS);
+        const r = await turn(() => readSheet(`${link}?download=1`));
+        if (r.ok) shared = has(r.rows);
+      }
+    }
+    if (late) shared = false;
+    const r = await read(settings, { excel: true });
+    const local = r.ok && has(r.rows);
+    const out = { verified: shared ? 'shared' : local ? 'local' : false, shared, on: shared ? 'link' : local ? 'excel' : null };
+    return late ? { ...out, late } : out;
+  }
+
+  /** A write went through: Excel could not upload it → held, like changes found at a read. */
+  async function afterWrite(settings, r) {
+    if (r.uploaded !== false) return;
+    const c = current(settings);
+    if (c) { c.pending = stuckOf({ dismissed: true, dialog: 'upload' }, true); await save(); }
   }
 
   function failed(r, picks) {
@@ -394,7 +574,8 @@ export function createStagingService(deps) {
       if (r.code !== 'timeout') read(settings).catch(() => {});
       throw failed(r, list);
     }
-    return { ok: true, cells: edits.length, verified: await verify(settings, edits, []) };
+    await afterWrite(settings, r);
+    return { ok: true, cells: edits.length, uploaded: r.uploaded ?? null, ...await verify(settings, edits, [], r.uploaded) };
   }
 
   /** The "Add to the staging sheet" dialog of a task. */
@@ -402,6 +583,7 @@ export function createStagingService(deps) {
     const c = current(settings);
     const t = data.tasks[key];
     if (!c || !t || t.finished) throw bad(404, 'Nothing to add for this task.');
+    pendingCheck(c);
     const listed = Object.entries(c.listed).filter(([k]) => t.keys.includes(k) || taskService.rollupOf(k) === key).flatMap(([, r]) => r);
     const missing = stagingMissing({ prs: t.prs, listed }, settings.rules, { skipLabels: settings.skipPrLabels, stageBranches: stageBranches(settings) });
     if (!missing.length) throw bad(409, `Every repo of ${key} has a row already.`);
@@ -452,7 +634,8 @@ export function createStagingService(deps) {
       if (r.code !== 'timeout') read(settings).catch(() => {});
       throw failed(r, []);
     }
-    return { ok: true, added: r.added, verified: await verify(settings, [], adds) };
+    await afterWrite(settings, r);
+    return { ok: true, added: r.added, uploaded: r.uploaded ?? null, ...await verify(settings, [], adds, r.uploaded) };
   }
 
   /** "Not needed on staging" for a task (or back). */
@@ -469,20 +652,40 @@ export function createStagingService(deps) {
     const workbook = cleanWorkbook(body.workbook);
     if (!workbook) throw bad(400, 'Paste the address of the workbook (https://….sharepoint.com/…: its sharing link works), or a full path to an .xlsx file.');
     const t0 = now();
+    const typed = cleanWorkbook(body.link);
+    if (typed && !isShareLink(typed)) throw bad(400, 'The sharing link is a link from Share › Copy link (https://….sharepoint.com/:x:/…), or empty.');
     const r = await turn(async () => {
       if (!isShareLink(workbook)) return readSheet(workbook);
       const l = await resolveLink(workbook);
-      return l.ok ? { ...l.read, workbook: l.workbook } : l;
+      return l.ok ? { ...l.read, workbook: l.workbook, link: workbook } : l;
     });
     if (!r.ok) return { ok: false, error: explain(r) };
+    // A sharing link typed beside the address must lead to the same file:
+    // writes are checked through it.
+    let linkOk = null;
+    if (typed && !r.link) {
+      const d = await turn(() => readSheet(`${typed}?download=1`));
+      linkOk = d.ok && d.sheet === r.sheet && JSON.stringify(d.rows) === JSON.stringify(r.rows);
+    }
+    // Downloaded with the desktop app's sign-in: reads would skip Excel.
+    const address = r.workbook || workbook;
+    let webTest = null;
+    if (download && SHAREPOINT.test(address)) {
+      const d = await download(address).catch((err) => ({ ok: false, code: 'net', error: String((err && err.message) || err) }));
+      const x = d.ok ? readXlsx(d.buf) : null;
+      webTest = d.ok ? { state: x.ok && sameTable(x, r) ? 'same' : 'differs', ms: d.ms ?? null } : { state: d.code === 'signin' ? 'signin' : 'error', error: String(d.error || '').slice(0, 300) };
+    }
     const name = typeof body.name === 'string' ? body.name : '';
     const mine = myStagingRows(r.rows, name);
     const names = new Map();
     for (const x of r.rows) { const a = String(x.assignee || '').trim(); if (a) names.set(a, (names.get(a) || 0) + 1); }
     return {
       ok: true,
-      // A sharing link was typed: the file's own address, to be saved instead.
-      ...(r.workbook ? { workbook: r.workbook } : {}),
+      // A sharing link was typed: the file's own address, to be saved instead
+      // (and the link beside it, to check writes through).
+      ...(r.workbook ? { workbook: r.workbook, link: r.link } : {}),
+      ...(linkOk !== null ? { linkOk } : {}),
+      ...(webTest ? { web: webTest } : {}),
       ms: now() - t0,
       sheet: r.sheet,
       rows: r.rows.length,
@@ -492,5 +695,26 @@ export function createStagingService(deps) {
     };
   }
 
-  return { on, read, maybeRead, startRead, attach, plan, write, addInfo, add, skip, test };
+  /**
+   * Sign in to SharePoint in the desktop app's own window (for the saved
+   * workbook's site), then read the sheet downloaded. Takes nothing else.
+   */
+  async function signIn(settings) {
+    if (!on(settings)) throw bad(409, 'No workbook is set up.');
+    if (!canWeb(settings) || !deps.signIn) throw bad(409, 'Signing in is only in the desktop app, for a workbook on SharePoint (https://….sharepoint.com/…).');
+    const r = await deps.signIn(settings.staging.workbook);
+    if (!r.ok) return { ok: false, code: r.code || 'closed', error: r.error || 'Not signed in.' };
+    const got = await read(settings, { fresh: true });
+    return { ok: true, read: got.ok, source: got.source || null };
+  }
+
+  /** Forget the desktop app's SharePoint sign-in. */
+  async function signOut(settings) {
+    if (!deps.signOut) throw bad(409, 'Signing in is only in the desktop app.');
+    await deps.signOut();
+    if (on(settings)) web = { id: idOf(settings), state: 'signin', error: null, at: now() };
+    return { ok: true };
+  }
+
+  return { on, read, maybeRead, startRead, attach, plan, write, addInfo, add, skip, test, signIn, signOut };
 }

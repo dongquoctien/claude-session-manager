@@ -20,6 +20,9 @@ import os from 'node:os';
  * @property {string} [claudeBin='claude']
  * @property {string} [colorScheme]  Windows Terminal colour scheme of the new
  *           tab (`wt --colorScheme`, see terminalTheme.js); other terminals ignore it
+ * @property {string} [window]       Windows Terminal window to open the session in
+ *           as a new tab (`wt -w <name> new-tab`; created the first time). None =
+ *           a window of its own. Other terminals ignore it.
  * @property {string} [settingsFile] claude `--settings` file (only `theme`),
  *           passed only together with a colour scheme in Windows Terminal
  */
@@ -137,10 +140,14 @@ export function buildLaunch(opts) {
     const pos = position && Number.isInteger(position.x) && Number.isInteger(position.y)
       ? [`--pos=${position.x},${position.y}`]
       : [];
+    // -w <name> new-tab: a tab of that window (verified on WT 1.25: the second
+    // call adds a tab to the same window and brings it to the front; --pos only
+    // counts when the call creates the window — placement moves it anyway).
+    const win = typeof opts.window === 'string' && opts.window ? ['-w', opts.window] : [];
     // --colorScheme <name>: a new-tab option, so before `--` with -d.
     return {
       cmd: wt,
-      args: [...pos, '-d', cwd, ...(scheme ? ['--colorScheme', scheme] : []), '--', claudeBin, ...claudeArgs].map(wtEscape),
+      args: [...win, ...pos, ...(win.length ? ['new-tab'] : []), '-d', cwd, ...(scheme ? ['--colorScheme', scheme] : []), '--', claudeBin, ...claudeArgs].map(wtEscape),
       terminal: 'wt',
     };
   }

@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { runPowerShell, psUseType, PS_TYPE_LOADER } from './powershell.js';
+import { configDir } from './paths.js';
 import { SHEET_FIELDS, SHEET_REQUIRED } from './stagingSheet.js';
 
 /**
@@ -18,18 +21,92 @@ import { SHEET_FIELDS, SHEET_REQUIRED } from './stagingSheet.js';
  *  - New-Object always starts a new process, so the user's own Excel window
  *    is never touched;
  *  - setting Value2 from PowerShell breaks when a number follows a string
- *    (the COM binder is cached): InvokeMember instead.
+ *    (the COM binder is cached): InvokeMember instead;
+ *  - hidden as it is, Excel can put a dialog on the screen while the
+ *    workbook closes ("Performing cleanup", changes it could not upload) and
+ *    wait on it for good: watched and closed (see PID_TYPE), and said in the
+ *    answer (`close`, `uploaded`);
+ *  - readers left running are ended by the next read (csm-excel.json).
  *
  * The script is constant: what to open and write travels as base64 JSON, so
  * no text of the sheet or the settings can become code.
  */
 
+/*
+ * Windows of our Excel. Hidden as it is, Office still puts some dialogs on
+ * the screen. Seen on a shared workbook with changes Excel could not upload
+ * (its own, or left by another Excel on this computer): Close shows
+ * "Performing cleanup — Excel is uploading your most recent changes" with
+ * one button, Cancel, and waits on it for good. csm had its answer, ended
+ * the PowerShell at the time-out, and left the Excel and its dialog on the
+ * user's screen; every read after that left one more (the Office cache keeps
+ * the changes, so each open tries again). WM_CLOSE = Cancel: tried on that
+ * dialog, gone in < 300ms; Office keeps the changes for the next open.
+ */
 const PID_TYPE = String.raw`
 using System;
+using System.Text;
+using System.Threading;
 using System.Runtime.InteropServices;
 public static class CsmXl {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   public static int Pid(int hwnd) { int p; GetWindowThreadProcessId((IntPtr)hwnd, out p); return p; }
+  static string ClassOf(IntPtr h) { var c = new StringBuilder(256); GetClassName(h, c, 256); return c.ToString(); }
+  static string TitleOf(IntPtr h) { var t = new StringBuilder(256); GetWindowText(h, t, 256); return t.ToString(); }
+  /** A visible window of the process: its main window (XLMAIN) when main, else anything else (a dialog). */
+  static IntPtr Find(int pid, bool main) {
+    IntPtr hit = IntPtr.Zero;
+    EnumProc cb = (h, l) => {
+      int p; GetWindowThreadProcessId(h, out p);
+      if (p == pid && IsWindowVisible(h) && (ClassOf(h) == "XLMAIN") == main) { hit = h; return false; }
+      return true;
+    };
+    EnumWindows(cb, IntPtr.Zero);
+    GC.KeepAlive(cb);
+    return hit;
+  }
+  /** Its main window is on screen: the user works in it now (a file opened from Explorer can land in it). */
+  public static bool Shown(int pid) { return Find(pid, true) != IntPtr.Zero; }
+  /** Close the dialog it shows, if any (WM_CLOSE = its Cancel / X). */
+  public static void Dismiss(int pid) { IntPtr d = Find(pid, false); if (d != IntPtr.Zero) PostMessage(d, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+
+  static Thread watcher;
+  static volatile bool stop;
+  /** What the watch saw: the first dialog's title, whether one went away by itself, whether csm closed one. */
+  public static volatile string Seen = "";
+  public static volatile bool Cleared;
+  public static volatile bool Dismissed;
+  public static volatile int UpMs;
+  /** While the workbook closes: note a dialog, close it once it has been up for after ms. */
+  public static void Watch(int pid, int after) {
+    stop = false; Seen = ""; Cleared = false; Dismissed = false; UpMs = 0;
+    watcher = new Thread(() => {
+      var sw = System.Diagnostics.Stopwatch.StartNew();
+      IntPtr cur = IntPtr.Zero; long since = 0, posted = -1;
+      while (!stop) {
+        IntPtr d = Find(pid, false);
+        long t = sw.ElapsedMilliseconds;
+        if (d != IntPtr.Zero) {
+          if (d != cur) { cur = d; since = t; posted = -1; if (Seen.Length == 0) { string s = TitleOf(d); Seen = s.Length > 0 ? s : ClassOf(d); } }
+          if (t - since > UpMs) UpMs = (int)(t - since);
+          if (t - since >= after && (posted < 0 || t - posted >= 2000)) { PostMessage(d, 0x0010, IntPtr.Zero, IntPtr.Zero); Dismissed = true; posted = t; }
+        } else if (cur != IntPtr.Zero) {
+          if (posted < 0) Cleared = true;
+          cur = IntPtr.Zero;
+        }
+        Thread.Sleep(200);
+      }
+    });
+    watcher.IsBackground = true;
+    watcher.Start();
+  }
+  public static void Unwatch() { stop = true; if (watcher != null) watcher.Join(1000); watcher = null; }
 }
 `;
 
@@ -109,11 +186,37 @@ function Read-Rows($s) {
   }
   return ,$out
 }
-$xl = $null; $wb = $null; $code = 'excel'
+function Send-Line([string]$tag, $o) {
+  $j = $o | ConvertTo-Json -Depth 3 -Compress
+  [Console]::Out.WriteLine($tag + ' ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($j))); [Console]::Out.Flush()
+}
+# Readers of ours that did not end (their PowerShell was ended, the app
+# quit): ended now, unless their window is on screen (the user's now). A PID
+# counts only with the same start time: PIDs are reused.
+foreach ($o in @($Req.sweep)) {
+  if ($null -eq $o) { continue }
+  $state = 'gone'
+  try {
+    $p = [Diagnostics.Process]::GetProcessById([int]$o.pid)
+    if ($p.ProcessName -eq 'EXCEL' -and $p.StartTime.ToFileTimeUtc().ToString() -eq [string]$o.start) {
+      if ([CsmXl]::Shown($p.Id)) { $state = 'shown' }
+      else {
+        [CsmXl]::Dismiss($p.Id)
+        if (-not $p.WaitForExit(1500)) { $p.Kill() }
+        $state = 'ended'
+      }
+    }
+  } catch { }
+  [Console]::Out.WriteLine('K ' + [int]$o.pid + ' ' + $state)
+}
+$xl = $null; $wb = $null; $code = 'excel'; $xlPid = 0
 try {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   try { $xl = New-Object -ComObject Excel.Application } catch { throw 'Excel did not start. It has to be installed on this computer.' }
-  [Console]::Out.WriteLine('XL ' + [CsmXl]::Pid($xl.Hwnd)); [Console]::Out.Flush()
+  $xlPid = [CsmXl]::Pid($xl.Hwnd)
+  $xlStart = ''
+  try { $xlStart = [Diagnostics.Process]::GetProcessById($xlPid).StartTime.ToFileTimeUtc().ToString() } catch { }
+  [Console]::Out.WriteLine('XL ' + $xlPid + ' ' + $xlStart); [Console]::Out.Flush()
   $xl.Visible = $false
   $xl.DisplayAlerts = $false
   $xl.AutomationSecurity = 3        # macros off
@@ -220,6 +323,9 @@ const END = String.raw`
   Send-Result @{ ok = $false; code = $code; error = [string]$_.Exception.Message }
 } finally {
   $closed = $true
+  # Close and Quit wait for Excel to upload what it holds for the workbook,
+  # behind a dialog it shows on screen: watched, closed after waitMs.
+  if ($xlPid) { [CsmXl]::Watch($xlPid, [int]$Req.waitMs) }
   try { if ($wb) { $wb.Close($false) } } catch { $closed = $false }
   try {
     if ($xl) {
@@ -229,6 +335,10 @@ const END = String.raw`
       else { $xl.Quit() }
     }
   } catch { }
+  if ($xlPid) {
+    [CsmXl]::Unwatch()
+    Send-Line 'C' @{ closed = $closed; dialog = [string][CsmXl]::Seen; up = [int][CsmXl]::UpMs; cleared = [bool][CsmXl]::Cleared; dismissed = [bool][CsmXl]::Dismissed }
+  }
   [Console]::Out.WriteLine('END'); [Console]::Out.Flush()
 }
 `;
@@ -237,11 +347,24 @@ const END = String.raw`
 const FIELD_LIST = Object.entries(SHEET_FIELDS).map(([name, titles]) => ({ name, titles }));
 
 /**
+ * How long a dialog Excel shows while it closes may stay before csm closes
+ * it (= its Cancel: Office keeps the changes and uploads them at the next
+ * open). A reader gives an upload left from before a few seconds to finish;
+ * a writer gives its own save the time to reach the shared file.
+ */
+export const READ_WAIT_MS = 8000;
+export const WRITE_WAIT_MS = 60_000;
+
+/**
  * @param {Object} req  what to open / write (data only)
  * @returns {string} the whole script
  */
 export function excelScript(req) {
-  const data = Buffer.from(JSON.stringify({ fields: FIELD_LIST, required: SHEET_REQUIRED, edits: [], adds: [], write: false, ...req }), 'utf8').toString('base64');
+  const data = Buffer.from(JSON.stringify({
+    fields: FIELD_LIST, required: SHEET_REQUIRED, edits: [], adds: [], write: false, sweep: [],
+    waitMs: req.write ? WRITE_WAIT_MS : READ_WAIT_MS,
+    ...req,
+  }), 'utf8').toString('base64');
   return [
     PS_TYPE_LOADER,
     psUseType('CsmXl', PID_TYPE),
@@ -252,13 +375,32 @@ export function excelScript(req) {
   ].join('\n');
 }
 
-/** The helper's answer: "XL <pid>" when Excel started, then "R <base64 JSON>". */
+const b64json = (b) => { try { return JSON.parse(Buffer.from(b, 'base64').toString('utf8')); } catch { return null; /* cut off */ } };
+
+/**
+ * The helper's answer, line by line:
+ *  - "K <pid> ended|gone|shown": a reader of ours left from before;
+ *  - "XL <pid> <start>": Excel started (start = its creation time as a
+ *    Windows FILETIME, a string: it is larger than 2^53);
+ *  - "R <base64 JSON>": the result;
+ *  - "C <base64 JSON>": how the workbook closed ({ closed, dialog, up,
+ *    cleared, dismissed }): a dialog Excel showed meanwhile, whether it went
+ *    away by itself or csm closed it;
+ *  - "END".
+ */
 export function parseExcelOutput(stdout) {
-  const pid = /^XL (\d+)\s*$/m.exec(stdout || '');
-  const m = /^R ([A-Za-z0-9+/=]+)\s*$/m.exec(stdout || '');
-  let result = null;
-  if (m) { try { result = JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')); } catch { /* cut off */ } }
-  return { pid: pid ? Number(pid[1]) : null, result };
+  const s = stdout || '';
+  const xl = /^XL (\d+)(?: (\d+))?\s*$/m.exec(s);
+  const r = /^R ([A-Za-z0-9+/=]+)\s*$/m.exec(s);
+  const c = /^C ([A-Za-z0-9+/=]+)\s*$/m.exec(s);
+  return {
+    pid: xl ? Number(xl[1]) : null,
+    start: xl && xl[2] ? xl[2] : null,
+    result: r ? b64json(r[1]) : null,
+    close: c ? b64json(c[1]) : null,
+    swept: [...s.matchAll(/^K (\d+) (\w+)\s*$/gm)].map((m) => ({ pid: Number(m[1]), state: m[2] })),
+    ended: /^END\r?$/m.test(s),
+  };
 }
 
 const NOT_HERE = { ok: false, code: 'platform', error: 'Reading the staging sheet needs Windows with Excel.' };
@@ -272,47 +414,109 @@ const NOT_HERE = { ok: false, code: 'platform', error: 'Reading the staging shee
  */
 
 /**
+ * Readers csm started, kept in `csm-excel.json` until they are seen gone:
+ * one still running a while after its run ended is stuck (its PowerShell was
+ * ended at the time-out, the app quit) and the next read ends it. Writers are
+ * never listed: one may still be saving.
+ */
+const OURS_FILE = 'csm-excel.json';
+/** A reader of ours still running after this long is stuck: a read takes seconds. */
+export const STUCK_MS = 3 * 60_000;
+const MAX_OURS = 20;
+
+/** @typedef {{ pid: number, start: string, at: number }} OurExcel */
+
+/** @param {string} file @returns {{ load: () => OurExcel[], save: (list: OurExcel[]) => void }} */
+export function oursFile(file) {
+  const valid = (o) => o && Number.isInteger(o.pid) && o.pid > 0 && typeof o.start === 'string' && /^\d{1,25}$/.test(o.start) && Number.isFinite(o.at);
+  return {
+    load() {
+      try { const a = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(a) ? a.filter(valid) : []; } catch { return []; }
+    },
+    save(list) {
+      const tmp = `${file}.${process.pid}.tmp`;
+      try { fs.writeFileSync(tmp, JSON.stringify(list), 'utf8'); fs.renameSync(tmp, file); } catch { /* the next read tries again */ }
+    },
+  };
+}
+
+/** A faked run starts no Excel: nothing to keep track of. */
+const oursOf = (deps) => (deps.ours !== undefined ? deps.ours : deps.run ? null : oursFile(path.join(configDir(), OURS_FILE)));
+
+/**
  * Read the table. Never throws.
  * @param {string} workbook  validated address or path (settings.cleanWorkbook)
- * @param {{ run?: typeof runPowerShell, platform?: string, timeoutMs?: number, kill?: (pid: number) => void }} [deps]
- * @returns {Promise<{ ok: true, sheet: string, last: number, rows: SheetRow[], ms: number }
+ * @param {{ run?: typeof runPowerShell, platform?: string, timeoutMs?: number, kill?: (pid: number) => void,
+ *   ours?: ReturnType<typeof oursFile>|null, now?: () => number }} [deps]
+ * @returns {Promise<{ ok: true, sheet: string, last: number, rows: SheetRow[], ms: number, close: CloseInfo|null }
  *   | { ok: false, code: string, error: string, lacks?: string[], sheet?: string }>}
  */
 export async function readSheet(workbook, deps = {}) {
   if ((deps.platform || process.platform) !== 'win32') return NOT_HERE;
   const timeoutMs = deps.timeoutMs || 60_000;
-  const r = await (deps.run || runPowerShell)(excelScript({ workbook }), { timeoutMs, endLine: 'END' });
-  const { pid, result } = parseExcelOutput(r.stdout);
-  if (!result) {
-    // Only a reader is ever ended: it has nothing to lose (a writer may be saving).
-    if (pid) { try { (deps.kill || process.kill)(pid); } catch { /* gone */ } }
-    return { ok: false, code: 'timeout', error: `Excel did not answer${r.error ? ` (${r.error})` : ''}.` };
+  const now = deps.now || Date.now;
+  const ours = oursOf(deps);
+  const kept = ours ? ours.load() : [];
+  const sweep = kept.filter((o) => now() - o.at > STUCK_MS).slice(0, 5).map(({ pid, start }) => ({ pid, start }));
+  const r = await (deps.run || runPowerShell)(excelScript({ workbook, sweep }), { timeoutMs, endLine: 'END' });
+  const out = parseExcelOutput(r.stdout);
+  if (ours) {
+    const done = new Set(out.swept.map((x) => x.pid));
+    const next = kept.filter((o) => !done.has(o.pid));
+    if (out.pid && out.start) next.push({ pid: out.pid, start: out.start, at: now() });
+    ours.save(next.slice(-MAX_OURS));
   }
+  // A reader that did not get to the end is ended: it opened the workbook
+  // read-only, it has nothing to lose (a writer may be saving: never).
+  // (A faked run's PID is made up: never ended for real.)
+  if (out.pid && !out.ended) { try { (deps.kill || (deps.run ? () => {} : process.kill))(out.pid); } catch { /* gone */ } }
+  const { result } = out;
+  if (!result) return { ok: false, code: 'timeout', error: `Excel did not answer${r.error ? ` (${r.error})` : ''}.` };
   if (!result.ok) return result;
   const rows = (Array.isArray(result.rows) ? result.rows : []).map((a) => {
     const o = { row: a[0] };
     FIELD_LIST.forEach((f, i) => { o[f.name] = a[i + 1] ?? ''; });
     return o;
   });
-  return { ok: true, sheet: result.sheet, last: result.last, rows, ms: result.ms };
+  return { ok: true, sheet: result.sheet, last: result.last, rows, ms: result.ms, close: closeInfo(out.close) };
+}
+
+/**
+ * @typedef {Object} CloseInfo  a dialog Excel showed while the workbook closed
+ * @property {string} dialog     its title
+ * @property {boolean} dismissed csm closed it (Cancel): what Excel was uploading is not on the shared file yet
+ * @property {boolean} cleared   it went away by itself: the upload finished
+ */
+/** @returns {CloseInfo|null} null: no dialog (or not known) */
+function closeInfo(c) {
+  if (!c || !c.dialog) return null;
+  return { dialog: String(c.dialog).slice(0, 120), dismissed: !!c.dismissed, cleared: !!c.cleared && !c.dismissed };
 }
 
 /**
  * Write cells and / or add rows at the bottom, then save. All or nothing.
+ * `uploaded`: the workbook closed with nothing left to upload (true), csm
+ * had to close Excel's upload dialog — saved on this computer, not on the
+ * shared file yet (false) — or it is not known (null: it did not finish).
  * @param {string} workbook
  * @param {{ edits?: { id: string, match: Record<string, string>, field: string, from: string|number, to: string|number }[],
  *   adds?: Record<string, string|number>[] }} ops
  * @param {{ run?: typeof runPowerShell, platform?: string, timeoutMs?: number }} [deps]
- * @returns {Promise<{ ok: true, cells: number, added: { repo: string, row: number }[], ms: number }
+ * @returns {Promise<{ ok: true, cells: number, added: { repo: string, row: number }[], ms: number, uploaded: boolean|null }
  *   | { ok: false, code: string, error: string }>}
  */
 export async function writeSheet(workbook, ops, deps = {}) {
   // What a sharing link opens is never the shared file itself.
   if (/^https:\/\/[^/]+\/:x:\//i.test(workbook) || /[?&]download=/i.test(workbook)) return { ok: false, code: 'link', error: 'a sharing link cannot be written to' };
   if ((deps.platform || process.platform) !== 'win32') return NOT_HERE;
-  const r = await (deps.run || runPowerShell)(excelScript({ workbook, write: true, edits: ops.edits || [], adds: ops.adds || [] }), { timeoutMs: deps.timeoutMs || 120_000, endLine: 'END' });
-  const { result } = parseExcelOutput(r.stdout);
+  const r = await (deps.run || runPowerShell)(excelScript({ workbook, write: true, edits: ops.edits || [], adds: ops.adds || [] }), { timeoutMs: deps.timeoutMs || 150_000, endLine: 'END' });
+  const out = parseExcelOutput(r.stdout);
+  const { result } = out;
   if (!result) return { ok: false, code: 'timeout', error: 'Excel did not finish. Open the workbook to see whether it was written.' };
-  if (result.ok && !Array.isArray(result.added)) result.added = result.added ? [result.added] : [];
+  if (result.ok) {
+    if (!Array.isArray(result.added)) result.added = result.added ? [result.added] : [];
+    const c = out.close;
+    result.uploaded = !c || !out.ended ? null : c.dismissed ? false : c.closed ? true : null;
+  }
   return result;
 }

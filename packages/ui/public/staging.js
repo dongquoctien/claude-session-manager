@@ -61,6 +61,17 @@ export function createStaging(h) {
     if (n.add) openAdd(g.rk, n.add, b, n.status); else openEdit(n.changes, b);
   }
 
+  /**
+   * Excel holds changes to the workbook it could not upload: the team does
+   * not see them yet, and csm writes nothing until a read closes it cleanly.
+   */
+  function pendingLine(p) {
+    const e = el('div', 'pp-line warn');
+    e.append(icon('circle-alert'), el('span', null, `${p.mine ? 'Your last change through csm is' : 'Changes to this workbook are'} saved on this computer but not uploaded to the shared file yet (seen ${readAt(p.at)}): your team may not see ${p.mine ? 'it' : 'them'}. Open the workbook in Excel and let it finish (or do what it asks), then Refresh. csm writes nothing to the sheet until then.`));
+    return e;
+  }
+  const writable = () => !(h.info().staging || {}).pending;
+
   /** Its rows, and the buttons to add one / say it is not needed (a list of nodes). */
   function body(g) {
     const t = of(g);
@@ -71,13 +82,14 @@ export function createStaging(h) {
       e.append(icon('circle-alert'), el('span', null, st.error));
       out.push(e);
     }
+    if (st.pending) out.push(pendingLine(st.pending));
     for (const r of t.rows) out.push(rowBlock(r));
     if (!t.rows.length) {
       const e = el('div', 'pp-line');
       e.append(icon(t.skip ? 'ban' : 'layers'), el('span', null, t.skip ? 'You marked this task as not needed on staging.' : 'No row with your name for this task yet.'));
       out.push(e);
     }
-    if (t.missing.length) {
+    if (t.missing.length && writable()) {
       const acts = el('div', 'sg-acts');
       acts.append(btn('btn-ghost', 'plus', t.rows.length ? `Add ${t.missing.join(', ')}…` : 'Add to the sheet…', (b) => openAdd(g.rk, t.missing, b)));
       if (!t.rows.length) {
@@ -103,11 +115,27 @@ export function createStaging(h) {
     const box = el('div', 'pp-x stg-x');
     const head = el('div', 'pp-xh');
     head.append(icon('layers'), el('span', null, 'Staging sheet'));
-    if (st.at) head.append(el('span', 'tm', `· read ${readAt(st.at)}`));
+    const w = st.web || { can: false };
+    const downloaded = st.source === 'web';
+    if (st.at) {
+      const tm = el('span', 'tm', `· ${downloaded ? 'downloaded' : 'read'} ${readAt(st.at)}`);
+      tm.title = downloaded
+        ? 'Downloaded from SharePoint with your sign-in in this app, without Excel. Read again every minute while the list is open.'
+        : `Read through a hidden Excel.${w.state === 'error' && w.error ? ` Downloading it failed: ${w.error}` : ''}`;
+      head.append(tm);
+    }
     head.append(el('span', 'grow'));
+    // Not signed in yet (or any more): the app can download the workbook once the user signs in.
+    if (w.can && w.signIn && w.state === 'signin') {
+      const sign = el('button', 'lnk', 'Sign in');
+      sign.type = 'button';
+      sign.title = 'Sign in to SharePoint once, in a window of this app: the sheet is then downloaded and read in under a second, without Excel';
+      sign.addEventListener('click', (e) => { e.stopPropagation(); signIn(sign); });
+      head.append(sign);
+    }
     const again = el('button', 'lnk', 'Refresh');
     again.type = 'button';
-    again.title = 'Read the sheet again now (a few seconds)';
+    again.title = downloaded && !st.pending ? 'Download the sheet again now (under a second)' : 'Read the sheet again now (a few seconds)';
     again.addEventListener('click', (e) => { e.stopPropagation(); refresh(again); });
     head.append(again);
     if (st.url) {
@@ -148,8 +176,10 @@ export function createStaging(h) {
       box.append(n);
     }
     const acts = el('div', 'sg-acts');
-    for (const set of r.sets) acts.append(btn('btn-ghost', null, SET_LABEL[set], (b) => openEdit([{ id: r.id, set }], b)));
-    for (const take of Object.keys(r.diffs)) acts.append(btn('btn-ghost', null, TAKE_LABEL[take], (b) => openEdit([{ id: r.id, take }], b)));
+    if (writable()) {
+      for (const set of r.sets) acts.append(btn('btn-ghost', null, SET_LABEL[set], (b) => openEdit([{ id: r.id, set }], b)));
+      for (const take of Object.keys(r.diffs)) acts.append(btn('btn-ghost', null, TAKE_LABEL[take], (b) => openEdit([{ id: r.id, take }], b)));
+    }
     if (acts.childElementCount) box.append(acts);
     return box;
   }
@@ -170,6 +200,24 @@ export function createStaging(h) {
       b.disabled = false;
       b.textContent = 'Refresh';
       toast(`Couldn't read the staging sheet: ${err.message}`, 'err');
+    }
+  }
+
+  /** Sign in to SharePoint in the desktop app's window, then read the sheet downloaded. */
+  async function signIn(b) {
+    b.disabled = true;
+    b.textContent = 'Signing in…';
+    toast('Sign in to SharePoint in the window that opened. It closes by itself when you are in.', 'ok');
+    try {
+      const r = await api('/api/staging/signin', { method: 'POST', body: '{}' });
+      await reload();
+      if (!r.ok) toast(`Not signed in: ${r.error}`, 'warn');
+      else toast(r.source === 'web' ? 'Signed in: the staging sheet is now downloaded and read without Excel' : 'Signed in, but the sheet could not be downloaded yet: read through Excel', r.source === 'web' ? 'ok' : 'warn');
+    } catch (err) {
+      toast(`Couldn't sign in: ${err.message}`, 'err');
+    } finally {
+      b.disabled = false;
+      b.textContent = 'Sign in';
     }
   }
 
@@ -242,8 +290,20 @@ export function createStaging(h) {
     };
     return ui;
   }
-  const UNSURE = ' csm could not read the sheet back to check it: open the workbook to be sure.';
-  const done = (msg, verified) => toast(`${msg}${verified ? '' : `.${UNSURE}`}`, verified ? 'ok' : 'warn');
+  /**
+   * What a write came to: on the shared file (downloaded, or read back
+   * through the sharing link), uploaded and read back on this computer's
+   * Excel copy, or saved here only.
+   * @param {{ uploaded: boolean|null, verified: 'shared'|'local'|false, shared: boolean|null, on?: 'web'|'link'|'excel'|null, late?: boolean }} r
+   */
+  function done(msg, r) {
+    if (r.uploaded === false) return toast(`${msg} on this computer, but Excel could not upload it to the shared file yet: your team does not see it. Open the workbook in Excel to finish.`, 'warn');
+    if (r.verified === 'shared') return toast(`${msg} · checked on the shared file`, 'ok');
+    if (r.verified === 'local' && r.late) return toast(`${msg} · checked on this computer's Excel copy, but the shared file did not show it within 30 seconds. Open the workbook to be sure.`, 'warn');
+    if (r.verified === 'local' && r.shared === false) return toast(`${msg}, but the shared file did not show it when csm read it through the sharing link. Open the workbook to be sure.`, 'warn');
+    if (r.verified === 'local') return toast(`${msg} · uploaded, checked on this computer's copy`, 'ok');
+    return toast(`${msg}. csm could not read the sheet back to check it: open the workbook to be sure.`, 'warn');
+  }
 
   function check(on, label) {
     const c = el('input');
@@ -306,7 +366,7 @@ export function createStaging(h) {
       const send = ticked().map(({ c }) => ({ id: c.id, ...(c.set !== undefined ? { set: c.set } : { take: c.take }), tok: c.tok }));
       ui.run(async () => {
         const r = await api('/api/staging/write', { method: 'POST', body: JSON.stringify({ changes: send }) });
-        done(`Wrote ${r.cells} cell${s(r.cells)} in the staging sheet`, r.verified);
+        done(`Wrote ${r.cells} cell${s(r.cells)} in the staging sheet`, r);
         await reload();
       }, 'Writing and checking…');
     });
@@ -409,7 +469,7 @@ export function createStaging(h) {
       const send = { key, repos: on().map((l) => l.r.repo), status: status.value, tester: tester.value };
       ui.run(async () => {
         const r = await api('/api/staging/add', { method: 'POST', body: JSON.stringify(send) });
-        done(`Added ${r.added.length} row${s(r.added.length)} (${r.added.map((a) => `${a.repo}: row ${a.row}`).join(', ')})`, r.verified);
+        done(`Added ${r.added.length} row${s(r.added.length)} (${r.added.map((a) => `${a.repo}: row ${a.row}`).join(', ')})`, r);
         await reload();
       }, 'Writing and checking…');
     });
@@ -421,7 +481,7 @@ export function createStaging(h) {
 
   /**
    * The Test button: read the workbook being typed.
-   * @param {(address: string) => void} use  a sharing link was typed: put the file's own address there
+   * @param {(address: string, link: string) => void} use  a sharing link was typed: put the file's own address there (and the link in its box)
    */
   async function test(btnTest, box, value, use) {
     const was = btnTest.textContent;
@@ -433,11 +493,20 @@ export function createStaging(h) {
       const r = await api('/api/staging/test', { method: 'POST', body: JSON.stringify(value) });
       box.replaceChildren();
       if (!r.ok) { box.className = 'hint err'; box.textContent = r.error; return; }
-      const own = r.workbook ? ' · the link was replaced by the file\'s own address' : '';
-      if (r.workbook) use(r.workbook);
-      if (r.mine) {
+      const own = r.workbook ? ' · the link was replaced by the file\'s own address (and kept below, to check writes)' : '';
+      if (r.workbook) use(r.workbook, r.link);
+      if (r.linkOk === false) {
+        box.className = 'hint err';
+        box.textContent = `Read sheet ${r.sheet}, but the sharing link below does not lead to this workbook (or somebody changed it between the two reads: Test again). Writes would be checked on the wrong file: fix or empty it.`;
+      } else if (r.mine) {
         box.className = 'ok-line';
-        box.append(icon('circle-check'), el('span', null, `Read in ${(r.ms / 1000).toFixed(1)}s · sheet ${r.sheet} · ${r.active} row${s(r.active)} of yours not finished, of ${r.mine}${own}`));
+        const linked = r.linkOk ? ' · the sharing link leads to it' : '';
+        const w = r.web || {};
+        const web = w.state === 'same' ? ` · downloaded${w.ms != null ? ` in ${w.ms} ms` : ''} with your SharePoint sign-in: reads skip Excel`
+          : w.state === 'differs' ? ' · the download differs from what Excel read (edited in between? Test again)'
+            : w.state === 'signin' ? ' · not signed in to SharePoint in this app: Save, then Sign in (staging sheet, in a task\'s STG phase) to read it without Excel'
+              : w.state === 'error' ? ` · downloading it failed (${w.error}): read through Excel` : '';
+        box.append(icon('circle-check'), el('span', null, `Read in ${(r.ms / 1000).toFixed(1)}s · sheet ${r.sheet} · ${r.active} row${s(r.active)} of yours not finished, of ${r.mine}${own}${linked}${web}`));
       } else {
         box.className = 'hint err';
         box.textContent = `Read sheet ${r.sheet} (${r.rows} rows), but ${value.name ? `none has “${value.name}” as Assignee` : 'your name is not filled in below'}.${r.names.length ? ` Names in it: ${r.names.join(', ')}.` : ''}`;

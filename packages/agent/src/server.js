@@ -52,6 +52,7 @@ import {
   wtSettingsFiles,
   CSM_TABBAR_THEME,
   CSM_SCHEMES,
+  CSM_WT_WINDOW,
   TERMINAL_COLORS,
   readReviewLog,
   appendReviewLog,
@@ -160,22 +161,25 @@ export function createServer(opts = {}) {
   const wtFiles = () => opts.wtSettingsFiles || wtSettingsFiles();
 
   /**
-   * Colours of a terminal csm opens now (settings.terminalColors): the WT
-   * scheme and, for a light one, claude's light theme. The page's theme comes
-   * with the request, else the last one a page reported. CSM's own schemes
-   * are (re)installed as a WT fragment the first time they are used.
+   * How a terminal csm opens now looks: its colours (settings.terminalColors:
+   * the WT scheme and claude's matching theme) and, with settings.terminalTabs,
+   * the one Windows Terminal window it goes into as a tab. The page's theme
+   * comes with the request, else the last one a page reported. CSM's own
+   * schemes are (re)installed as a WT fragment the first time they are used.
    * @param {*} body
    */
   function colors(body) {
     const t = body && (body.theme === 'dark' || body.theme === 'light') ? body.theme : uiTheme;
-    const { scheme, claudeTheme } = schemeFor(readSettings(), t);
-    if (!scheme) return {};
+    const settings = readSettings();
+    const tabs = settings.terminalTabs ? { window: CSM_WT_WINDOW } : {};
+    const { scheme, claudeTheme } = schemeFor(settings, t);
+    if (!scheme) return tabs;
     if (!schemesInstalled && Object.values(CSM_SCHEMES).includes(scheme) && opts.installSchemes !== false) {
       schemesInstalled = true;
       installTerminalSchemes().catch(() => {});
     }
     const settingsFile = claudeTheme ? claudeThemeFile(claudeTheme) : null;
-    return { colorScheme: scheme, ...(settingsFile ? { settingsFile } : {}) };
+    return { ...tabs, colorScheme: scheme, ...(settingsFile ? { settingsFile } : {}) };
   }
 
   /** @type {{ at: number, data: import('@csm/core').Session[] }|null} */
@@ -285,9 +289,12 @@ export function createServer(opts = {}) {
       if (what === 'POST test') return send(res, 200, await staging.test(body));
       if (!staging.on(settings)) return send(res, 409, { error: 'Set up the workbook and your name in Task settings › Staging first.' });
       if (what === 'POST refresh') {
-        const r = await staging.read(settings);
+        const r = await staging.read(settings, { fresh: true });
         return send(res, r.ok ? 200 : 502, r.ok ? { ok: true } : { error: r.error });
       }
+      // The desktop app's SharePoint sign-in, for the saved workbook only.
+      if (what === 'POST signin') return send(res, 200, await staging.signIn(settings));
+      if (what === 'POST signout') return send(res, 200, await staging.signOut(settings));
       if (what === 'POST skip') {
         if (!key(body.key)) return send(res, 400, { error: 'not a task key' });
         await staging.skip(body.key, body.skip !== false);
@@ -852,12 +859,22 @@ export function createServer(opts = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/settings/terminal') {
-        // The floating button's menu: Terminal colours (one field, so Jira and
-        // the PRs are not refetched as after a full settings save).
+        // The floating button's menu: Terminal colours, and sessions as tabs of
+        // one window (those fields only, so Jira and the PRs are not refetched
+        // as after a full settings save). Each is checked before anything is written.
         const body = (await readJson(req)) || {};
-        if (!TERMINAL_COLORS.includes(body.terminalColors)) return send(res, 400, { error: `terminalColors must be ${TERMINAL_COLORS.join(', ')}` });
-        const saved = await writeSettings({ ...readSettings(), terminalColors: body.terminalColors });
-        return send(res, 200, { ok: true, terminalColors: saved.terminalColors });
+        const change = {};
+        if (body.terminalColors !== undefined) {
+          if (!TERMINAL_COLORS.includes(body.terminalColors)) return send(res, 400, { error: `terminalColors must be ${TERMINAL_COLORS.join(', ')}` });
+          change.terminalColors = body.terminalColors;
+        }
+        if (body.terminalTabs !== undefined) {
+          if (typeof body.terminalTabs !== 'boolean') return send(res, 400, { error: 'terminalTabs must be true or false' });
+          change.terminalTabs = body.terminalTabs;
+        }
+        if (!Object.keys(change).length) return send(res, 400, { error: 'nothing to change: terminalColors or terminalTabs' });
+        const saved = await writeSettings({ ...readSettings(), ...change });
+        return send(res, 200, { ok: true, terminalColors: saved.terminalColors, terminalTabs: saved.terminalTabs });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/settings/activity') {

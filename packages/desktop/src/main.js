@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { start } from '@csm/agent';
 import { createWidget } from './widget.js';
+import { createMsSession } from './msSession.js';
 
 // The desktop app is the floating widget only: a round button that stays on
 // top of everything and opens the Sessions list above it (widget.js). There
@@ -35,11 +36,18 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else app.on('second-instance', () => { if (widget) widget.open(); });
 
+/**
+ * The user's own SharePoint sign-in (msSession.js): the staging workbook is
+ * then downloaded and read without Excel. Writes stay on Excel.
+ */
+const ms = createMsSession();
+const stagingDeps = { download: ms.download, signIn: ms.signIn, signOut: ms.signOut };
+
 async function startAgent() {
   try {
-    return await start({ port: PORT });
+    return await start({ port: PORT, stagingDeps });
   } catch (err) {
-    if (err && err.code === 'EADDRINUSE') return start({ port: 0 });
+    if (err && err.code === 'EADDRINUSE') return start({ port: 0, stagingDeps });
     throw err;
   }
 }
