@@ -199,3 +199,44 @@ test('staging sheet: the link to check writes through is a sharing link, nothing
   assert.equal(l('https://acme-my.sharepoint.com/:x:/g/personal/team/AbC?e=x1'), 'https://acme-my.sharepoint.com/:x:/g/personal/team/AbC');
   for (const bad of ['https://acme.sharepoint.com/sites/t/Queue.xlsx', 'C:\\Data\\Queue.xlsx', 'https://example.com/:x:/g/a', 42, '']) assert.equal(l(bad), '', String(bad));
 });
+
+test('Jira comments: on, Claude on, 4 working hours; people with a role; commands cleaned', () => {
+  const d = defaultSettings();
+  assert.deepEqual(d.comments, { on: true, claude: true, every: 0, replyHours: 4, people: [], fix: '', reply: '' });
+  assert.equal(d.activity.notify.qaFail, true);
+  assert.equal(d.activity.notify.jiraAsk, true);
+  assert.equal(d.activity.notify.qaPass, false, 'a pass: listed, no notification');
+  assert.equal(d.activity.notify.jiraMention, false);
+  assert.equal(d.activity.list.qaPass, true);
+  const c = normalizeSettings({ comments: {
+    on: false, claude: 'yes', replyHours: 99,
+    people: [
+      { id: '712020:aaaa', name: 'Kim', role: 'qa' },
+      { id: '712020:aaaa', name: 'Kim again', role: 'planner' },
+      { id: 'bad id!', name: 'X', role: 'qa' },
+      { id: '712020:bbbb', name: 'Max', role: 'boss' },
+      { id: '712020:cccc', name: 'Lee', role: 'planner' },
+    ],
+    fix: '/verdict {key}', reply: 'rm -rf /; echo',
+  } }).comments;
+  assert.equal(c.on, false);
+  assert.equal(c.claude, true, 'a bad value keeps the default');
+  assert.equal(c.replyHours, 40);
+  assert.deepEqual(c.people, [{ id: '712020:aaaa', name: 'Kim', role: 'qa' }, { id: '712020:cccc', name: 'Lee', role: 'planner' }]);
+  assert.equal(c.fix, '/verdict {key}');
+  assert.equal(c.reply, '');
+  assert.equal(normalizeSettings({ comments: { replyHours: 0 } }).comments.replyHours, 1);
+  // Check for new comments: one of the offered minutes, else when Jira is refreshed (0).
+  assert.equal(normalizeSettings({ comments: { every: 10 } }).comments.every, 10);
+  assert.equal(normalizeSettings({ comments: { every: 7 } }).comments.every, 0);
+  assert.equal(normalizeSettings({ comments: { every: '5' } }).comments.every, 5);
+  assert.equal(normalizeSettings({ comments: { every: -1 } }).comments.every, 0);
+});
+
+test('buildFirstCommand: QA failed → Fix, QA asked → Reply, from the settings', () => {
+  const s = normalizeSettings({ taskPrefixes: ['ABC'], comments: { fix: '/verdict {key}', reply: '/answer {key}' } });
+  assert.equal(buildFirstCommand(s, { kind: 'rule', id: 'qaFix', key: 'ABC-7' }, 'ABC-7'), '/verdict ABC-7');
+  assert.equal(buildFirstCommand(s, { kind: 'rule', id: 'qaReply', key: 'ABC-7' }, 'ABC-7'), '/answer ABC-7');
+  const none = normalizeSettings({ taskPrefixes: ['ABC'] });
+  assert.equal(buildFirstCommand(none, { kind: 'rule', id: 'qaFix', key: 'ABC-7' }, 'ABC-7'), null);
+});

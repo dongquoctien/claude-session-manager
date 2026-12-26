@@ -205,3 +205,109 @@ test('in progress, removed from DEV by a reset: Merge again is the DEV line', ()
   assert.equal(p.items[0].label, 'Merge again');
   assert.equal(p.items.filter((x) => x.id === 'devGone').length, 0, 'said once');
 });
+
+// ------------------------------------------------------------- Jira comments
+
+const H = 3600_000;
+const NOW = Date.parse('2026-12-28T10:00:00');
+const onStg = (x) => t({
+  status: 'In Review', hasBranch: true, prs: [pr({ base: 'staging', head: 'ABC-1-x-staging', state: 'MERGED', closedAt: 10 })],
+  deploy: { cells: [cell('STG', 'staging', 'on')], step: null },
+  ...x,
+});
+const round = (x) => ({ env: 'stg', result: 'failed', at: NOW - 2 * H, by: 'Kim', summary: 'Send Email fails', ai: true, url: 'https://x.atlassian.net/browse/ABC-1?focusedCommentId=9', ...x });
+const ask = (x) => ({ id: '7', by: 'Kim', role: 'QA', qa: true, at: NOW - H, env: null, state: 'ask', due: NOW + 3 * H, summary: 'Should a cancelled row show the mark?', url: 'https://x.atlassian.net/browse/ABC-1?focusedCommentId=7', ...x });
+const oc = { ...o, now: NOW, cmd: (id) => (id === 'qaFix' ? '/verdict ABC-1' : id === 'qaReply' ? '/verdict ABC-1' : null) };
+
+test('QA failed on STG (a comment): red step, Fix first, round counted', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [round({ at: NOW - 30 * H }), round({ at: NOW - 2 * H })], list: [] } }), rules, oc);
+  assert.equal(ticks(p, 'stg'), 'ok ok ok x');
+  const it = p.items[0];
+  assert.equal(it.id, 'qaFix');
+  assert.equal(it.kind, 'bad');
+  assert.equal(it.command, '/verdict ABC-1');
+  assert.equal(it.link, 'https://x.atlassian.net/browse/ABC-1?focusedCommentId=9');
+  assert.match(words(it.short), /^QA failed · round 2 · KimSend Email fails$/);
+  assert.ok(it.short.some((x) => x.ai), "Claude's reading is marked");
+  assert.deepEqual(p.phases.find((x) => x.id === 'stg').rounds.map((r) => r.n), [1, 2]);
+  assert.ok(!p.items.some((x) => x.id === 'qaTesting'));
+});
+
+test('no command set: Fix opens the comment in Jira', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [round()], list: [] } }), rules, { ...o, now: NOW });
+  assert.equal(p.items[0].label, 'Open in Jira');
+  assert.equal(p.items[0].url, 'https://x.atlassian.net/browse/ABC-1?focusedCommentId=9');
+});
+
+test('the user asked for a re-test: QA is testing the next round', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [round({ retestAt: NOW - H })], list: [] } }), rules, oc);
+  assert.equal(ticks(p, 'stg'), 'ok ok ok cur');
+  assert.ok(!p.items.some((x) => x.id === 'qaFix'));
+});
+
+test('being fixed in the conversation: an info line, not a red one', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [round()], list: [], fixing: true } }), rules, oc);
+  const it = p.items.find((x) => x.src === 'comments');
+  assert.equal(it.id, 'qaFixing');
+  assert.equal(it.kind, 'wait');
+  assert.equal(it.look, 'info');
+});
+
+test('QA passed on STG: the step is ticked', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [round(), round({ result: 'passed', at: NOW - H })], list: [] } }), rules, oc);
+  assert.equal(ticks(p, 'stg'), 'ok ok ok ok');
+  assert.ok(!p.items.some((x) => x.id === 'qaFix'));
+});
+
+test('a question for the user: due time, reply command for QA, late turns red', () => {
+  let p = taskProgress(onStg({ comments: { rounds: [], list: [ask()] } }), rules, oc);
+  let it = p.items.find((x) => x.src === 'comments');
+  assert.equal(it.id, 'qaReply');
+  assert.equal(it.kind, 'remind');
+  assert.equal(it.due, NOW + 3 * H);
+  assert.equal(it.dueState, '');
+  assert.equal(it.phase, 'stg');
+  assert.match(words(it.short), /^Kim asked you/);
+  p = taskProgress(onStg({ comments: { rounds: [], list: [ask({ due: NOW + 0.5 * H })] } }), rules, oc);
+  assert.equal(p.items.find((x) => x.src === 'comments').dueState, 'soon');
+  p = taskProgress(onStg({ comments: { rounds: [], list: [ask({ due: NOW - H })] } }), rules, oc);
+  it = p.items.find((x) => x.src === 'comments');
+  assert.equal(it.kind, 'bad');
+  assert.equal(it.dueState, 'late');
+});
+
+test('someone who is not QA asks: no command, Open in Jira, their role shown', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [], list: [ask({ qa: false, role: 'Planner', by: 'Max' })] } }), rules, oc);
+  const it = p.items.find((x) => x.src === 'comments');
+  assert.equal(it.id, 'jiraAsk');
+  assert.equal(it.command, undefined);
+  assert.equal(it.label, 'Open in Jira');
+  assert.ok(it.short.some((x) => x.role === 'Planner'));
+});
+
+test('order: a QA failure, then questions (the one due first), then the rest', () => {
+  const p = taskProgress(onStg({ comments: {
+    rounds: [round()],
+    list: [ask({ id: '8', due: NOW + 5 * H, by: 'Later' }), ask({ id: '7', due: NOW + 2 * H, by: 'Sooner' })],
+  } }), rules, oc);
+  const ids = p.items.filter((x) => x.src === 'comments').map((x) => x.commentId || x.id);
+  assert.deepEqual(ids, ['qaFix', '7', '8']);
+  assert.equal(p.items[0].id, 'qaFix');
+});
+
+test('without Claude: "replied" / "mentions you", never a failure', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [], list: [ask({ rules: true, replied: true, mentions: false, summary: '', text: 'Verify failed on STG' })] } }), rules, oc);
+  assert.match(words(p.items.find((x) => x.src === 'comments').short), /^Kim replied · Verify failed on STG/);
+  assert.equal(ticks(p, 'stg'), 'ok ok ok cur');
+});
+
+test('a finished task shows no comment items', () => {
+  const p = taskProgress(onStg({ finished: true, status: 'Done', comments: { rounds: [round()], list: [ask()] } }), rules, oc);
+  assert.ok(!p.items.some((x) => x.src === 'comments'));
+});
+
+test('a failure that also asks the user: one Fix, no second Reply for it', () => {
+  const p = taskProgress(onStg({ comments: { rounds: [round({ id: '9' })], list: [ask({ id: '9', summary: 'Fails; what now?' }), ask({ id: '10' })] } }), rules, oc);
+  const its = p.items.filter((x) => x.src === 'comments');
+  assert.deepEqual(its.map((x) => [x.id, x.commentId]), [['qaFix', '9'], ['qaReply', '10']]);
+});

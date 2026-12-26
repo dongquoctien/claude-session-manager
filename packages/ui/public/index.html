@@ -178,6 +178,8 @@
       <g id="i-send" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></g>
       <g id="i-bell" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></g>
       <g id="i-user-check" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/></g>
+      <g id="i-sparkles" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/></g>
+      <g id="i-undo-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></g>
       <g id="i-circle-alert" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></g>
       <g id="i-file-text" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></g>
       <g id="i-repeat" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></g>
@@ -982,6 +984,55 @@
         </div>
         <p class="hint">While this list or the floating button is open (nothing is checked otherwise). <b>Windows</b> = a notification from the floating button (the desktop app); several updates in one check make one notification. Always left out: bots, anything you did yourself, and PRs with a label of <b>PRs that need no review round</b> (GitHub tab). GitHub does not record when a thread was resolved: csm compares with its last check, so the time shown is when csm saw it. The first check only takes a snapshot: nothing from before is announced.</p>
         <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>Kept in <code>~/.claude/csm-github-activity.json</code> on this computer (the last 14 days, and what you read). Each check is one small search; the PRs are read again only when it shows a change. Comment text from other people is shown as text, never as HTML.</span></div>
+      </section>
+      <section class="set-sec" id="set-jc-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-message-circle"/></svg> Jira comments</h3>
+        <p class="desc">Comments on your tasks' tickets: QA's results and questions for you. Read with your Jira token (GET only), only for tickets that changed since the last read. csm never writes to Jira.</p>
+        <label class="chkline"><input type="checkbox" id="set-jc-on" /> Read the comments of my tasks' tickets</label>
+        <div class="nt-row2">
+          <label for="set-jc-every">Check for new comments</label>
+          <select id="set-jc-every" class="field-input">
+            <option value="0">when Jira is refreshed</option>
+            <option value="1">every minute</option><option value="2">every 2 minutes</option>
+            <option value="5">every 5 minutes</option><option value="10">every 10 minutes</option>
+            <option value="15">every 15 minutes</option><option value="30">every 30 minutes</option>
+            <option value="60">every hour</option>
+          </select>
+        </div>
+        <p class="hint">Each check is one Jira request that asks which of your tickets changed; only those tickets' comments are read, and Claude reads each new comment once, so checking more often costs no more Claude. <b>When Jira is refreshed</b> follows Refresh on the Jira tab.</p>
+        <table class="nt-table">
+          <thead><tr><th>Tell me when</th><th class="c">Windows</th><th class="c">In the list</th></tr></thead>
+          <tbody id="set-jc-kinds"></tbody>
+        </table>
+        <div class="nt-row2">
+          <label for="set-jc-hours">Answer within</label>
+          <input id="set-jc-hours" class="field-input" type="number" min="1" max="40" step="1" />
+          <span>working hours · Mon–Fri 09:00–18:00</span>
+        </div>
+        <p class="hint">After that the question turns red; an hour before, its time turns amber. Your own comment after it answers it; <b>No answer needed</b> on the comment closes it too. The list in the bell (tab Jira) has them as well.</p>
+        <div class="field-label">People on your tickets <button type="button" class="lnk" id="set-jc-reload"><svg class="icon" viewBox="0 0 24 24"><use href="#i-refresh"/></svg><span>Read again from Jira</span></button></div>
+        <table class="nt-table ppl">
+          <thead><tr><th>Person</th><th>Seen on</th><th>Role</th></tr></thead>
+          <tbody id="set-jc-people"></tbody>
+        </table>
+        <div class="ppl-find">
+          <input id="set-jc-find" class="field-input" type="text" spellcheck="false" placeholder="Add someone: type a name…" />
+          <span class="hint" style="margin:0">searched on your Jira site</span>
+        </div>
+        <div class="ppl-hits" id="set-jc-hits"></div>
+        <div id="set-jc-state" class="hint"></div>
+        <p class="hint">From the comments and the Reporter of your tasks' tickets, most seen first. <b>QA</b>: their comments are read as test results, and Fix / Reply run the commands below (nobody marked QA yet: anyone's results count). <b>Anyone else</b> who asks you something shows with the role set here and gets no command: Open in Jira, you answer yourself. A ticket's Reporter shows as <b>Requester</b> on it.</p>
+        <div class="field-label">Buttons</div>
+        <div class="jc-cmds">
+          <label for="set-jc-fix">QA failed → Fix</label>
+          <input id="set-jc-fix" class="field-input" type="text" spellcheck="false" placeholder="/command {key}" />
+          <label for="set-jc-reply">QA asked → Reply</label>
+          <input id="set-jc-reply" class="field-input" type="text" spellcheck="false" placeholder="/command {key}" />
+        </div>
+        <p class="hint">Run in the conversation that did the task's work: resumed with the command, or switched to with the command copied. Empty: the button opens the comment in Jira.</p>
+        <label class="chkline"><input type="checkbox" id="set-jc-claude" /> Read new comments with Claude</label>
+        <p class="hint"><code>claude -p --model haiku</code>, no tools, no MCP servers, nothing saved (it never shows in the list). Tells a failure from a pass, whether you are asked, and writes one line, marked <svg class="icon" viewBox="0 0 24 24" style="width:11px;height:11px;vertical-align:-1px"><use href="#i-sparkles"/></svg>. About 5 s and $0.01 a comment (measured), each comment once, the last 14 days, ≤ 25 a read. Off (or no <code>claude</code> here): a QA comment shows as “QA replied”, a mention as “mentions you”, never as a failure.</p>
+        <div class="secure"><svg class="icon" viewBox="0 0 24 24"><use href="#i-shield-check"/></svg><span>Comment text is kept in <code>~/.claude/csm-jira-comments.json</code> on this computer (the tickets of the last 14 days) and goes to Claude only when the box above is ticked. Other people's text is shown as text, never as HTML.</span></div>
       </section>
       </div>
       <div class="st-panel" role="tabpanel" id="st-panel-staging" data-panel="staging" aria-labelledby="st-tab-staging" hidden>

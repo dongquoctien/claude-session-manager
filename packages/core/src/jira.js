@@ -5,7 +5,7 @@
  * can't be carried anywhere else.
  */
 
-const FIELDS = 'summary,status,issuetype,parent,issuelinks,priority';
+const FIELDS = 'summary,status,issuetype,parent,issuelinks,priority,updated,reporter';
 const BATCH = 50;
 
 /**
@@ -19,6 +19,8 @@ const BATCH = 50;
  * @property {boolean} subtask
  * @property {{ key: string, summary: string, status: string|null, type: string|null }|null} parent
  * @property {{ key: string, type: string }[]} links   related issues (relates / blocks / clones…)
+ * @property {string|null} updated   when anything on it last changed (a new comment too): Jira's own string
+ * @property {{ id: string, name: string }|null} reporter
  */
 
 /** @param {*} f issue.fields @returns {Omit<JiraIssue,'key'>} */
@@ -45,6 +47,9 @@ function shape(key, f) {
     subtask: !!(f.issuetype && f.issuetype.subtask),
     parent,
     links: links.slice(0, 10),
+    updated: typeof f.updated === 'string' ? f.updated.slice(0, 40) : null,
+    reporter: f.reporter && typeof f.reporter.accountId === 'string' && /^[A-Za-z0-9:_-]{6,128}$/.test(f.reporter.accountId)
+      ? { id: f.reporter.accountId, name: String(f.reporter.displayName || '').slice(0, 80) } : null,
   };
 }
 
@@ -53,7 +58,7 @@ function shape(key, f) {
  * @param {{ site: string, email: string, token: string }} cred
  * @param {string} pathAndQuery  starts with /rest/api/3/
  */
-async function get(cred, pathAndQuery, deps = {}) {
+export async function jiraGet(cred, pathAndQuery, deps = {}) {
   const url = new URL(pathAndQuery, cred.site);
   if (url.origin !== new URL(cred.site).origin || !url.pathname.startsWith('/rest/api/3/')) {
     throw new Error('refusing a request outside the Jira API of the configured site');
@@ -98,6 +103,17 @@ export async function fetchIssues(cred, keys, deps = {}) {
   return byKeys(cred, keys, FIELDS, shape, deps);
 }
 
+/**
+ * When each of these tickets last changed (Jira's `updated`, a new comment
+ * too): one `search/jql` per 50 keys, nothing else read.
+ * @param {{ site: string, email: string, token: string }} cred
+ * @param {string[]} keys
+ * @returns {Promise<Map<string, string|null>>}
+ */
+export async function fetchUpdated(cred, keys, deps = {}) {
+  return byKeys(cred, keys, 'updated', (key, f) => (f && typeof f.updated === 'string' ? f.updated.slice(0, 40) : null), deps);
+}
+
 /** {@link fetchIssues} for any fields: `shapeOf(key, fields)` makes each entry. */
 async function byKeys(cred, keys, fields, shapeOf, deps) {
   const out = new Map();
@@ -106,7 +122,7 @@ async function byKeys(cred, keys, fields, shapeOf, deps) {
     const chunk = list.slice(i, i + BATCH);
     const jql = `key in (${chunk.join(',')})`;
     try {
-      const data = await get(cred, `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=${fields}&maxResults=${BATCH}`, deps);
+      const data = await jiraGet(cred, `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&fields=${fields}&maxResults=${BATCH}`, deps);
       for (const it of Array.isArray(data.issues) ? data.issues : []) {
         if (it && it.key) out.set(it.key, shapeOf(it.key, it.fields));
       }
@@ -114,7 +130,7 @@ async function byKeys(cred, keys, fields, shapeOf, deps) {
       if (err.status !== 400) throw err;
       for (const key of chunk) {
         try {
-          const it = await get(cred, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`, deps);
+          const it = await jiraGet(cred, `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields}`, deps);
           if (it && it.key) out.set(key, shapeOf(it.key, it.fields));
         } catch (e) {
           if (e.status !== 404 && e.status !== 400) throw e;
@@ -135,7 +151,7 @@ const PERSON_FIELD_RE = /^(co[- ]?workers?|testers?|qa( (tester|owner|assignee|p
  * @returns {Promise<string[]>}
  */
 export async function fetchPersonFields(cred, deps = {}) {
-  const list = await get(cred, '/rest/api/3/field', deps);
+  const list = await jiraGet(cred, '/rest/api/3/field', deps);
   return (Array.isArray(list) ? list : [])
     .filter((f) => f && /^customfield_\d{1,9}$/.test(f.id) && PERSON_FIELD_RE.test(String(f.name || '').trim()))
     .map((f) => f.id).slice(0, 20);
@@ -211,7 +227,7 @@ function shapeQueue(key, f) {
  */
 export async function fetchFilter(cred, id, deps = {}) {
   if (!/^\d{1,12}$/.test(String(id))) throw new Error('not a filter number');
-  const f = await get(cred, `/rest/api/3/filter/${id}`, deps);
+  const f = await jiraGet(cred, `/rest/api/3/filter/${id}`, deps);
   return { id: String(id), name: f && typeof f.name === 'string' ? f.name.slice(0, 100) : '' };
 }
 
@@ -229,7 +245,7 @@ export async function searchFilter(cred, id, deps = {}) {
   for (let page = 0; page < QUEUE_PAGES; page++) {
     const qs = `jql=${encodeURIComponent(`filter = ${id}`)}&fields=${QUEUE_FIELDS}&maxResults=${QUEUE_PAGE}`
       + (next ? `&nextPageToken=${encodeURIComponent(next)}` : '');
-    const data = await get(cred, `/rest/api/3/search/jql?${qs}`, deps);
+    const data = await jiraGet(cred, `/rest/api/3/search/jql?${qs}`, deps);
     for (const it of Array.isArray(data && data.issues) ? data.issues : []) {
       if (it && typeof it.key === 'string' && /^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/.test(it.key)) out.push(shapeQueue(it.key, it.fields));
     }
@@ -245,7 +261,7 @@ export async function searchFilter(cred, id, deps = {}) {
  */
 export async function testJira(cred, deps = {}) {
   try {
-    const me = await get(cred, '/rest/api/3/myself', deps);
+    const me = await jiraGet(cred, '/rest/api/3/myself', deps);
     return { ok: true, name: (me && me.displayName) || '' };
   } catch (err) {
     return { ok: false, error: String(err && err.message ? err.message : err) };

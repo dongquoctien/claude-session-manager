@@ -24,9 +24,16 @@
 /**
  * What the user can be told about (Task settings › GitHub activity). `reset`
  * is not GitHub activity on a PR: a reset of an environment's branch took a
- * ticket of theirs out of it (agent/src/deployService.js adds those).
+ * ticket of theirs out of it (agent/src/deployService.js adds those). The
+ * last four are Jira comments on the user's tickets (agent/src/commentService.js):
+ * QA reports a failure, someone asks the user something, QA passes, a
+ * mention that asks nothing.
  */
-export const ACTIVITY_KINDS = ['comment', 'approve', 'merge', 'resolve', 'reply', 'reviewedMerge', 'reset'];
+export const ACTIVITY_KINDS = ['comment', 'approve', 'merge', 'resolve', 'reply', 'reviewedMerge', 'reset', 'qaFail', 'jiraAsk', 'qaPass', 'jiraMention'];
+/** Jira comment kinds (Task settings › Jira comments has their rows). */
+export const JIRA_KINDS = ['qaFail', 'jiraAsk', 'qaPass', 'jiraMention'];
+/** Kinds with no Windows notification until the user turns it on. */
+export const QUIET_KINDS = ['reviewedMerge', 'qaPass', 'jiraMention'];
 /** Events are kept this long, at most this many. */
 export const ACTIVITY_KEEP_DAYS = 14;
 export const ACTIVITY_MAX_EVENTS = 200;

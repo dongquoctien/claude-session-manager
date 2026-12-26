@@ -67,9 +67,10 @@ export function createTasks(ctx) {
       .then((d) => {
         info = d;
         paintChrome();
-        // The staging sheet is being read (a few seconds): ask again for it.
+        // The staging sheet or the Jira comments are being read (a few
+        // seconds): ask again for them.
         clearTimeout(soonAgain);
-        if (d.staging && d.staging.refreshing) soonAgain = setTimeout(() => { if (!document.hidden) load().then(() => { if (!openMenu) ctx.rerenderIfTasks(); }); }, 4000);
+        if ((d.staging && d.staging.refreshing) || (d.comments && d.comments.reading)) soonAgain = setTimeout(() => { if (!document.hidden) load().then(() => { if (!openMenu) ctx.rerenderIfTasks(); }); }, 4000);
         return d;
       })
       .catch(() => info)
@@ -773,6 +774,18 @@ export function createTasks(ctx) {
     // GitHub activity not read yet on one of its PRs: a blue dot on the PR phase.
     unread: (g) => ((g.t && g.t.prs) || []).some((p) => unreadPrs.has(prRefOf(p))),
     newDot,
+    // A Jira comment needs no answer (or does again): the list is read again.
+    dismiss: async (id, undo) => {
+      try {
+        await api('/api/comments/dismiss', { method: 'POST', body: JSON.stringify({ id, undo }) });
+        closeMenu();
+        await load();
+        ctx.rerender();
+        toast(undo ? 'Counted as a question again.' : 'Marked: no answer needed.', 'ok');
+      } catch (err) {
+        toast(`Couldn't change it: ${err.message}`, 'err');
+      }
+    },
   });
 
   function miniBtn(cls, iconName, label, title, onClick) {
@@ -1279,6 +1292,23 @@ export function createTasks(ctx) {
     return { command: n.command, title: t.runIn.title, live: !!t.runIn.live, run: (b) => runStep({ t, rk }, n, b) };
   }
 
+  /**
+   * Jira comments: QA's failure or question on a task → its Fix / Reply,
+   * when the task has that step and a conversation to run it in. A Reply
+   * belongs to one comment (`commentId`): someone else's question on the
+   * same ticket may be a planner's, which gets no command.
+   * @param {string|null} key @param {'qaFix'|'qaReply'} id @param {string} [commentId]
+   */
+  function commentStep(key, id, commentId) {
+    if (!key) return null;
+    const rk = rollupOf(key);
+    const t = taskInfo(rk);
+    const it = t && t.progress ? t.progress.items.find((i) => i.src === 'comments' && i.id === id && i.command && (!commentId || i.commentId === commentId)) : null;
+    if (!it || !t.runIn || !t.runIn.cwd) return null;
+    const n = { id: it.id, command: it.command };
+    return { command: it.command, title: t.runIn.title, live: !!t.runIn.live, run: (b) => runStep({ t, rk }, n, b) };
+  }
+
   function removedLine(g) {
     const list = g.t.removed;
     const n = list.length;
@@ -1306,8 +1336,21 @@ export function createTasks(ctx) {
     if (pg) box.append(pg);
     sec.append(box);
     const noop = () => {};
+    // QA failed / asked you (Jira comments): on the conversation that did the work.
+    const qm = pg && g.t && g.t.runIn ? progress.mark(g) : null;
     for (const s of g.items.slice().sort((a, b) => b.mtime - a.mtime)) {
-      sec.append(ctx.buildRow(s, { showFolder: true, syncGroupCheck: noop, inTask: g.rk }).row);
+      const row = ctx.buildRow(s, { showFolder: true, syncGroupCheck: noop, inTask: g.rk }).row;
+      if (qm && s.id === g.t.runIn.id) {
+        const m = el('span', `qa-mark ${qm.cls}`);
+        const ic = icon(qm.icon);
+        if (qm.icon === 'loader') ic.classList.add('spin');
+        m.append(ic, el('span', null, qm.text));
+        m.title = qm.title;
+        const meta = row.querySelector('.row-meta');
+        const live = meta && meta.querySelector('.live-badge');
+        if (live) live.after(m); else if (meta) meta.prepend(m);
+      }
+      sec.append(row);
     }
     if (g.t && g.t.removed && g.t.removed.length) sec.append(removedLine(g));
     if (g.t && g.t.orphan) {
@@ -3062,6 +3105,7 @@ export function createTasks(ctx) {
     pillFor: (key) => { const i = issueOf(rollupOf(key)); return i && i.status ? pill(i) : null; },
     feedbackStep,
     remergeStep,
+    commentStep,
     /** GitHub activity not read yet on these PRs; true when that changed (re-render). */
     setUnreadPrs(set) {
       const same = set.size === unreadPrs.size && [...set].every((r) => unreadPrs.has(r));

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { liveSessionMap, checkForUpdate, downloadInstaller, progressText, cleanDownloads } from '@csm/core';
-import { GH_KINDS, ghToastText, ghToastXml, ghBreakdown } from './ghToast.js';
+import { GH_KINDS, JIRA_TOAST_KINDS, ghToastText, ghToastXml, ghBreakdown } from './ghToast.js';
 import {
   buttonWindow,
   clampButton,
@@ -577,12 +577,20 @@ export function createWidget(opts) {
     // GitHub activity: what other people did on the user's PRs / the PRs they reviewed.
     const ghOn = !!(gh && gh.configured);
     const act = settings && settings.settings ? settings.settings.activity : null;
+    const jiraOn = !!(settings && settings.settings && settings.settings.jiraSite && settings.settings.comments && settings.settings.comments.on);
+    const kindItem = ([k, label]) => ({
+      label, type: 'checkbox', checked: act.notify[k] !== false, enabled: notifyOk, click: (mi) => setGhNotify(k, mi.checked),
+    });
     const ghNotify = ghOn && act ? [
       { type: 'separator' },
-      { label: 'GitHub', enabled: false },
-      ...GH_KINDS.map(([k, label]) => ({
-        label, type: 'checkbox', checked: act.notify[k] !== false, enabled: notifyOk, click: (mi) => setGhNotify(k, mi.checked),
-      })),
+      ...(settings.settings.githubRepos && settings.settings.githubRepos.length ? [
+        { label: 'GitHub', enabled: false },
+        ...GH_KINDS.filter(([k]) => !JIRA_TOAST_KINDS.includes(k)).map(kindItem),
+      ] : []),
+      ...(jiraOn ? [
+        { label: 'Jira comments', enabled: false },
+        ...GH_KINDS.filter(([k]) => JIRA_TOAST_KINDS.includes(k)).map(kindItem),
+      ] : []),
       { type: 'separator' },
       { label: 'Notification settings…', click: () => openActivity({ settings: true }) },
     ] : [];
@@ -593,7 +601,7 @@ export function createWidget(opts) {
         registerAccelerator: false,
         click: toggle,
       },
-      ...(ghOn ? [{ label: gh.unread ? `GitHub activity (${gh.unread} new)…` : 'GitHub activity…', click: () => openActivity({ id: null }) }] : []),
+      ...(ghOn ? [{ label: gh.unread ? `${jiraOn ? 'Activity' : 'GitHub activity'} (${gh.unread} new)…` : `${jiraOn ? 'Activity' : 'GitHub activity'}…`, click: () => openActivity({ id: null }) }] : []),
       { type: 'separator' },
       { label: 'Switch to', submenu: switchTo },
       { label: 'Routines', enabled: routines.length > 0, submenu: routines.length ? routines : [{ label: 'None', enabled: false }] },
@@ -810,7 +818,7 @@ export function createWidget(opts) {
   }
   function notifyGitHub(list) {
     if (list.length > 3) {
-      const n = new Notification({ title: `${list.length} GitHub updates`, body: `${ghBreakdown(list)} — click to see them all`, silent: true });
+      const n = new Notification({ title: `${list.length} ${list.some((e) => e.jira) ? '' : 'GitHub '}updates`, body: `${ghBreakdown(list)} — click to see them all`, silent: true });
       n.on('click', () => openActivity({ id: null }));
       n.show();
       return;

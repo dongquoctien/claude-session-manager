@@ -49,6 +49,8 @@ export {
   settingsPath,
   KEY_SOURCES,
   RULE_COMMANDS,
+  COMMENT_COMMANDS,
+  PERSON_ROLES,
   TERMINAL_COLORS,
   CSM_SCHEMES,
   CSM_WT_WINDOW,
@@ -69,7 +71,7 @@ export {
 export { cachedBranches, cachedCwds, cachedTyped, typedText, typedKeys, MAX_KEYS_PER_PROMPT, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
 export { nextStep, inMaster } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
-export { fetchIssues, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from './jira.js';
+export { jiraGet, fetchIssues, fetchUpdated, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from './jira.js';
 export { readSheet, writeSheet } from './excel.js';
 export { readXlsxBuffer, xlsxSheets, stagingTable } from './xlsx.js';
 export { branchPushState } from './gitPushed.js';
@@ -87,7 +89,7 @@ export {
 } from './terminalTheme.js';
 export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
 export { ghStatus, ghAccounts, fetchMyPrs, parsePrs, reviewInfo, fetchReviewedPrs, parseReviewedPrs, probeActivity, parseProbe, GH_LOGIN_RE } from './github.js';
-export { diffActivity, factsOfMine, factsOfReviewed, groupEvents, notifyKind, pruneEvents, ACTIVITY_KINDS, ACTIVITY_KEEP_DAYS, ACTIVITY_MAX_EVENTS } from './ghActivity.js';
+export { diffActivity, factsOfMine, factsOfReviewed, groupEvents, notifyKind, pruneEvents, ACTIVITY_KINDS, JIRA_KINDS, QUIET_KINDS, ACTIVITY_KEEP_DAYS, ACTIVITY_MAX_EVENTS } from './ghActivity.js';
 export { readReviewLog, parseReviewLog, appendReviewLog, reviewLogStats, reviewLogPath, prRef, prRefOfUrl, REVIEW_LOG_NAME } from './reviewLog.js';
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';
@@ -96,3 +98,8 @@ export {
   DEPLOY_STATES, MAX_COMMITS, LOST_KEEP_DAYS,
 } from './deploys.js';
 export { taskProgress, attachProgress, approvalCount, approvedEnough, envRoles } from './progress.js';
+export {
+  fetchComments, fetchMyself, searchUsers, adfText, jiraTime, workingDue, envOfText, readByRules, answeredBy, commentUrl,
+  RESULTS, BAD_RESULTS, ASKS, ENVS, ACCOUNT_RE, COMMENT_TEXT_MAX, WORK_START, WORK_END,
+} from './jiraComments.js';
+export { readComment, parseRead, readInput, claudeAvailable, READ_MODEL } from './claudeRead.js';

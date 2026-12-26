@@ -2,7 +2,9 @@
  * What the desktop app's GitHub notifications say — pure, no Electron
  * (tested in test/ghToast.test.js). Events come from GET /api/activity.
  * Other people's text (comments, names) only ever goes in as text: escaped
- * for the toast XML, never markup; buttons only ever open https://github.com.
+ * for the toast XML, never markup; buttons only ever open https://github.com
+ * or, for a Jira comment, a ticket page of the Jira site (/browse/<KEY>) the
+ * agent built from the saved settings.
  */
 
 /** Notify me › GitHub: the kinds of Task settings › GitHub activity. */
@@ -14,7 +16,16 @@ export const GH_KINDS = [
   ['reply', 'Replies to my comments'],
   ['reviewedMerge', 'PRs I reviewed merged'],
   ['reset', 'A reset takes my ticket out of an environment'],
+  ['qaFail', 'QA reports a failure'],
+  ['jiraAsk', 'Someone asks me something'],
+  ['qaPass', 'QA passes'],
+  ['jiraMention', 'Someone mentions me, nothing asked'],
 ];
+/** The Jira comment kinds of GH_KINDS (their own heading in Notify me). */
+export const JIRA_TOAST_KINDS = ['qaFail', 'jiraAsk', 'qaPass', 'jiraMention'];
+
+/** A Jira ticket page (a comment of it): https, /browse/<KEY>, nothing else. */
+export const isJiraUrl = (u) => /^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/browse\/[A-Z][A-Z0-9]{1,9}-\d{1,7}(\?focusedCommentId=\d{1,15})?$/.test(String(u || ''));
 
 /** "oh-api #12" */
 const ghPr = (e) => `${String(e.repo).split('/').pop()} #${e.number}`;
@@ -68,6 +79,30 @@ export function ghToastText(e) {
       sub = e.by ? `by ${e.by}` : '';
       button = gh(e.prUrl) ? { label: 'Open on GitHub', url: e.prUrl } : null;
       break;
+    case 'qaFail':
+      title = `QA ${e.result === 'blocked' ? 'could not test' : e.result === 'incomplete' ? 'did not finish testing' : 'failed'} · ${e.key}`;
+      body = clip(`${e.by}: ${e.text || 'see the comment'}`, 180);
+      sub = [e.env ? String(e.env).toUpperCase() : '', clip(task, 80)].filter(Boolean).join(' · ');
+      button = isJiraUrl(e.url) ? { label: 'Open in Jira', url: e.url } : null;
+      break;
+    case 'jiraAsk':
+      title = `${e.by}${e.role && e.role !== 'QA' ? ` (${e.role})` : ''} asked you · ${e.key}`;
+      body = clip(e.text || task, 180);
+      sub = e.due ? `Reply by ${new Date(e.due).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}` : clip(task, 80);
+      button = isJiraUrl(e.url) ? { label: 'Open in Jira', url: e.url } : null;
+      break;
+    case 'qaPass':
+      title = `QA passed · ${e.key}`;
+      body = clip(`${e.by}: ${e.text || 'passed'}`, 180);
+      sub = clip(task, 80);
+      button = isJiraUrl(e.url) ? { label: 'Open in Jira', url: e.url } : null;
+      break;
+    case 'jiraMention':
+      title = `${e.by} mentioned you · ${e.key}`;
+      body = clip(e.text || task, 180);
+      sub = clip(task, 80);
+      button = isJiraUrl(e.url) ? { label: 'Open in Jira', url: e.url } : null;
+      break;
     case 'reset':
       // A reset of an environment's branch took the ticket out of it.
       title = `${e.base} was reset: ${e.key || 'a ticket of yours'} was taken out`;
@@ -104,9 +139,11 @@ export function ghToastXml(t) {
 /** "2 approvals, 1 review to answer, 2 merged" for one notification of many. */
 export function ghBreakdown(list) {
   const words = {
+    qaFail: ['QA failure', 'QA failures'], jiraAsk: ['question for you', 'questions for you'],
     answer: ['review to answer', 'reviews to answer'], reset: ['ticket taken out by a reset', 'tickets taken out by a reset'], comment: ['comment', 'comments'], approve: ['approval', 'approvals'],
     merge: ['merged', 'merged'], resolve: ['comment of yours resolved', 'comments of yours resolved'], reply: ['reply', 'replies'],
     reviewedMerge: ['PR you reviewed merged', 'PRs you reviewed merged'],
+    qaPass: ['QA pass', 'QA passes'], jiraMention: ['mention', 'mentions'],
   };
   const c = new Map();
   for (const e of list) {

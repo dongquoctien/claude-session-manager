@@ -14,24 +14,34 @@
 
 import { taskRepos } from './stagingSheet.js';
 import { aheadOfReset } from './deploys.js';
+import { buildFirstCommand } from './settings.js';
 
 /**
  * @typedef {'ok'|'cur'|'x'|'w'|'skip'|''} StepState
  *   ok = done, cur = now, x = failed / blocked, w = needs you early (a later
  *   phase), skip = skipped, '' = not yet
- * @typedef {{ t?: string, b?: boolean, code?: boolean, at?: number }} Seg  text, bold, code, or a time (the page formats it)
+ * @typedef {{ t?: string, b?: boolean, code?: boolean, at?: number, ai?: boolean, role?: string }} Seg  text, bold,
+ *   code, a time (the page formats it), Claude's mark (what follows is its reading), a person's role
  * @typedef {{ id: string, label: string, st: StepState, note: Seg[], sub?: string }} Step
  * @typedef {{ id: 'dev'|'stg'|'pr'|'prod', name: string, state: 'done'|'cur'|'todo', bad: boolean, flag: number,
- *   steps: Step[], gate: { label: string, done: boolean } }} Phase
+ *   steps: Step[], gate: { label: string, done: boolean }, rounds?: QaRound[] }} Phase
+ * @typedef {{ n: number, at: number, by: string, result: string, summary: string, ai: boolean,
+ *   answeredAt: number|null, retestAt: number|null, url: string|null }} QaRound  a test result QA wrote on the ticket
  * @typedef {Object} Item  something to do or to know, most pressing first
  * @property {'dev'|'stg'|'pr'|'prod'} phase
- * @property {'next'|'staging'|'deploy'|'own'} src  where its button's action lives
+ * @property {'next'|'staging'|'deploy'|'own'|'comments'} src  where its button's action lives
  * @property {string} id
  * @property {'bad'|'action'|'remind'|'wait'} kind
  * @property {Seg[]} short   one line (the card)
  * @property {Seg[]} [text]  the whole sentence (tooltip, details)
  * @property {string} [label] its button
  * @property {string} [url]  an https link instead of a button action
+ * @property {string} [command]  the command its button runs (src comments)
+ * @property {string} [link]  the Jira comment it is about (src comments): the button when no conversation can run the command
+ * @property {number} [prio]  ranks it among the others instead of its kind (a question with a reply clock)
+ * @property {number} [due]  answer by then (a question)
+ * @property {'soon'|'late'|''} [dueState]
+ * @property {'info'} [look]  drawn blue (being done already)
  * @typedef {{ phase: 'dev'|'stg'|'pr'|'prod'|'done', phases: Phase[], items: Item[], pending?: boolean }} Progress
  *   pending = GitHub not read yet: the steps are not known
  */
@@ -40,7 +50,10 @@ const lc = (s) => String(s || '').toLowerCase();
 const isIn = (status, list) => !!status && (list || []).some((x) => lc(x) === lc(status));
 const prName = (p) => `${String(p.repo || '').split('/').pop()} #${p.number}`;
 const answers = (p) => (p.unresolved || 0) + ((p.toAnswer && p.toAnswer.length) || 0);
-const KIND_RANK = { bad: 0, action: 1, remind: 2, wait: 3 };
+const KIND_RANK = { bad: 0, action: 2, remind: 3, wait: 4 };
+const BAD = new Set(['failed', 'blocked', 'incomplete']);
+const RESULT_WORD = { failed: 'failed', blocked: 'blocked', incomplete: 'not finished', passed: 'passed' };
+const clip = (s, n) => { const x = String(s || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
 const PHASE_IDS = ['dev', 'stg', 'pr', 'prod'];
 
 /**
@@ -107,8 +120,10 @@ function statusRank(status, rules, finished) {
  * @param {any} [t.next]               nextStep()
  * @param {any} [t.staging]            { rows, step, missing, skip }
  * @param {any} [t.deploy]             { cells, step }
+ * @param {any} [t.comments]           Jira comments (agent commentService.attach): { list, rounds, fixing }
  * @param {Object} rules               settings.rules (+ released)
- * @param {{ envs?: { name: string, branch: string }[], approvalsNeeded?: number, skipLabels?: string[] }} [o]
+ * @param {{ envs?: { name: string, branch: string }[], approvalsNeeded?: number, skipLabels?: string[],
+ *   now?: number, cmd?: (id: string) => string|null }} [o]  cmd: the command of a comment step (qaFix / qaReply)
  * @returns {Progress}
  */
 export function taskProgress(t, rules, o = {}) {
@@ -157,6 +172,26 @@ export function taskProgress(t, rules, o = {}) {
   else phase = 'dev';
   const at = (p) => PHASE_IDS.indexOf(p);
   const past = (p) => phase === 'done' || at(phase) > at(p);
+
+  // QA's results written on the ticket (Jira comments), per phase: a result
+  // that names no environment belongs to the phase QA tests in now.
+  const cm = t.comments || null;
+  const nowMs = Number.isFinite(o.now) ? o.now : Date.now();
+  const phaseOfEnv = (env) => (env === 'dev' || env === 'stg' || env === 'prod' ? env : phase === 'done' ? 'prod' : phase === 'pr' ? 'stg' : phase);
+  const qaOf = (ph) => {
+    const rs = ((cm && cm.rounds) || []).filter((x) => phaseOfEnv(x.env) === ph);
+    if (!rs.length) return null;
+    let n = 0;
+    const rounds = rs.map((x) => ({ id: x.id || null, n: BAD.has(x.result) ? ++n : n + 1, at: x.at, by: x.by, result: x.result, summary: x.summary || '', ai: !!x.ai,
+      answeredAt: x.answeredAt || null, retestAt: x.retestAt || null, url: x.url || null }));
+    const last = rounds[rounds.length - 1];
+    const state = BAD.has(last.result) ? (last.retestAt ? 'retest' : 'failed') : last.result === 'passed' ? 'passed' : null;
+    return { rounds, last, state, fails: n };
+  };
+  const qa = { dev: qaOf('dev'), stg: qaOf('stg'), prod: qaOf('prod') };
+  const failSegs = (q) => [{ t: `${q.last.result === 'failed' ? 'Failed' : q.last.result === 'blocked' ? 'Blocked' : 'Not finished'}${q.fails > 1 ? ` · round ${q.fails}` : ''} · ${q.last.by}` }, { at: q.last.at },
+    ...(q.last.ai ? [{ ai: true }, { t: RESULT_WORD[q.last.result] }] : [])];
+  const passSegs = (q) => [{ t: `Passed · ${q.last.by}` }, { at: q.last.at }, ...(q.last.ai ? [{ ai: true }, { t: 'passed' }] : [])];
 
   /** @type {Item[]} */
   const items = [];
@@ -213,9 +248,20 @@ export function taskProgress(t, rules, o = {}) {
       s4.st = 'cur';
       s4.sub = 'Test it';
     }
+    if (phase === 'dev' && qa.dev && qa.dev.state === 'failed') {
+      s4.st = 'x';
+      s4.sub = `QA ${RESULT_WORD[qa.dev.last.result]}`;
+      s4.note = failSegs(qa.dev);
+    } else if (phase === 'dev' && qa.dev && qa.dev.state === 'passed' && s4.st === 'cur') {
+      s4.st = 'ok';
+      s4.note = passSegs(qa.dev);
+      delete s4.sub;
+    }
     dev.push(s1, s2, s3, s4);
 
-    if (phase === 'dev') {
+    if (phase === 'dev' && s4.st === 'x') {
+      // QA's failure on DEV is the item (with the other QA steps, below).
+    } else if (phase === 'dev') {
       if (dc === 'gone' && !(t.deploy && t.deploy.step) && !aheadOfReset(devCell, cells, rows, develop)) {
         const g = (devCell.repos || []).find((x) => x.lost);
         add({ phase: 'dev', src: 'own', id: 'devGone', kind: 'bad', short: [{ t: `Removed from ${N.dev}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])],
@@ -288,15 +334,36 @@ export function taskProgress(t, rules, o = {}) {
       s3.st = s1.st === 'skip' ? 'skip' : 'ok';
       s4.st = s1.st === 'skip' ? 'skip' : 'ok';
       s4.note = [{ t: rows.some((x) => x.kind === 'passed') ? `QA Passed${tester ? ` (${tester})` : ''}` : (rules.ready && rules.ready[0]) || 'Passed' }];
-    } else if (phase === 'stg' && s2.st === 'ok') {
-      // Who was asked and what they answered is in Jira's comments: not read
-      // here, so "asked" and "testing" are one step for now.
+    } else if (phase === 'stg' && (s2.st === 'ok' || qa.stg)) {
+      // QA wrote a result on the ticket: it is on staging whatever the deploys say.
+      if (qa.stg) {
+        if (s1.st === 'cur') { s1.st = 'ok'; delete s1.sub; }
+        if (s2.st === 'cur' || s2.st === '') { s2.st = 'ok'; delete s2.sub; }
+      }
       s3.st = 'ok';
       s3.note = [{ t: tester ? `Tester: ${tester}` : 'QA tests on staging' }];
-      s4.st = failed ? 'x' : 'cur';
-      s4.sub = failed ? 'QA failed' : 'QA testing';
-      s4.note = failed ? [{ t: 'QA Failed in the staging sheet' }] : [{ t: tester ? `${tester} is testing` : 'QA is testing' }];
+      const q = qa.stg;
+      if (q && q.state === 'retest') {
+        s3.note = [{ t: 'You asked again' }, { at: q.last.retestAt }, { t: ` · round ${q.fails + 1}` }];
+        s4.st = 'cur';
+        s4.sub = `QA testing · round ${q.fails + 1}`;
+        s4.note = [{ t: `${tester || q.last.by} is testing · round ${q.fails + 1}` }];
+      } else if (q && q.state === 'failed') {
+        const prev = q.rounds.length > 1 ? q.rounds[q.rounds.length - 2] : null;
+        if (prev && prev.retestAt) s3.note = [{ t: 'You asked again' }, { at: prev.retestAt }, { t: ` · round ${q.fails}` }];
+        s4.st = 'x';
+        s4.sub = q.fails > 1 ? `QA failed · round ${q.fails}` : 'QA failed';
+        s4.note = failSegs(q);
+      } else if (q && q.state === 'passed' && !failed) {
+        s4.st = 'ok';
+        s4.note = passSegs(q);
+      } else {
+        s4.st = failed ? 'x' : 'cur';
+        s4.sub = failed ? 'QA failed' : 'QA testing';
+        s4.note = failed ? [{ t: 'QA Failed in the staging sheet' }] : [{ t: tester ? `${tester} is testing` : 'QA is testing' }];
+      }
     }
+    if (past('stg') && qa.stg && qa.stg.state === 'passed' && s4.st === 'ok') s4.note = passSegs(qa.stg);
     stg.push(s1, s2, s3, s4);
 
     if (phase === 'stg') {
@@ -304,6 +371,10 @@ export function taskProgress(t, rules, o = {}) {
       else if (sc === 'gone' && !(t.deploy && t.deploy.step)) {
         const g = (stgCell.repos || []).find((x) => x.lost);
         add({ phase: 'stg', src: 'own', id: 'stgGone', kind: 'bad', short: [{ t: `Removed from ${N.stg}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])] });
+      } else if (s4.st === 'ok' && qa.stg && qa.stg.state === 'passed') {
+        add({ phase: 'stg', src: 'own', id: 'qaPassed', kind: 'wait', short: [{ t: `QA passed · ${qa.stg.last.by}` }, { at: qa.stg.last.at }, { t: ` · waiting for ${(rules.ready && rules.ready[0]) || 'the next status'}` }] });
+      } else if (s4.st === 'x' && qa.stg && qa.stg.state === 'failed') {
+        // the failure is the item (with the other QA steps, below)
       } else if (s4.st === 'cur') {
         add({ phase: 'stg', src: 'own', id: 'qaTesting', kind: 'wait', short: [{ t: `On ${N.stg}` }, ...(stgCell && stgCell.at ? [{ at: stgCell.at }] : []), { t: ` · QA testing${tester ? ` (${tester})` : ''}` }] });
       } else if (s2.st === 'cur') {
@@ -419,9 +490,22 @@ export function taskProgress(t, rules, o = {}) {
         s3.note = [{ t: released ? `Move it to ${released} and ask QA to check ${N.prod}` : `Ask QA to check ${N.prod}` }];
       }
     }
+    if (phase === 'prod' && qa.prod && qa.prod.state === 'failed') {
+      s3.st = 'x';
+      s3.sub = 'QA failed';
+      s3.note = failSegs(qa.prod);
+      if (s4.st === 'cur') { s4.st = ''; delete s4.sub; s4.note = []; }
+    } else if (phase === 'prod' && qa.prod && qa.prod.state === 'passed' && s3.st !== 'x') {
+      s3.st = 'ok';
+      delete s3.sub;
+      s3.note = passSegs(qa.prod);
+      if (s4.st !== 'ok') { s4.st = 'cur'; s4.sub = 'Closing'; s4.note = [{ t: 'QA passed: Done is next' }]; }
+    }
     prod.push(s1, s2, s3, s4);
 
-    if (phase === 'prod') {
+    if (phase === 'prod' && s3.st === 'x') {
+      // QA's failure on PROD is the item (with the other QA steps, below).
+    } else if (phase === 'prod') {
       if (pc === 'fail') add(failItem('prod', prodCell, N.prod));
       else if (s4.st === 'cur') add({ phase: 'prod', src: 'own', id: 'closing', kind: 'wait', short: [{ t: `${t.status} · waiting for Done` }] });
       else if (s3.st === 'cur') {
@@ -445,8 +529,47 @@ export function taskProgress(t, rules, o = {}) {
       short: [{ t: `Removed from ${ds.env || ds.branch}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])], text: ds.text });
   }
 
+  // ------------------------------------------- Jira comments
+  if (cm && phase !== 'done') {
+    // QA reported a failure: fix it (in the conversation that did the work).
+    for (const ph of ['dev', 'stg', 'prod']) {
+      const q = qa[ph];
+      if (!q || q.state !== 'failed' || (ph === 'dev' && phase !== 'dev') || (ph === 'prod' && phase !== 'prod') || (ph === 'stg' && past('stg'))) continue;
+      const l = q.last;
+      const env = ph === 'dev' ? N.dev : ph === 'prod' ? N.prod : N.stg;
+      const head = [{ t: `QA ${RESULT_WORD[l.result]}`, b: true }, ...(q.fails > 1 ? [{ t: ` · round ${q.fails}` }] : [])];
+      const text = [{ t: `${l.by} reported ${l.result === 'failed' ? 'a failure' : l.result === 'blocked' ? 'that it could not be tested' : 'that testing is not finished'} on ${env}${l.summary ? `: ${l.summary}` : '.'}` }];
+      if (cm.fixing) {
+        add({ phase: ph, src: 'comments', id: 'qaFixing', kind: 'wait', look: 'info', text, commentId: l.id || undefined,
+          short: [...head, { t: ' · being fixed in this conversation' }, ...(l.answeredAt ? [{ t: ' · you answered' }, { at: l.answeredAt }] : [])] });
+        continue;
+      }
+      const cmd = o.cmd ? o.cmd('qaFix') : null;
+      add({ phase: ph, src: 'comments', id: 'qaFix', kind: 'bad', prio: l.answeredAt ? 2 : 0, text, link: l.url || undefined, commentId: l.id || undefined,
+        ...(cmd ? { label: 'Fix', command: cmd } : l.url ? { label: 'Open in Jira', url: l.url } : {}),
+        short: [...head, ...(l.answeredAt ? [{ t: ' · you answered' }, { at: l.answeredAt }] : [{ t: ` · ${l.by}` }]), ...(l.summary ? [{ ai: true }, { t: l.summary }] : [])] });
+    }
+    // Questions for the user, the one due first first (at most 3 on the bar).
+    // A failure that also asks something is answered by fixing it: its Fix stands for both.
+    const fixed = new Set(items.filter((it) => it.src === 'comments' && it.commentId).map((it) => it.commentId));
+    const asks = (cm.list || []).filter((c) => c.state === 'ask' && c.due && !fixed.has(c.id)).sort((a, b) => a.due - b.due).slice(0, 3);
+    for (const c of asks) {
+      const late = nowMs > c.due;
+      const soon = !late && c.due - nowMs < 3600_000;
+      const cmd = c.qa && o.cmd ? o.cmd('qaReply') : null;
+      const what = c.rules ? (c.replied && !c.mentions ? ' replied' : ' mentions you') : ' asked you';
+      // A question that names no environment is about where the task is now.
+      add({ phase: c.env ? phaseOfEnv(c.env) : phase === 'done' ? 'prod' : phase, src: 'comments', id: cmd ? 'qaReply' : 'jiraAsk', kind: late ? 'bad' : 'remind', prio: 1,
+        due: c.due, dueState: late ? 'late' : soon ? 'soon' : '', commentId: c.id, link: c.url || undefined,
+        ...(cmd ? { label: 'Reply', command: cmd } : c.url ? { label: 'Open in Jira', url: c.url } : {}),
+        short: [{ t: c.by, b: true }, ...(c.role ? [{ role: c.role }] : []), { t: what, b: true },
+          ...(c.summary ? [{ ai: true }, { t: c.summary }] : c.text ? [{ t: ` · ${clip(c.text, 90)}` }] : [])],
+        text: [{ t: `${c.by}${c.role ? ` (${c.role})` : ''}: ${c.summary || clip(c.text, 240)}` }] });
+    }
+  }
+
   const cur = phase === 'done' ? 'prod' : phase;
-  const order = (it) => KIND_RANK[it.kind] * 10 + (it.phase === cur ? 0 : 1);
+  const order = (it) => (Number.isFinite(it.prio) ? it.prio : KIND_RANK[it.kind]) * 10 + (it.phase === cur ? 0 : 1);
   items.sort((a, b) => order(a) - order(b));
 
   const steps = { dev, stg, pr, prod };
@@ -474,6 +597,7 @@ export function taskProgress(t, rules, o = {}) {
       flag,
       steps: list,
       gate: { label: GATES[id], done: phase === 'done' || past(id) },
+      ...(id !== 'pr' && qa[id] ? { rounds: qa[id].rounds } : {}),
     };
   });
   return { phase, phases, items };
@@ -545,7 +669,7 @@ function sheetItem(s) {
  */
 export function attachProgress(data, settings) {
   const envs = settings.deploys && Array.isArray(settings.deploys.envs) ? settings.deploys.envs : [];
-  const o = { envs, approvalsNeeded: settings.approvalsNeeded, skipLabels: settings.skipPrLabels };
+  const o = { envs, approvalsNeeded: settings.approvalsNeeded, skipLabels: settings.skipPrLabels, now: Date.now() };
   // GitHub is set up but was not read yet (just started): the PRs are not
   // known, so no step can be told; the page shows the bar greyed.
   const pending = !!(data.configured && data.configured.github && !(data.github && data.github.okAt));
@@ -558,7 +682,8 @@ export function attachProgress(data, settings) {
       next: t.next,
       staging: t.staging,
       deploy: t.deploy,
-    }, settings.rules, o);
+      comments: t.comments,
+    }, settings.rules, { ...o, cmd: (id) => buildFirstCommand(settings, { kind: 'rule', id, key: t.key }, t.key) });
     if (pending) t.progress.pending = true;
   }
   data.approvalsNeeded = o.approvalsNeeded || 1;

@@ -188,7 +188,8 @@ export function createActivityService(deps) {
       ...(opts.summary ? { listed: listed(e) } : {}),
     }));
     return {
-      configured: settings.githubRepos.length > 0,
+      // Jira comments land here too (commentService.js): on with Jira alone.
+      configured: settings.githubRepos.length > 0 || !!(settings.jiraSite && settings.comments && settings.comments.on),
       me: s.me,
       at: s.at || null,
       every: a.every,

@@ -3,7 +3,11 @@
 // step. Replaces the PR chips, the STG chip, the deploy line and the next
 // step, which said the same things in four places. The agent works it out
 // (core/progress.js); this draws it. The staging sheet's rows and buttons
-// sit in the popup's STG phase; the PR and deploy details open from it.
+// sit in the popup's STG phase; the PR and deploy details open from it,
+// and so do the Jira comments (QA's results and questions for the user):
+// a line under the popup's head, since a comment is of no one phase; the
+// QA rounds sit in the phase they were tested in. Other people's comment
+// text is only ever set as text.
 
 /**
  * @param {Object} h
@@ -21,28 +25,49 @@
  * @param {(ms: number) => string} h.when
  * @param {(g: any) => boolean} h.unread   GitHub activity not read yet on one of its PRs
  * @param {() => HTMLElement} h.newDot
+ * @param {(id: string, undo: boolean) => Promise<void>} h.dismiss  "No answer needed" on a Jira comment
  */
 export function createProgress(h) {
   const { el, icon } = h;
-  const LOOK = { bad: ['warn', 'circle-alert'], action: ['action', 'play'], remind: ['remind', 'bell'], wait: ['wait', 'hourglass'] };
-  const ICON_OF = { askReview: 'send', prPost: 'send', remerge: 'history', stgAdd: 'plus', stgSelect: 'send', feedback: 'message-circle' };
+  const LOOK = { bad: ['warn', 'circle-alert'], action: ['action', 'play'], remind: ['remind', 'bell'], wait: ['wait', 'hourglass'], info: ['info', 'loader'] };
+  const ICON_OF = { askReview: 'send', prPost: 'send', remerge: 'history', stgAdd: 'plus', stgSelect: 'send', feedback: 'message-circle', qaReply: 'message-circle', jiraAsk: 'message-circle', qaFix: 'circle-alert' };
 
-  /** Text segments: plain, bold, code, or a time. */
+  /** Claude's mark: what follows is its reading of a comment, not the comment. */
+  function aiMark() {
+    const s = el('span', 'ai-s');
+    s.title = "Claude's reading of the comment";
+    s.append(icon('sparkles'));
+    return s;
+  }
+  /** Text segments: plain, bold, code, a time, Claude's mark, a person's role. */
   function segs(list, into) {
     for (const x of list || []) {
       if (x.at) into.append(el('span', 'tm', ` ${h.when(x.at)}`));
+      else if (x.ai) into.append(aiMark());
+      else if (x.role) into.append(el('span', `role ${x.role === 'QA' ? 'qa' : 'pl'}`, x.role));
       else if (x.code) into.append(el('code', null, x.t));
       else into.append(el(x.b ? 'b' : 'span', null, x.t));
     }
     return into;
   }
-  const plain = (list) => (list || []).map((x) => (x.at ? ` ${h.when(x.at)}` : x.t)).join('');
+  const plain = (list) => (list || []).map((x) => (x.at ? ` ${h.when(x.at)}` : x.ai ? ' ' : x.role ? ` (${x.role})` : x.t)).join('');
+  /** "by Mon 13:00" (a question's reply clock). */
+  function dueText(ms) {
+    const d = new Date(ms);
+    const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    const today = new Date();
+    if (d.toDateString() === today.toDateString()) return `by ${hm}`;
+    const wd = d.toLocaleDateString('en-GB', { weekday: 'short' });
+    return Math.abs(d - today) < 6 * 86400_000 ? `by ${wd} ${hm}` : `by ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${hm}`;
+  }
 
   /** The command an item's button runs, and where (null = no button that runs one). */
   function stepOf(g, it) {
     const t = g.t;
     if (it.src === 'next') return t.next && t.next.id === it.id ? t.next : null;
     if (it.src === 'deploy') return t.deploy && t.deploy.step && t.deploy.step.id === it.id ? t.deploy.step : null;
+    // A Jira comment's Fix / Reply: the agent built the command from the settings.
+    if (it.src === 'comments' && it.command) return { id: it.id, command: it.command };
     return null;
   }
 
@@ -68,7 +93,10 @@ export function createProgress(h) {
     }
     const n = stepOf(g, it);
     const run = g.t.runIn;
-    if (!n || !n.command || !run || !run.cwd) return null;
+    if (!n || !n.command || !run || !run.cwd) {
+      // A Jira comment with no conversation to run its command in: open it.
+      return it.link ? jiraLink(it.link, 'Open in Jira', cls) : null;
+    }
     const b = el('button', cls);
     b.type = 'button';
     b.append(icon('play'), el('span', null, it.label || 'Run'), el('span', 'mono', ` · ${n.command}`));
@@ -81,13 +109,20 @@ export function createProgress(h) {
 
   /** One line: what to do now (or what it waits for), with its button. */
   function nowLine(g, it) {
-    const [cls, ic] = LOOK[it.kind] || LOOK.wait;
+    const [cls, ic] = LOOK[it.look] || LOOK[it.kind] || LOOK.wait;
     const box = el('div', `next pg-now ${cls}`);
-    box.append(icon(it.kind === 'wait' ? 'hourglass' : ICON_OF[it.id] || ic));
+    const ico = icon(it.look ? ic : it.kind === 'wait' ? 'hourglass' : ICON_OF[it.id] || ic);
+    if (it.look === 'info') ico.classList.add('spin');
+    box.append(ico);
     const txt = segs(it.short, el('span', 'txt'));
     if (it.text && plain(it.text) !== plain(it.short)) txt.title = plain(it.text);
     box.append(txt);
-    const b = itemButton(g, it, it.kind === 'action');
+    if (it.due) {
+      const d = el('span', `due${it.dueState ? ` ${it.dueState}` : ''}`, dueText(it.due));
+      d.title = it.dueState === 'late' ? 'Past the time to answer (Task settings › Notify › Jira comments)' : 'Answer by then (working hours, Task settings › Notify › Jira comments)';
+      box.append(d);
+    }
+    const b = itemButton(g, it, it.kind === 'action' || (it.src === 'comments' && it.kind !== 'wait' && it.prio < 2));
     if (b) box.append(b);
     if (it.kind !== 'wait') box.classList.add('cv-needs');
     return box;
@@ -137,6 +172,8 @@ export function createProgress(h) {
     for (const [c, l] of [['ok', 'done'], ['cur', 'now'], ['x', 'failed'], ['skip', 'skipped']]) lg.append(el('i', c), el('span', null, l));
     head.append(lg);
     box.append(head);
+    const jc = commentsLine(g, anchor);
+    if (jc) box.append(jc);
 
     // What to do, most pressing first (the card shows the first).
     const todo = p.items.filter((it) => it.kind !== 'wait');
@@ -163,6 +200,7 @@ export function createProgress(h) {
         row.append(ic, el('span', 'nm', s.label), segs(s.note, el('span', 'nt')));
         sec.append(row);
       }
+      if (ph.rounds && ph.rounds.length) sec.append(roundsBox(ph.rounds));
       if (ph.id === 'stg') {
         const sheet = h.sheet(g);
         if (sheet) sec.append(sheet);
@@ -190,6 +228,139 @@ export function createProgress(h) {
     }
     box.append(foot);
     return box;
+  }
+
+  /** "Jira comments · 1 to answer · 4 from others, read 09:12": opens them in place of the popup. */
+  function commentsLine(g, anchor) {
+    const c = g.t && g.t.comments;
+    if (!c || !c.n) return null;
+    const b = el('button', `pp-jc${c.open ? ' open' : ''}`);
+    b.type = 'button';
+    b.append(icon('message-circle'), el('b', null, 'Jira comments'));
+    if (c.open) b.append(el('span', 'ask', `${c.open} to answer`));
+    b.append(el('span', 'tm', `· ${c.n} from others${c.at ? `, read ${h.when(c.at)}` : ''}`), el('span', 'grow'), icon('chevron-right'));
+    b.title = 'Comments of other people on this ticket: QA results, questions for you';
+    b.addEventListener('click', (e) => { e.stopPropagation(); swap(anchor, () => commentsPop(g, anchor)); });
+    return b;
+  }
+
+  const RESULT_WORD = { failed: 'failed', blocked: 'blocked', incomplete: 'not finished', passed: 'passed' };
+  /** QA's results of one phase, in order (from the Jira comments). */
+  function roundsBox(rounds) {
+    const box = el('div', 'pp-qr');
+    box.append(el('div', 'qr-h', 'QA rounds'));
+    for (const r of rounds) {
+      const line = el('div', `qr ${r.result === 'passed' ? 'ok' : 'x'}`);
+      line.append(el('b', null, `Round ${r.n}`), el('span', 'tm', ` ${RESULT_WORD[r.result] || r.result} ${h.when(r.at)} · ${r.by}`));
+      if (r.summary) line.append(aiMark(), el('span', null, r.summary));
+      if (r.retestAt) line.append(el('span', 'tm', ` · you asked again ${h.when(r.retestAt)}`));
+      else if (r.answeredAt) line.append(el('span', 'tm', ` · you answered ${h.when(r.answeredAt)}`));
+      box.append(line);
+    }
+    return box;
+  }
+
+  /** A Jira link (the agent built it on the saved site). */
+  function jiraLink(url, text, cls = 'lnk') {
+    const a = el('a', cls);
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.append(icon('external-link'), el('span', null, text));
+    a.addEventListener('click', (e) => e.stopPropagation());
+    return a;
+  }
+
+  /** The Jira comments of a task: to answer, answered, nothing to answer. */
+  function commentsPop(g, anchor) {
+    const c = g.t.comments;
+    const box = el('div', 'pr-pop pg-pop jc-pop');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', `Jira comments of ${g.rk}`);
+    box.addEventListener('click', (e) => e.stopPropagation());
+    const head = el('div', 'pp-head');
+    head.append(icon('message-circle'), el('b', null, g.rk), el('span', null, '· Jira comments'), el('span', 'grow'));
+    head.append(link('activity', 'Every step', () => swap(anchor, () => pop(g, anchor))));
+    box.append(head);
+    const body = el('div', 'jc-x');
+    const items = g.t.progress ? g.t.progress.items : [];
+    const groups = [
+      ['To answer', c.list.filter((x) => x.state === 'ask')],
+      ['Answered', c.list.filter((x) => x.state === 'answered')],
+      ['Being read', c.list.filter((x) => x.state === 'reading')],
+      ['Nothing to answer', c.list.filter((x) => x.state === 'none')],
+    ];
+    for (const [name, list] of groups) {
+      if (!list.length) continue;
+      const sec = el('div', 'jc-sec', name);
+      sec.append(el('span', 'n', String(list.length)));
+      body.append(sec);
+      for (const x of list) body.append(commentCard(g, x, items));
+    }
+    if (!body.childElementCount) body.append(el('div', 'pp-empty', 'No comments from other people in the last 14 days.'));
+    box.append(body);
+    const foot = el('div', 'pp-foot');
+    foot.append(el('span', 'tm', c.at ? `Read ${h.when(c.at)} · comments of the last 14 days` : ''), el('span', 'grow'));
+    const u = h.jiraUrl(g.rk);
+    if (u) foot.append(jiraLink(u, 'Jira', ''));
+    box.append(foot);
+    return box;
+  }
+
+  function commentCard(g, x, items) {
+    const card = el('div', `jc-c ${x.state === 'ask' ? 'ask' : x.state === 'answered' || x.state === 'none' ? 'done' : ''}`);
+    const top = el('div', 'jc-top');
+    top.append(el('b', null, x.by));
+    if (x.role) top.append(el('span', `role ${x.qa ? 'qa' : 'pl'}`, x.role));
+    top.append(el('span', 'tm', h.when(x.at)));
+    if (x.env) top.append(el('span', 'ph-tag', x.env.toUpperCase()));
+    const tag = x.ai && x.result && x.result !== 'none' ? [x.result === 'passed' ? 'ok' : 'x', RESULT_WORD[x.result]]
+      : x.ai && x.ask === 'me' ? ['ask', 'asks you'] : x.ai && x.ask === 'other' ? ['no', 'asks someone else'] : x.ai ? ['no', 'no answer needed']
+        : x.rules && x.state === 'ask' ? ['ask', x.replied && !x.mentions ? 'QA replied' : 'mentions you'] : null;
+    if (tag) {
+      const t = el('span', `ai ${tag[0]}`);
+      if (x.ai) t.append(icon('sparkles'));
+      t.append(el('span', null, tag[1]));
+      t.title = x.ai ? "Claude's reading of the comment" : 'Read without Claude: open it to see';
+      top.append(t);
+    }
+    top.append(el('span', 'grow'));
+    if (x.state === 'ask' && x.due) {
+      const it = items.find((i) => i.commentId === x.id);
+      top.append(el('span', `due${it && it.dueState ? ` ${it.dueState}` : ''}`, `reply ${dueText(x.due)}`));
+    } else if (x.answeredAt) top.append(el('span', 'tm', `you ${h.when(x.answeredAt)}`));
+    card.append(top);
+    if (x.summary) {
+      const sm = el('div', 'jc-sum');
+      sm.append(aiMark(), el('span', null, x.summary));
+      card.append(sm);
+    }
+    if (x.text) {
+      const q = el('div', 'jc-q', x.text);
+      q.title = x.text;
+      if (!x.summary) q.classList.add('only');
+      card.append(q);
+    }
+    if (x.state === 'ask' || (x.state === 'none' && x.dismissed)) {
+      const act = el('div', 'jc-act');
+      const it = items.find((i) => i.commentId === x.id);
+      if (x.state === 'ask' && it && it.command) {
+        const b = itemButton(g, it, true);
+        if (b) act.append(b);
+      }
+      if (x.url) act.append(jiraLink(x.url, 'Open in Jira'));
+      const dis = link(x.dismissed ? 'undo-2' : 'check', x.dismissed ? 'Count it as a question again' : 'No answer needed', async () => {
+        dis.disabled = true;
+        await h.dismiss(x.id, !!x.dismissed);
+      });
+      act.append(dis);
+      card.append(act);
+    } else if (x.url) {
+      const act = el('div', 'jc-act');
+      act.append(jiraLink(x.url, 'Open in Jira'));
+      card.append(act);
+    }
+    return card;
   }
 
   function link(ic, text, onClick) {
@@ -233,5 +404,22 @@ export function createProgress(h) {
   /** Does the task need the user (its first item is not just waiting)? */
   const needs = (g) => !!(g.t && g.t.progress && g.t.progress.items.length && g.t.progress.items[0].kind !== 'wait');
 
-  return { block, phaseOf, needs };
+  /**
+   * The mark on the row of the conversation that did the task's work, from
+   * the Jira comments: QA failed, asked you, being fixed. null = none.
+   * @returns {{ cls: string, icon: string, text: string, title: string }|null}
+   */
+  function mark(g) {
+    const p = g.t && g.t.progress;
+    if (!p || p.pending) return null;
+    const it = p.items.find((i) => i.src === 'comments');
+    if (!it) return null;
+    if (it.id === 'qaFixing') return { cls: 'fix', icon: 'loader', text: 'Fixing QA failure', title: plain(it.text) };
+    if (it.id === 'qaFix') return { cls: 'bad', icon: 'circle-alert', text: 'QA failed', title: plain(it.text) };
+    const role = (it.short.find((x) => x.role) || {}).role;
+    const late = it.dueState === 'late';
+    return { cls: late ? 'bad' : 'ask', icon: 'message-circle', text: `${role ? `${role} asked you` : 'Asked you'}${late ? ' · late' : ''}`, title: plain(it.text) };
+  }
+
+  return { block, phaseOf, needs, mark };
 }

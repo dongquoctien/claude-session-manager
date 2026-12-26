@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GH_KINDS, ghToastText, ghToastXml, ghBreakdown } from '../src/ghToast.js';
+import { GH_KINDS, ghToastText, ghToastXml, ghBreakdown, isJiraUrl } from '../src/ghToast.js';
 import { ACTIVITY_KINDS } from '@csm/core';
 
 const base = {
@@ -66,4 +66,23 @@ test('many at once: one line that counts them', () => {
   ];
   assert.equal(ghBreakdown(list), '1 review to answer, 1 comment, 2 approvals, 1 merged, 3 comments of yours resolved');
   assert.equal(ghBreakdown([{ ...base, kind: 'reply' }, { ...base, kind: 'comment', blocking: true }]), '1 review to answer, 1 reply');
+});
+
+test('Jira comments: QA failed / asked you; the button opens the ticket page only', () => {
+  const j = { kind: 'qaFail', key: 'ABC-1', title: 'Mask e-mails', by: 'Kim', role: 'QA', text: 'Send Email fails', result: 'failed', env: 'stg',
+    url: 'https://x.atlassian.net/browse/ABC-1?focusedCommentId=99', jira: true, mine: true, count: 1 };
+  let t = ghToastText(j);
+  assert.equal(t.title, 'QA failed · ABC-1');
+  assert.equal(t.body, 'Kim: Send Email fails');
+  assert.match(t.sub, /^STG/);
+  assert.deepEqual(t.button, { label: 'Open in Jira', url: j.url });
+  t = ghToastText({ ...j, kind: 'jiraAsk', role: 'Planner', by: 'Max', text: 'Cancelled rows?', due: Date.parse('2026-12-28T14:00:00') });
+  assert.equal(t.title, 'Max (Planner) asked you · ABC-1');
+  assert.match(t.sub, /^Reply by /);
+  assert.equal(ghToastText({ ...j, url: 'https://x.atlassian.net/secure/Logout' }).button, null);
+  assert.equal(ghToastText({ ...j, url: 'javascript:alert(1)' }).button, null);
+  assert.equal(isJiraUrl('https://x.atlassian.net/browse/ABC-1'), true);
+  assert.equal(isJiraUrl('http://x.atlassian.net/browse/ABC-1'), false);
+  assert.equal(isJiraUrl('https://x.atlassian.net/browse/ABC-1?focusedCommentId=1&x=2'), false);
+  assert.match(ghBreakdown([{ ...j }, { ...j, kind: 'jiraAsk' }, { ...j, kind: 'jiraAsk' }]), /1 QA failure.*2 questions for you|2 questions for you.*1 QA failure/);
 });

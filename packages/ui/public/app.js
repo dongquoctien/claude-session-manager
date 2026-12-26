@@ -1,6 +1,7 @@
 import { createTasks } from './tasks.js';
 import { createPlan } from './plan.js';
 import { createActivity } from './activity.js';
+import { createComments } from './comments.js';
 import { createStartup } from './startup.js';
 import { createCardView } from './cardView.js';
 import { createFront } from './front.js';
@@ -724,6 +725,8 @@ const activity = createActivity({
   rerenderIfTasks: () => { if (viewMode === 'tasks' && selected.size === 0 && !tasks.menuOpen()) render(lastSessions); },
   showInMaster: () => setFilter('master'),
 });
+// Jira comments: Task settings › Notify › Jira comments (comments.js).
+const comments = createComments({ api, el, icon });
 // Follow the terminal in front: mark the conversation the user is in, scroll to it.
 front = createFront({
   token: TOKEN, el, icon,
@@ -780,7 +783,7 @@ function showAllFilters() {
 
 // Task settings sections owned by other modules: Today's plan, GitHub activity.
 for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
-  const fns = [plan.hooks, activity.hooks].map((h) => h[name]).filter(Boolean);
+  const fns = [plan.hooks, activity.hooks, comments.hooks].map((h) => h[name]).filter(Boolean);
   taskHooks[name] = (s) => { for (const fn of fns) fn(s); };
 }
 
