@@ -193,6 +193,32 @@ test('the terminal colours follow the page theme (Windows Terminal only)', async
   await api('/api/settings/terminal', { method: 'POST', body: { terminalColors: 'follow' } });
 });
 
+test('sessions as tabs of one Windows Terminal window (button menu / Task settings › App)', async () => {
+  const start = () => api('/api/queue/start', { method: 'POST', body: { filter: '200', key: 'ABC-2', dryRun: true, terminal: 'wt' } });
+  const before = await start();
+  if (before.body.terminal === 'wt') assert.ok(!before.body.args.includes('-w'), 'off by default: a window each');
+  const on = await api('/api/settings/terminal', { method: 'POST', body: { terminalTabs: true } });
+  assert.equal(on.status, 200);
+  assert.equal(on.body.terminalTabs, true);
+  assert.equal(on.body.terminalColors, 'follow', 'the colours are kept');
+  const r = await start();
+  if (r.body.terminal === 'wt') {
+    assert.deepEqual(r.body.args.slice(0, 2), ['-w', 'csm']);
+    assert.ok(r.body.args.includes('new-tab'));
+  }
+  // with the colours off it is still a tab
+  await api('/api/settings/terminal', { method: 'POST', body: { terminalColors: 'off' } });
+  const off = await start();
+  if (off.body.terminal === 'wt') assert.deepEqual(off.body.args.slice(0, 2), ['-w', 'csm']);
+  assert.equal((await api('/api/settings/terminal', { method: 'POST', body: { terminalTabs: 'yes' } })).status, 400);
+  assert.equal((await api('/api/settings/terminal', { method: 'POST', body: {} })).status, 400);
+  assert.equal((await api('/api/settings/terminal', { method: 'POST', body: { terminalTabs: false, terminalColors: 'follow' } })).status, 200);
+  const s = await api('/api/settings');
+  assert.equal(s.body.settings.terminalTabs, false);
+  assert.equal(s.body.settings.terminalColors, 'follow');
+  assert.equal(s.body.settings.jiraFilters.length, 2, 'the rest of the settings is kept');
+});
+
 test('hide until tomorrow, then list it again', async () => {
   const h = await api('/api/queue/hide', { method: 'POST', body: { key: 'ABC-2' } });
   assert.equal(h.status, 200);

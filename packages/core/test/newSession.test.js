@@ -128,6 +128,9 @@ test('startNewSession: launches claude with the generated id, name and flags', a
     terminal: 'auto',
   }]);
   assert.equal(f.calls.place.length, 0);
+  // a tab of csm's Windows Terminal window (settings.terminalTabs)
+  await startNewSession({ cwd: dir, window: 'csm' }, f.deps);
+  assert.equal(f.calls.launch[1].window, 'csm');
 });
 
 test('startNewSession: no name -> no --name; place -> placed once it runs', async () => {

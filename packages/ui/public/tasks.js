@@ -2494,9 +2494,11 @@ export function createTasks(ctx) {
     $('set-q-hide').checked = s.queueHideStarted;
     $('set-q-menu').checked = s.queueInMenu;
     $('set-term').value = s.terminalColors;
+    $('set-term-tabs').checked = !!s.terminalTabs;
     $('set-term-dark').value = s.terminalSchemes.dark;
     $('set-term-light').value = s.terminalSchemes.light;
     $('set-stg-book').value = s.staging.workbook;
+    $('set-stg-link').value = s.staging.link || '';
     $('set-stg-name').value = s.staging.name;
     pills.get('stagingTesters').set(s.staging.testers);
     $('set-stg-every').value = String(s.staging.every);
@@ -2567,9 +2569,11 @@ export function createTasks(ctx) {
     s.queueHideStarted = $('set-q-hide').checked;
     s.queueInMenu = $('set-q-menu').checked;
     s.terminalColors = $('set-term').value;
+    s.terminalTabs = $('set-term-tabs').checked;
     s.terminalSchemes = { dark: $('set-term-dark').value.trim(), light: $('set-term-light').value.trim() };
     s.staging = {
       workbook: $('set-stg-book').value.trim().replace(/^"(.*)"$/, '$1'),
+      link: $('set-stg-link').value.trim().replace(/^"(.*)"$/, '$1'),
       name: $('set-stg-name').value.trim(),
       testers: pills.get('stagingTesters').get(peek),
       every: Number($('set-stg-every').value) || 15,
@@ -2590,7 +2594,15 @@ export function createTasks(ctx) {
     collect: () => collect(true),
     extra: () => [...($setToken.value.trim() ? ['jira'] : []), ...(ctx.cardView && ctx.cardView.changed() ? ['cards'] : [])],
   });
-  $('set-stg-test').addEventListener('click', () => staging.test($('set-stg-test'), $('set-stg-state'), { workbook: $('set-stg-book').value.trim().replace(/^"(.*)"$/, '$1'), name: $('set-stg-name').value.trim() }, (address) => { $('set-stg-book').value = address; setTabs.paint(); }));
+  $('set-stg-test').addEventListener('click', () => staging.test($('set-stg-test'), $('set-stg-state'), {
+    workbook: $('set-stg-book').value.trim().replace(/^"(.*)"$/, '$1'),
+    link: $('set-stg-link').value.trim().replace(/^"(.*)"$/, '$1'),
+    name: $('set-stg-name').value.trim(),
+  }, (address, link) => {
+    $('set-stg-book').value = address;
+    if (link && !$('set-stg-link').value.trim()) $('set-stg-link').value = link;
+    setTabs.paint();
+  }));
 
   /**
    * What the server dropped as invalid, so the user is told instead of losing
@@ -2628,6 +2640,7 @@ export function createTasks(ctx) {
     if (sent.deploys.remerge && !saved.deploys.remerge) out.push(`command “${sent.deploys.remerge}”`);
     tab = 'staging';
     if (sent.staging.workbook && !saved.staging.workbook) out.push('workbook (an https://….sharepoint.com/… address, or a full path to an .xlsx file)');
+    if (sent.staging.link && !saved.staging.link) out.push('sharing link (Share › Copy link: https://….sharepoint.com/:x:/…)');
     if (sent.staging.name && !saved.staging.name) out.push(`name “${sent.staging.name}”`);
     const ts = lost(sent.staging.testers, saved.staging.testers);
     if (ts.length) out.push(`tester ${ts.join(', ')}`);

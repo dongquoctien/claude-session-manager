@@ -24,7 +24,8 @@ packages/
                          github.js, nextStep.js, reviewLog.js),
                          GitHub activity (ghActivity.js),
                          staging sheet (excel.js, stagingSheet.js,
-                         workbookLink.js, gitPushed.js),
+                         workbookLink.js, gitPushed.js,
+                         read without Excel: xlsx.js),
                          deploys per environment (deploys.js),
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
@@ -50,7 +51,9 @@ packages/
                          startup.js = the desktop app's start screen
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js,
-                         ghToast.js = GitHub notification text)
+                         ghToast.js = GitHub notification text,
+                         msSession.js + msUrls.js = SharePoint sign-in
+                         for the staging sheet)
 ```
 
 `cli`, `agent`, `desktop` all `import` from `core`. The desktop app reuses the
@@ -143,6 +146,18 @@ npm run desktop:dist     # build Windows .exe installer
   resolve prefix → UUID before launching; never pass a prefix to claude.
 - **wt.exe detection:** it's a 0-byte App Execution Alias under WindowsApps, so
   `fs.existsSync` is false even though it runs — trust `where.exe` exit status.
+- **Sessions as tabs of one window** (Task settings › App › Terminal
+  window, the widget's menu; `settings.terminalTabs`, off by default):
+  `wt -w csm [--pos=x,y] new-tab -d <cwd> … -- claude …` (`-w` and `--pos`
+  are wt's options, `new-tab` the command they apply to). A NAMED window:
+  the first call creates it, every later one adds a tab to it and brings it
+  to the front; the user's other WT windows are never used (`-w 0` / `last`
+  would drop claude into whichever window was used last). `--pos` only
+  counts when the call creates the window; placement moves it anyway.
+  Verified on WT 1.25 through `launch` + `placeLaunched`: two launches →
+  one window, 2 tabs, placed in the second rect, in front. Switching and
+  "follow the terminal in front" already handle several claude tabs in one
+  window.
 - **Color:** the spawned child inherits env; strip `NO_COLOR`/`CLICOLOR`
   (`colorEnv()`) or claude renders colorless.
 - `--dangerously-skip-permissions` is ON by default (CLI `--safe` opts out;
@@ -388,8 +403,9 @@ The Jira token is never sent to the page (`/api/settings` says only
 `/api/queue/start` takes a filter id + a ticket key only: the filter must be
 in the settings and the key in **that filter's last Jira result**
 (`queueTicket`); the command is built here (`buildFirstCommand` kind
-`filter`). `/api/settings/terminal` changes that one field (validated before
-it is written: a bad value once overwrote it with the default).
+`filter`). `/api/settings/terminal` changes only `terminalColors` /
+`terminalTabs`, each validated before anything is written (a bad value
+once overwrote it with the default).
 `/api/pr/asked` ("Asked again") takes `repo` + `number` of one of the
 user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
@@ -404,11 +420,15 @@ file it is given; it writes nothing.
 branch must be one the last deploys check found the task taken out of
 (`deploys.remergeBranch`), else the first such one; any other is ignored.
 `/api/staging/*`: the workbook opened is the one in the settings file
-(`/api/staging/test` opens the one being typed, read-only). A change names
+(`/api/staging/test` opens the one being typed, read-only, and a typed
+`link` only if it is a sharing link, through its download). A change names
 one of the user's **own rows as last read** + `set: selected | batch |
 passed` or `take: due | priority | tester`, with the `tok` of what was
 shown; a new row names a repo of one of their tasks and a tester of the
 settings. Cell text, branches and row numbers in a request are ignored.
+`/api/staging/signin` / `signout` take nothing: the sign-in window opens
+on the SAVED workbook's site (SharePoint only); the app's cookies are only
+sent to SharePoint by Chromium itself.
 GitHub activity: `/api/activity/read` only marks ids already in the store
 (≤ 200); `/api/settings/activity` takes one known kind + a boolean, or a
 whole number of minutes 1–30. Other people's comment text is stored and
@@ -819,7 +839,7 @@ actions, PRs with a `skipPrLabels` label. Verified on real data:
   activity (N new)…** and **Notify me** › session waits + the 6 kinds +
   Notification settings….
 
-## Staging sheet (`core/stagingSheet.js`, `core/excel.js`, `agent/src/stagingService.js`, `ui/public/staging.js`)
+## Staging sheet (`core/stagingSheet.js`, `core/excel.js`, `core/xlsx.js`, `desktop/src/msSession.js`, `agent/src/stagingService.js`, `ui/public/staging.js`)
 
 An Excel workbook a team shares on OneDrive / SharePoint, where branches
 queue for a staging deploy: one row per repo of a ticket. csm shows each
@@ -850,8 +870,80 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
     an `END` line and `runPowerShell({ endLine })` resolves on it.
   - `Value2` is set with `InvokeMember` (the COM binder caches the first
     type: a number after a string threw).
-  - Only a reader that gave no answer is killed, by the PID it printed. A
-    writer never: it may be saving.
+  - A reader that did not reach `END` is killed, by the PID it printed
+    (it opened read-only: nothing to lose). A writer never: it may be saving.
+  - **Hidden, Excel still puts dialogs on the screen.** A shared workbook
+    with changes Excel could not upload (its own, or left by another Excel
+    on this computer: the Office cache is shared and offers them again at
+    every open) makes Close show **"Performing cleanup — Excel is uploading
+    your most recent changes"** (one button, Cancel) and wait on it for
+    good. 0.10.3 had its answer, ended the PowerShell at the time-out and
+    left that Excel + its dialog on the user's screen; every read after
+    that (15 min) left one more. Now a thread (`CsmXl.Watch`) watches the
+    process's visible non-XLMAIN windows while it closes and quits, and
+    sends WM_CLOSE (= Cancel; Office keeps the changes for the next open)
+    once one has been up `waitMs`: 8s for a read (an upload left from
+    before may finish meanwhile → `cleared`), 60s for a write. Verified on
+    the real workbook: the read came back (12.5s), the dialog was closed,
+    that Excel quit by itself ~1.5 min later. The `C` line says how it
+    closed; a dialog csm had to close = **`pending`**.
+  - **`pending` stops every write** (plan, Add, write: 409) until a read
+    closes the workbook cleanly: writing on top of a copy the team does not
+    have makes two versions of a row. The STG popup says so and hides the
+    write buttons. A write whose upload dialog had to be closed returns
+    `uploaded: false` ("saved on this computer only") and sets it too.
+  - **Readers left behind** (PowerShell ended, app quit) are listed in
+    `csm-excel.json` (`pid` + creation FILETIME as a string, > 2^53) and the
+    next read ends those older than 3 min (`STUCK_MS`) — same PID **and**
+    start time, and never one whose XLMAIN window is visible (a file the
+    user opened can land in it). Writers are never listed. A faked run
+    (tests) lists nothing and kills nothing.
+- **Reads skip Excel once the user signs in to SharePoint in the desktop
+  app** (`desktop/src/msSession.js`, `core/xlsx.js`). A hidden Excel read
+  takes 3–6s; the real shared workbook (418 rows) downloads in 0.16–0.7s
+  and Node unzips + parses it in 11ms, **every cell equal to Excel's read of
+  the same file** (Value2: dates as serial numbers, a formula its cached
+  value, errors '', booleans "True"/"False"; a cell's CRLF read as LF, as an
+  XML parser does — one note was a character longer before that).
+  - **No Graph, no app registration:** a normal window of the app
+    (`persist:csm-microsoft` session partition, sandboxed) opens the site;
+    the user signs in with Microsoft's own pages (their MFA, their company's
+    sign-in); SharePoint keeps them signed in with its cookies, which stay in
+    that partition (Chromium encrypts them with the Windows login) and never
+    reach the page, an answer or a log. The window closes itself as soon as
+    a download works. Verified on the real tenant (device only
+    workplace-joined, no PRT): signed in, then downloaded with no prompt.
+  - **Download** = `session.fetch` of `<address>?download=1`, else
+    `_layouts/15/download.aspx?SourceUrl=` (`msUrls.js`); only
+    `https://<x>.sharepoint.com/`. A page instead of a zip that landed off
+    SharePoint, on `/_forms/`, or a 401 / 403 = not signed in (`signin`).
+  - **The OneDrive app's synced copy was tried first and dropped:** the
+    workbook was shared in a Teams chat (it sits in the owner's "… Chat
+    Files" folder), and "Add shortcut to My files" takes folders only —
+    nothing to sync. The user also did not want OneDrive.
+  - **Reads:** downloaded whenever this agent has `download` (the desktop
+    app) and the address is SharePoint; again when the page asks and the
+    last read is > 1 min old (`WEB_EVERY_MS`); Jira's dates still every
+    `every` minutes. **Through Excel instead** while not signed in, when the
+    download fails (`web.state`: `signin` | `error`, the page shows
+    **Sign in** in the STG popup head / the error in its tooltip), and while
+    `pending` (only closing the workbook in Excel tells whether its upload
+    went: Refresh or every `every` minutes; a download never clears it).
+    The browser-only agent (`npm run web`) has no sign-in: Excel as before.
+  - **Never written this way**: a whole-file upload would go over other
+    people's changes; Excel merges (co-authoring). Writes stay on Excel.
+- **Writes are checked on the shared file:** downloaded every 2s, up to
+  30s, while Excel's upload lands (`on: 'web'`, no Excel). Not there in time
+  → `late`, this computer's Excel copy only (the link would be the same
+  file again). Not signed in → through `staging.link` (a sharing link of
+  the same workbook), Excel opening its `?download=1` twice 4s apart
+  (`on: 'link'`); and this computer's Excel copy, which alone can't tell —
+  Excel's cache holds a write whether it reached the shared file or not
+  (`verified: 'shared' | 'local' | false`, `on: 'excel'`). A write Excel
+  could not upload (`uploaded: false`) is never checked on the shared file.
+  The link is kept when a sharing link given as the workbook is resolved;
+  Test checks a typed one leads to the same rows (`linkOk`) and, in the
+  desktop app, whether the download holds the same (`web.state`).
 - **Columns by title, not position**: the first visible sheet whose header
   row (first 5) has Ticket, Repo, Branch, Assignee, Status.
 - **Other people edit it all day.** A row is found by its ticket + repo +
@@ -893,8 +985,10 @@ repo.** Verified on a real shared workbook (~350 rows, many editors):
 - **The branch** written = the head of the PR to master, else of the one to
   develop without its `-develop` ending. Compared with rows typed by hand:
   the same in all 18 whose PRs csm knows.
-- Tests fake the sheet (`stagingDeps`): none starts Excel. Try writes on a
-  local throwaway .xlsx, never on the shared one.
+- Tests fake the sheet (`stagingDeps`: also `download`, `readXlsx`,
+  `signIn`, `signOut`, `sleep` — else they would wait real seconds):
+  none starts Excel or reaches SharePoint. Try writes on a local
+  throwaway .xlsx, never on the shared one.
 
 ## Deploys (`core/deploys.js`, `agent/src/deployService.js`, `ui/public/deploys.js`)
 

@@ -122,6 +122,9 @@ test('queue + terminal options: defaults and validation', () => {
   const d = defaultSettings();
   assert.deepEqual([d.jiraFilters, d.skipProjects, d.queueHideStarted, d.queueInMenu, d.terminalColors], [[], [], true, true, 'follow']);
   assert.deepEqual(d.terminalSchemes, CSM_SCHEMES);
+  assert.equal(d.terminalTabs, false, 'a window per session, as before');
+  assert.equal(normalizeSettings({ terminalTabs: true }).terminalTabs, true);
+  assert.equal(normalizeSettings({ terminalTabs: 'yes' }).terminalTabs, false, 'not a boolean → default');
   const s = normalizeSettings({
     skipProjects: ['req', 'REQ', 'bad key', 'X'], queueHideStarted: false, queueInMenu: 'yes',
     terminalColors: 'neon', terminalSchemes: { dark: 'One Half Dark', light: 'x"; calc' },
@@ -188,5 +191,11 @@ test('staging sheet: a SharePoint workbook or a full path, names that are no for
   for (const bad of ['http://acme.sharepoint.com/a.xlsx', 'https://example.com/a.xlsx', 'https://acme.sharepoint.com.evil.com/a.xlsx', 'https://u:p@acme.sharepoint.com/a.xlsx', 'https://acme.sharepoint.com/_layouts/15/Doc.aspx', 'Queue.xlsx', 'C:\\Data\\run.exe', '']) assert.equal(w(bad), '', bad);
   const s = normalizeSettings({ staging: { name: '=HYPERLINK("x")', testers: ['Kim', '+1', 'Kim', 'Đặng Hà'], every: 1 } }).staging;
   assert.deepEqual([s.name, s.testers, s.every], ['', ['Kim', 'Đặng Hà'], 5]);
-  assert.deepEqual(normalizeSettings({}).staging, { workbook: '', name: '', testers: [], every: 15 });
+  assert.deepEqual(normalizeSettings({}).staging, { workbook: '', link: '', name: '', testers: [], every: 15 });
+});
+
+test('staging sheet: the link to check writes through is a sharing link, nothing else', () => {
+  const l = (v) => normalizeSettings({ staging: { link: v } }).staging.link;
+  assert.equal(l('https://acme-my.sharepoint.com/:x:/g/personal/team/AbC?e=x1'), 'https://acme-my.sharepoint.com/:x:/g/personal/team/AbC');
+  for (const bad of ['https://acme.sharepoint.com/sites/t/Queue.xlsx', 'C:\\Data\\Queue.xlsx', 'https://example.com/:x:/g/a', 42, '']) assert.equal(l(bad), '', String(bad));
 });

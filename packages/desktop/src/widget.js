@@ -376,6 +376,13 @@ export function createWidget(opts) {
       if (!r.ok) tell("Couldn't change the terminal colours", r.body.error || `HTTP ${r.status}`);
     } catch (e) { tell("Couldn't change the terminal colours", e.message); }
   }
+  /** Every session a tab of one Windows Terminal window, or a window each. */
+  async function setTerminalTabs(on) {
+    try {
+      const r = await agent('/api/settings/terminal', { method: 'POST', body: JSON.stringify({ terminalTabs: on }) });
+      if (!r.ok) tell("Couldn't change how sessions open", r.body.error || `HTTP ${r.status}`);
+    } catch (e) { tell("Couldn't change how sessions open", e.message); }
+  }
   /** Windows Terminal's theme: its tab bar takes the colour of the terminal in front, or the old theme back. */
   async function setTabBar(follow) {
     try {
@@ -555,6 +562,7 @@ export function createWidget(opts) {
     }) : null;
     if (fromJira && q.count > fromJira.length) fromJira.push({ type: 'separator' }, { label: `${q.count - fromJira.length} more in the list…`, click: () => openPanel() });
     const tc = settings && settings.settings ? settings.settings.terminalColors : null;
+    const tabsOn = !!(settings && settings.settings && settings.settings.terminalTabs);
     const wt = !!(settings && settings.terminal && settings.terminal.wt);
     const tabBar = wt && settings.terminal.tabBar && settings.terminal.tabBar.files.length ? settings.terminal.tabBar : null;
 
@@ -603,6 +611,14 @@ export function createWidget(opts) {
           label, type: 'radio', checked: prefs.closeOnOpen === v,
           click: () => { prefs.closeOnOpen = v; savePrefs(); tellPanelPrefs(); },
         })),
+      },
+      // wt -w csm new-tab: every session a tab of one window (settings.terminalTabs).
+      {
+        label: wt ? 'Open sessions as tabs in one window' : 'Open sessions as tabs in one window (Windows Terminal only)',
+        type: 'checkbox',
+        checked: tabsOn,
+        enabled: wt && !!(settings && settings.settings),
+        click: (mi) => setTerminalTabs(mi.checked),
       },
       {
         label: 'Button size',

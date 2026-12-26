@@ -182,6 +182,22 @@ test('a new session can carry a first command: one argv entry, last, `;` escaped
   assert.match(ps.args[ps.args.length - 1], /'\/cmd it''s'$/);
 });
 
+test('wt: a window name opens the session as a tab of that window (-w <name> new-tab)', () => {
+  const { args } = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt', window: 'csm', position: { x: 10, y: 20 }, colorScheme: 'CSM Dark' });
+  // -w and --pos are wt's own options, new-tab is the command they apply to,
+  // -d / --colorScheme belong to that new tab, then -- and claude.
+  assert.deepEqual(args.slice(0, 6), ['-w', 'csm', '--pos=10,20', 'new-tab', '-d', 'C:\\x']);
+  assert.ok(args.indexOf('--colorScheme') > args.indexOf('new-tab') && args.indexOf('--colorScheme') < args.indexOf('--'));
+  assert.equal(args[args.indexOf('--') + 1], 'claude');
+  // no window → a window of its own, argv as before (no -w, no new-tab)
+  const own = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt' }).args;
+  assert.ok(!own.includes('-w') && !own.includes('new-tab'));
+  assert.equal(own[0], '-d');
+  // a name can't split the wt command line; other terminals have no tabs
+  assert.equal(buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt', window: 'a;b' }).args[1], 'a\\;b');
+  assert.ok(!JSON.stringify(buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'powershell', window: 'csm' })).includes('new-tab'));
+});
+
 test('wt: --colorScheme and --settings only for Windows Terminal', () => {
   const { args } = buildLaunch({ cwd: 'C:\\x', sessionId: 'id', terminal: 'wt', colorScheme: 'CSM Light', settingsFile: 'C:\\c\\t.json' });
   const i = args.indexOf('--colorScheme');
