@@ -185,6 +185,7 @@
       <g id="i-repeat" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></g>
       <g id="i-layers" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></g>
       <g id="i-history" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></g>
+      <g id="i-bot" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></g>
       <g id="i-chevron-right" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></g>
       <g id="i-calendar-check" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="m9 16 2 2 4-4"/></g>
       <g id="i-grip-vertical" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></g>
@@ -235,6 +236,9 @@
       <button type="button" id="plan-btn" class="plan-btn" hidden title="Today's plan">
         <svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg><span class="lbl">Today</span><span class="n" id="plan-btn-n">0</span>
       </button>
+      <button type="button" id="auto-btn" class="plan-btn auto-btn" hidden title="Auto: today's tickets in background Claude sessions">
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-bot"/></svg><span class="lbl">Auto</span><span class="n" id="auto-btn-n" hidden>0</span>
+      </button>
       <!-- Tasks: when Jira statuses were last read (P2), and Task settings. -->
       <span class="task-tools">
         <button type="button" id="jira-sync" class="sync" hidden title="Jira statuses — click for Task settings">
@@ -280,6 +284,7 @@
   </nav>
 
   <section id="view-sessions" class="view">
+    <div id="claude-banner" class="cl-banner" hidden></div>
     <div class="filterbar">
       <!-- Only the filters pinned in the "Filters" popover show here (default:
            All, Running, Favorites; saved in localStorage). Every control keeps
@@ -679,6 +684,21 @@
   <!-- Link a conversation to a Jira task (saved only in csm-state.json). -->
   <!-- Today's plan (plan.js): the popup, and its "Done in another
        conversation" picker. Filled by plan.js. -->
+  <!-- Auto (auto.js): today's tickets in background Claude sessions. -->
+  <div id="auto-overlay" class="modal-overlay pl-overlay" hidden>
+    <div class="modal modal-auto" role="dialog" aria-modal="true" aria-label="Auto"></div>
+  </div>
+  <!-- Claude Code missing / signed out (claude.js). -->
+  <div id="claude-overlay" class="modal-overlay" hidden>
+    <div class="modal modal-claude" role="dialog" aria-modal="true" aria-label="Claude Code"></div>
+  </div>
+  <!-- Set up csm + setup pack (setup.js). -->
+  <div id="setup-overlay" class="modal-overlay" hidden>
+    <div class="modal modal-setup" role="dialog" aria-modal="true" aria-label="Set up csm"></div>
+  </div>
+  <div id="pack-overlay" class="modal-overlay" hidden>
+    <div class="modal modal-pack" role="dialog" aria-modal="true" aria-label="Export setup pack"></div>
+  </div>
   <div id="plan-overlay" class="modal-overlay pl-overlay" hidden>
     <div class="modal modal-plan" role="dialog" aria-modal="true" aria-label="Today's plan"></div>
   </div>
@@ -741,6 +761,7 @@
         <button type="button" role="tab" id="st-tab-staging" class="st-tab" data-tab="staging" aria-controls="st-panel-staging" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-layers"/></svg><span>Staging</span></button>
         <button type="button" role="tab" id="st-tab-cards" class="st-tab" data-tab="cards" aria-controls="st-panel-cards" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-eye"/></svg><span>Cards</span></button>
         <button type="button" role="tab" id="st-tab-app" class="st-tab" data-tab="app" aria-controls="st-panel-app" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg><span>App</span></button>
+        <button type="button" role="tab" id="st-tab-auto" class="st-tab" data-tab="auto" aria-controls="st-panel-auto" aria-selected="false" tabindex="-1"><svg class="icon" viewBox="0 0 24 24"><use href="#i-bot"/></svg><span>Auto</span></button>
       </div>
       <div class="st-body">
       <div class="st-panel" role="tabpanel" id="st-panel-tasks" data-panel="tasks" aria-labelledby="st-tab-tasks">
@@ -1073,6 +1094,15 @@
       <!-- Cards: built by cardView.js (sample card + one picture per part). -->
       <div class="st-panel" role="tabpanel" id="st-panel-cards" data-panel="cards" aria-labelledby="st-tab-cards" hidden></div>
       <div class="st-panel" role="tabpanel" id="st-panel-app" data-panel="app" aria-labelledby="st-tab-app" hidden>
+      <section class="set-sec" id="set-setup-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-sparkles"/></svg> Set up csm</h3>
+        <p class="desc">Check this computer (Claude Code, Windows Terminal, Git, gh) and each part of the settings, step by step. A <b>setup pack</b> carries the team's settings and the skills csm's commands run, from one computer to another.</p>
+        <div class="row-btns">
+          <button type="button" id="set-setup-run" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24"><use href="#i-sparkles"/></svg> Run setup…</button>
+          <button type="button" id="set-pack-export" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24"><use href="#i-download"/></svg> Export setup pack…</button>
+        </div>
+        <p class="hint">A pack never holds the Jira token, your e-mail, GitHub login, name in the staging sheet, plan files or notifications. Importing one changes nothing until you confirm.</p>
+      </section>
       <section class="set-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg> Terminal window</h3>
         <p class="desc">Where csm opens or resumes a conversation in Windows Terminal.</p>
@@ -1132,6 +1162,7 @@
         <div id="set-file-state" class="set-file-state" hidden></div>
       </section>
       </div>
+      <div class="st-panel" role="tabpanel" id="st-panel-auto" data-panel="auto" aria-labelledby="st-tab-auto" hidden></div>
       </div>
       <div id="settings-error" class="new-error" role="alert" hidden></div>
       <div class="modal-actions">

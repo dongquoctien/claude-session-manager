@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('csmDesktop', {
     onTheme: (fn) => { ipcRenderer.on('widget:theme', () => fn()); },
     // the button's menu / the reminder: Today's plan
     onPlan: (fn) => { ipcRenderer.on('widget:plan', () => fn()); },
+    // the button's menu: Auto…
+    onAuto: (fn) => { ipcRenderer.on('widget:auto', () => fn()); },
     // a GitHub notification / the menu: the activity popup (at one event), or its settings
     onActivity: (fn) => { ipcRenderer.on('widget:activity', (_e, d) => fn(d && typeof d === 'object' ? d : {})); },
     // the button's menu: "New session…" / a routine with no session yet

@@ -20,6 +20,7 @@ export const GH_KINDS = [
   ['jiraAsk', 'Someone asks me something'],
   ['qaPass', 'QA passes'],
   ['jiraMention', 'Someone mentions me, nothing asked'],
+  ['auto', 'Auto: a ticket waits for me, a round starts'],
 ];
 /** The Jira comment kinds of GH_KINDS (their own heading in Notify me). */
 export const JIRA_TOAST_KINDS = ['qaFail', 'jiraAsk', 'qaPass', 'jiraMention'];
@@ -103,6 +104,13 @@ export function ghToastText(e) {
       sub = clip(task, 80);
       button = isJiraUrl(e.url) ? { label: 'Open in Jira', url: e.url } : null;
       break;
+    case 'auto':
+      // Auto (today's tickets in background sessions): waits / round / done.
+      title = clip(e.text || `Auto · ${e.key || ''}`, 120);
+      body = e.what === 'waiting' ? 'Open its tab in the csm-auto window to answer.' : '';
+      sub = 'Auto';
+      button = null;
+      break;
     case 'reset':
       // A reset of an environment's branch took the ticket out of it.
       title = `${e.base} was reset: ${e.key || 'a ticket of yours'} was taken out`;
@@ -143,7 +151,7 @@ export function ghBreakdown(list) {
     answer: ['review to answer', 'reviews to answer'], reset: ['ticket taken out by a reset', 'tickets taken out by a reset'], comment: ['comment', 'comments'], approve: ['approval', 'approvals'],
     merge: ['merged', 'merged'], resolve: ['comment of yours resolved', 'comments of yours resolved'], reply: ['reply', 'replies'],
     reviewedMerge: ['PR you reviewed merged', 'PRs you reviewed merged'],
-    qaPass: ['QA pass', 'QA passes'], jiraMention: ['mention', 'mentions'],
+    qaPass: ['QA pass', 'QA passes'], jiraMention: ['mention', 'mentions'], auto: ['Auto update', 'Auto updates'],
   };
   const c = new Map();
   for (const e of list) {
