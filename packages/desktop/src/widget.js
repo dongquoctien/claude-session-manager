@@ -581,7 +581,7 @@ export function createWidget(opts) {
 
     // Auto: today's tickets in background sessions, and how many need the user.
     const autoTickets = autoInfo && Array.isArray(autoInfo.tickets) ? autoInfo.tickets : [];
-    const autoWait = autoTickets.filter((t) => ['waiting', 'idle', 'ended', 'failed'].includes(t.state)).length;
+    const autoWait = autoTickets.filter((t) => ['waiting', 'idle', 'ended', 'failed', 'paused'].includes(t.state)).length;
     const autoItem = autoTickets.length ? {
       label: `Auto (${autoTickets.length} ticket${autoTickets.length === 1 ? '' : 's'}${autoWait ? ` · ${autoWait} need${autoWait === 1 ? 's' : ''} you` : ''}${autoInfo.on ? '' : ' · off'})…`,
       click: openAuto,

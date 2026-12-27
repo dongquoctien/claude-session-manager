@@ -17,6 +17,7 @@ const STATE = {
   stopped: ['Stopped', 'dim'],
   failed: ['Failed', 'err'],
   ended: ['Session ended — look at its tab', 'warn'],
+  paused: ['Paused', 'warn'],
 };
 const STEP = { investigate: 'Investigating', implement: 'Code and DEV', qa: 'QA round', review: 'Review round', queued: '', stopped: '' };
 
@@ -53,7 +54,7 @@ export function createAuto(ctx) {
   function paintButton() {
     const show = !!(info && (info.ready || info.tickets.length));
     $btn.hidden = !show;
-    const waiting = info ? info.tickets.filter((t) => t.state === 'waiting' || t.state === 'idle' || t.state === 'ended' || t.state === 'failed').length : 0;
+    const waiting = info ? info.tickets.filter((t) => ['waiting', 'idle', 'ended', 'failed', 'paused'].includes(t.state)).length : 0;
     $n.hidden = !waiting;
     $n.textContent = String(waiting);
     $btn.classList.toggle('on', !!(info && info.on));
@@ -105,6 +106,9 @@ export function createAuto(ctx) {
   }
 
   function paint() {
+    // The popup is rebuilt every few seconds: what is being typed in "Add a ticket" stays.
+    const was = $modal.querySelector('.au-form input');
+    const kept = was ? { value: was.value, focus: document.activeElement === was, a: was.selectionStart, b: was.selectionEnd, mode: ($modal.querySelector('.au-form select') || {}).value } : null;
     const head = el('div', 'pl-head');
     head.append(icon('bot', 'modal-icon'), el('h2', null, 'Auto'));
     if (info) head.append(el('span', 'pl-date', info.tickets.length ? `${info.tickets.length} ticket${info.tickets.length === 1 ? '' : 's'}` : ''));
@@ -145,7 +149,7 @@ export function createAuto(ctx) {
       if (!info.ready) body.append(el('p', 'au-warn-line', 'Set the task command in Task settings › Tasks first: Auto runs it with --auto.'));
       if (info.error && info.error.text) body.append(el('p', 'au-err-line', `Last error: ${info.error.key ? `${info.error.key}: ` : ''}${info.error.text}`));
       const lane = el('div', 'au-lanes');
-      const prep = info.tickets.filter((t) => t.step === 'investigate' && ['working', 'waiting', 'idle'].includes(t.state)).length;
+      const prep = info.tickets.filter((t) => t.step === 'investigate' && ['working', 'waiting', 'idle', 'paused'].includes(t.state)).length;
       lane.append(icon('layers'), el('span', null, `DEV lane: ${info.devLane || 'free'} · preparing: ${prep}`));
       body.append(lane);
       if (!info.tickets.length) {
@@ -165,6 +169,13 @@ export function createAuto(ctx) {
     set.addEventListener('click', () => { close(); ctx.openSettings('auto'); });
     foot.append(set);
     $modal.replaceChildren(head, body, foot);
+    const now = $modal.querySelector('.au-form input');
+    if (kept && now) {
+      now.value = kept.value;
+      const sel = $modal.querySelector('.au-form select');
+      if (sel && kept.mode) sel.value = kept.mode;
+      if (kept.focus) { now.focus(); try { now.setSelectionRange(kept.a, kept.b); } catch { /* fine */ } }
+    }
   }
 
   function row(t) {
@@ -201,7 +212,7 @@ export function createAuto(ctx) {
       acts.append(btn('btn-primary', 'play', label, `Send ${what} now${t.start === 'implement' ? ' — the DEV lane takes one ticket at a time' : ''}`, () => post('/api/auto/start', { key: t.key }, t.key)));
     }
     if (t.sessionId) acts.append(btn('btn-ghost', 'app-window', 'Open', 'Its tab in the csm-auto window (claude attach)', () => post('/api/auto/tab', { key: t.key }, t.key)));
-    if (['working', 'waiting', 'idle'].includes(t.state)) acts.append(btn('btn-ghost', 'ban', 'Stop', 'Stop its session (the conversation is kept)', () => post('/api/auto/stop', { key: t.key }, t.key)));
+    if (['working', 'waiting', 'idle', 'paused'].includes(t.state)) acts.append(btn('btn-ghost', 'ban', 'Stop', 'Stop its session (the conversation is kept)', () => post('/api/auto/stop', { key: t.key }, t.key)));
     acts.append(btn('btn-ghost au-x', 'x', null, 'Take it off today\'s Auto list', async () => {
       if (t.sessionId && ['working', 'waiting'].includes(t.state) && !window.confirm(`${t.key} is ${t.state}. Stop its session and take it off the list?`)) return;
       await post('/api/auto/edit', { remove: [t.key] }, t.key);
@@ -244,7 +255,11 @@ export function createAuto(ctx) {
       if (!key) return;
       const r = await post('/api/auto/edit', { add: [{ key, mode: mode.value }] }, key);
       if (r && !r.tickets.some((t) => t.key === key)) toast(`${key} is not a key of your projects (Task settings › Tasks) or the list is full (${info.max}).`, 'warn');
-      else inp.value = '';
+      else {
+        // the popup was painted again meanwhile (it keeps what was typed): clear the box shown now
+        const shown = $modal.querySelector('.au-form input');
+        for (const x of new Set([inp, shown])) if (x) x.value = '';
+      }
     });
     box.append(f);
     return box;

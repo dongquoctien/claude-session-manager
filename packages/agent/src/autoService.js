@@ -23,9 +23,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import {
   readDay, updateDay, ticketDoc, writeTicket, removeTicket, stepCommand, autoName, autoDir, readResults, lastResult,
-  AUTO_MAX_TICKETS, AUTO_MODES, AUTO_MIN_VERSION, claudeStatus, liveSessionMap, launchEnv, findWindowsTerminal, wtEscape,
+  AUTO_MAX_TICKETS, AUTO_MODES, AUTO_MIN_VERSION, AUTO_IDS, claudeStatus, liveSessionMap, launchEnv, findWindowsTerminal, wtEscape,
+  writeLocked, removeLocked, ticketFile, hookArgs,
 } from '@csm/core';
 
 const GUARD_SRC = fileURLToPath(new URL('../../core/src/autoGuard.js', import.meta.url));
@@ -33,6 +35,61 @@ export const AUTO_WINDOW = 'csm-auto';
 const USED_MS = 10 * 60_000;
 const TAB_AGAIN_MS = 15 * 60_000;
 const TICK_MS = 15_000;
+const IDLE_TELL_MS = 90_000;
+const LOCK_STALE_MS = 60_000;
+const PHASES = ['investigate', 'implement', 'qa', 'review'];
+/** Guards of other versions are kept this long: a session started with one goes on using it. */
+const OLD_GUARD_MS = 2 * 24 * 3600_000;
+const GUARD_NAME = /^guard(-[0-9a-f]{12})?\.mjs$/;
+/** Tools the guard is asked about. */
+export const GUARD_MATCHER = '^(Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Grep)$|^mcp__';
+const sha256 = (b) => createHash('sha256').update(b).digest('hex');
+
+/**
+ * The guard an Auto settings file runs, if it is one csm writes: exactly one
+ * PreToolUse hook (nothing else in the file — `disableAllHooks`, permissions
+ * or a second hook would change what it does), through the loader, on the
+ * tools that matter, with the guard file and the SHA-256 its loader checks.
+ * @returns {{ file: string, sum: string }|null}
+ */
+export function guardOfConf(text, dir) {
+  let c;
+  try { c = JSON.parse(text); } catch { return null; }
+  const keys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o) : null);
+  if (String(keys(c)) !== 'hooks' || String(keys(c.hooks)) !== 'PreToolUse') return null;
+  const list = c.hooks.PreToolUse;
+  if (!Array.isArray(list) || list.length !== 1 || !Array.isArray(list[0].hooks) || list[0].hooks.length !== 1) return null;
+  const m = String(list[0].matcher || '');
+  if (!['Bash', 'PowerShell', 'Write', 'Edit', 'mcp__'].every((w) => m.includes(w))) return null;
+  const h = list[0].hooks[0];
+  if (h.type !== 'command' || h.onFailure !== 'block' || !Array.isArray(h.args) || h.args.length !== 3 || h.args[0] !== '-e') return null;
+  const b64 = /^eval\(Buffer\.from\('([A-Za-z0-9+/=]+)','base64'\)\.toString\(\)\)$/.exec(String(h.args[1]));
+  if (!b64) return null;
+  const sum = (/"([0-9a-f]{64})"/.exec(Buffer.from(b64[1], 'base64').toString('utf8')) || [])[1];
+  const file = String(h.args[2]);
+  const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (!sum || !same(path.resolve(path.dirname(file)), path.resolve(dir)) || !GUARD_NAME.test(path.basename(file))) return null;
+  return { file, sum };
+}
+
+/** Does a file read as csm's guard (another version's too)? */
+function looksLikeGuard(text) {
+  return !!text && text.length > 20_000 && text.includes('export function decide(') && text.includes('export async function main(') && text.includes('__csmGuardDir');
+}
+
+/** The live entry of a session, by full id or by the 8-char id csm got first. */
+export function liveOf(liveMap, sid) {
+  if (!sid) return null;
+  const hit = liveMap.get(sid);
+  if (hit) return hit;
+  if (sid.length === 8) for (const [id, v] of liveMap) if (id.startsWith(sid)) return v;
+  return null;
+}
+
+/** Is a process alive? */
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === 'EPERM'); }
+}
 
 /** `backgrounded · 41fafa63 · <name>` → '41fafa63'. */
 export function parseBackgrounded(out) {
@@ -103,6 +160,7 @@ function nodeForHook() {
  * @param {Function} [deps.status]    claudeStatus (tests)
  * @param {Function} [deps.live]      live session map (tests)
  * @param {Function} [deps.trusted]   folderTrusted (tests)
+ * @param {(ms: number) => Promise<void>} [deps.sleep]
  * @param {() => number} [deps.now]
  * @param {boolean} [deps.timer=true]
  */
@@ -113,6 +171,8 @@ export function createAutoService(deps) {
   const status = deps.status || (() => claudeStatus());
   const live = deps.live || (() => liveSessionMap());
   const trusted = deps.trusted || folderTrusted;
+  const sleep = deps.sleep || ((ms) => new Promise((res) => setTimeout(res, ms)));
+  const agentPort = () => { try { return deps.agentPort ? deps.agentPort() : null; } catch { return null; } };
   /** Keys with a step being sent (no second one meanwhile). */
   const busy = new Set();
   let timer = null;
@@ -121,15 +181,41 @@ export function createAutoService(deps) {
 
   // -------------------------------------------------------------- files
 
-  /** guard.mjs, guard-config.json and auto.json, from the settings. */
+  /** What csm last wrote to its guard files (the integrity check compares). */
+  const wrote = { guard: null, cfg: null, conf: null };
+
+  /** Write a locked file only when it changed. */
+  async function put(file, text) {
+    let have = null;
+    try { have = fs.readFileSync(file, 'utf8'); } catch { /* new */ }
+    if (have !== text) await writeLocked(file, text);
+  }
+
+  /** Guards of other versions, older than OLD_GUARD_MS. */
+  async function cleanGuards(dir, keep) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      const f = path.join(dir, n);
+      if (!GUARD_NAME.test(n) || f === keep) continue;
+      try { if (now() - fs.statSync(f).mtimeMs > OLD_GUARD_MS) await removeLocked(f); } catch { /* in use, or gone */ }
+    }
+  }
+
+  /**
+   * guard-<sha>.mjs, guard-config.json and auto.json, from the settings. The
+   * guard's name carries its hash, and its loader checks it: a guard of
+   * another version (a session started before an update) stays as it was.
+   */
   async function ensureFiles(settings) {
     const dir = autoDir();
     await fsp.mkdir(path.join(dir, 'tickets'), { recursive: true });
-    const guard = path.join(dir, 'guard.mjs');
     const src = fs.readFileSync(GUARD_SRC, 'utf8');
-    let have = '';
-    try { have = fs.readFileSync(guard, 'utf8'); } catch { /* new */ }
-    if (have !== src) await fsp.writeFile(guard, src, 'utf8');
+    const sum = sha256(Buffer.from(src, 'utf8'));
+    const guard = path.join(dir, `guard-${sum.slice(0, 12)}.mjs`);
+    await put(guard, src);
+    wrote.guard = { file: guard, sum };
+    await cleanGuards(dir, guard);
     const envs = (settings.deploys && settings.deploys.envs) || [];
     const rel = settings.rules.masterBranch;
     const first = settings.rules.developBranch;
@@ -152,15 +238,64 @@ export function createAutoService(deps) {
       },
       releaseEnv: (envs.find((e) => e.branch === rel) || { name: null }).name,
       domains,
+      // csm's own agent: a session never calls it (its API changes what Auto may do)
+      agentPorts: [...new Set([4778, agentPort()].filter((p) => Number.isInteger(p) && p > 0))],
     };
-    await fsp.writeFile(path.join(dir, 'guard-config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+    const cfgText = JSON.stringify(cfg, null, 2);
+    await put(path.join(dir, 'guard-config.json'), cfgText);
+    wrote.cfg = cfgText;
     const node = nodeForHook();
     if (!node) throw Object.assign(new Error('Auto needs Node.js on this computer for its guard (node was not found on PATH).'), { code: 'NO_NODE' });
-    const hook = { type: 'command', command: node, args: [guard], timeout: 10, onFailure: 'block' };
-    const conf = { hooks: { PreToolUse: [{ matcher: '^(Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit)$|^mcp__', hooks: [hook] }] } };
+    // A loader runs the guard: a guard file that is missing, changed or broken refuses every call.
+    const hook = { type: 'command', command: node, args: hookArgs(guard, sum), timeout: 15, onFailure: 'block' };
+    const conf = { hooks: { PreToolUse: [{ matcher: GUARD_MATCHER, hooks: [hook] }] } };
     const file = path.join(dir, 'auto.json');
-    await fsp.writeFile(file, JSON.stringify(conf, null, 2), 'utf8');
+    const confText = JSON.stringify(conf, null, 2);
+    await put(file, confText);
+    wrote.conf = confText;
     return { file, cfg };
+  }
+
+  /**
+   * Were csm's guard files changed by someone else since csm wrote them?
+   * Another csm of another version may have written its own auto.json and
+   * guard: that passes when it is still one hook through the loader and the
+   * guard it names has the hash the loader checks. csm's own guard must be
+   * what csm wrote. A ticket file passes when its checklist is what the
+   * settings allow.
+   * @returns {string|null}  what was changed
+   */
+  function tampered(settings, day) {
+    const dir = autoDir();
+    const read = (f) => { try { return fs.readFileSync(path.join(dir, f), 'utf8'); } catch { return null; } };
+    const hashOf = (f) => { try { return sha256(fs.readFileSync(f)); } catch { return null; } };
+    if (wrote.guard && hashOf(wrote.guard.file) !== wrote.guard.sum) return path.basename(wrote.guard.file);
+    if (wrote.cfg) {
+      const c = read('guard-config.json');
+      let j = null;
+      try { j = JSON.parse(c); } catch { /* broken */ }
+      if (!j || j.release !== settings.rules.masterBranch || !Array.isArray(j.domains)) return 'guard-config.json';
+      const w = JSON.parse(wrote.cfg);
+      const allowed = new Set(w.domains);
+      if (j.domains.some((d) => !allowed.has(d))) return 'guard-config.json';
+      // every other field as csm wrote it (fewer domains is only stricter)
+      for (const k of Object.keys(w)) if (k !== 'domains' && JSON.stringify(j[k]) !== JSON.stringify(w[k])) return 'guard-config.json';
+    }
+    if (wrote.conf) {
+      const g = guardOfConf(read('auto.json'), dir);
+      if (!g) return 'auto.json';
+      if (hashOf(g.file) !== g.sum) return path.basename(g.file);
+      if (g.file !== (wrote.guard && wrote.guard.file) && !looksLikeGuard(read(path.basename(g.file)))) return path.basename(g.file);
+    }
+    for (const t of day.tickets) {
+      if (!docs.has(t.key)) continue;
+      let j = null;
+      try { j = JSON.parse(fs.readFileSync(ticketFile(t.key), 'utf8')); } catch { return `tickets/${t.key}.json`; }
+      // what csm wrote, or what the settings allow now (another csm may have written it)
+      const may = new Set([...(docs.get(t.key) || []), ...(t.mode === 'auto' ? AUTO_IDS.filter((id) => settings.auto.items[id]) : [])]);
+      if (!j || j.key !== t.key || !Array.isArray(j.do) || j.do.some((id) => !may.has(id))) return `tickets/${t.key}.json`;
+    }
+    return null;
   }
 
   /** The ticket's scope for the guard and the skills. */
@@ -171,8 +306,13 @@ export function createAutoService(deps) {
     return { issue: key, related: [], branches, repos };
   }
 
-  async function writeDoc(t, settings, phase, round) {
-    await writeTicket(t.key, ticketDoc({ key: t.key, mode: t.mode, phase, round: round || null, auto: settings.auto, scope: scopeOf(t.key), sessions: t.sessions || [] }));
+  /** Ticket files csm wrote in this run → their checklist (the integrity check reads those). */
+  const docs = new Map();
+
+  async function writeDoc(t, settings, phase, round, launching = null) {
+    const doc = ticketDoc({ key: t.key, mode: t.mode, phase, round: round || null, auto: settings.auto, scope: scopeOf(t.key), sessions: t.sessions || [], launching });
+    await writeTicket(t.key, doc);
+    docs.set(t.key, doc.do);
   }
 
   // -------------------------------------------------------------- state
@@ -182,17 +322,19 @@ export function createAutoService(deps) {
    * entry and the skills' result lines.
    */
   function stateOf(t, liveMap, results) {
-    const l = t.sessionId ? liveMap.get(t.sessionId) : null;
+    const l = liveOf(liveMap, t.sessionId);
     const since = t.sentAt ? Date.parse(t.sentAt) - 5000 : 0;
     const phases = t.step === 'implement' ? ['implement', 'verify', 'report', 'comment'] : t.step === 'investigate' ? ['investigate'] : [t.step];
     const res = lastResult(results, t.key, since, phases);
-    const base = { live: l ? { status: l.status || null, waitingFor: l.waitingFor || null, promptedAt: l.promptedAt || null } : null, result: res };
+    const base = { live: l ? { status: l.status || null, waitingFor: l.waitingFor || null, promptedAt: l.promptedAt || null, since: l.since || null } : null, result: res };
     if (t.step === 'queued') return { ...base, state: 'queued' };
     if (t.step === 'stopped') return { ...base, state: 'stopped' };
     if (l && l.status === 'waiting') return { ...base, state: 'waiting' };
     if (l && l.status === 'busy') return { ...base, state: 'working' };
     if (res && res.outcome === 'failed') return { ...base, state: 'failed' };
     if (res && res.outcome === 'stopped') return { ...base, state: 'stopped' };
+    // the run ended on something outside it (a held @mention, a reviewer, an STG build)
+    if (res && res.outcome === 'waiting') return { ...base, state: 'paused' };
     // The turn is over (not busy, not waiting) and the last line says done.
     if (res && res.outcome === 'done') {
       if (t.step === 'investigate') return { ...base, state: 'planned' };
@@ -204,7 +346,8 @@ export function createAutoService(deps) {
     return { ...base, state: l ? 'idle' : 'ended' };
   }
 
-  const inDevLane = (t, st) => ['implement', 'qa', 'review'].includes(t.step) && ['working', 'waiting', 'idle'].includes(st.state);
+  // A paused DEV step keeps the lane: its work on the first branch is not finished.
+  const inDevLane = (t, st) => ['implement', 'qa', 'review'].includes(t.step) && ['working', 'waiting', 'idle', 'paused'].includes(st.state);
 
   /** Everything the page shows. */
   async function info() {
@@ -251,7 +394,7 @@ export function createAutoService(deps) {
   async function edit({ add = [], remove = [], mode = null, on = null }) {
     for (const key of remove) {
       const t = readDay().tickets.find((x) => x.key === key);
-      if (t && t.sessionId && live().get(t.sessionId)) await stopSession(t).catch(() => {});
+      if (t && t.sessionId && liveOf(live(), t.sessionId)) await stopSession(t).catch(() => {});
       await removeTicket(key).catch(() => {});
     }
     const d = await updateDay((d) => {
@@ -277,15 +420,19 @@ export function createAutoService(deps) {
   }
 
   /** Learn the full id of a session just backgrounded. */
-  async function fullId(bin, id8) {
-    for (let i = 0; i < 10; i++) {
+  async function fullId(bin, id8, tries = 10) {
+    for (let i = 0; i < tries; i++) {
       for (const [id] of live()) if (id.startsWith(id8)) return id;
       const r = await run(bin, ['agents', '--json'], { timeoutMs: 20_000 });
       try {
-        const hit = JSON.parse(r.stdout).find((a) => typeof a.sessionId === 'string' && a.sessionId.startsWith(id8));
-        if (hit) return hit.sessionId;
+        const list = JSON.parse(r.stdout);
+        const arr = Array.isArray(list) ? list : Array.isArray(list && list.agents) ? list.agents : [];
+        for (const a of arr) {
+          const id = [a && a.sessionId, a && a.session_id, a && a.id].find((x) => typeof x === 'string' && x.startsWith(id8) && x.length > 8);
+          if (id) return id;
+        }
       } catch { /* try again */ }
-      await new Promise((res) => setTimeout(res, 500));
+      await sleep(500);
     }
     return null;
   }
@@ -308,7 +455,13 @@ export function createAutoService(deps) {
       if (need.error) return need;
       const command = stepCommand(settings, key, phase);
       if (!command) return { error: phase === 'qa' ? 'Set the Fix command in Task settings › Notify › Jira comments first.' : phase === 'review' ? 'Set the PR feedback command in Task settings › Next step first.' : 'Set the task command in Task settings › Tasks first.' };
-      const l = t.sessionId ? live().get(t.sessionId) : null;
+      // `--resume` needs the full id: an 8-char one (claude agents had not listed it yet) is looked up now.
+      let resumeId = t.sessionId;
+      if (resumeId && resumeId.length === 8) {
+        resumeId = await fullId(need.bin, resumeId, 3);
+        if (!resumeId) return { error: `${key}: its session ${t.sessionId} cannot be found to go on with — take it off the list and add it again.` };
+      }
+      const l = liveOf(live(), t.sessionId);
       if (l && l.status === 'busy') return { error: `${key} is working — the next step goes in when it is idle.` };
       if (l && l.status === 'waiting') return { error: `${key} waits for you in its tab.` };
       let cwd = t.cwd;
@@ -319,33 +472,37 @@ export function createAutoService(deps) {
       if (!cwd) return { error: 'No folder to start it in yet: start one task from csm first (New session).', needFolder: true };
       if (trusted(cwd) === false) return { error: `Claude Code has not been trusted in ${cwd} yet: open Claude there once and answer its question.`, needTrust: cwd };
       const { file } = await ensureFiles(settings);
-      await writeDoc(t, settings, phase, o.round);
+      // Until claude says the new id, the guard takes this ticket for a new session in this folder.
+      await writeDoc(t, settings, phase, o.round, { at: new Date(now()).toISOString(), cwd });
       if (l) await stopSession(t);
       const args = ['--bg', '--name', autoName(key), '--permission-mode', 'auto', '--settings', file,
-        ...(t.sessionId ? ['--resume', t.sessionId] : []), command];
+        ...(resumeId ? ['--resume', resumeId] : []), command];
       const r = await run(need.bin, args, { cwd, timeoutMs: 90_000 });
       const id8 = parseBackgrounded(`${r.stdout}\n${r.stderr}`);
       if (!id8) {
+        await writeDoc(t, settings, phase, o.round).catch(() => {});
         const msg = (r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-1)[0] || 'claude did not start';
         lastError = { key, at: now(), text: msg.slice(0, 200) };
         return { error: `${key}: ${msg.slice(0, 200)}` };
       }
-      const id = (await fullId(need.bin, id8)) || null;
-      const sessions = [...(t.sessions || []), ...(id ? [id] : [])];
+      // The 8-char id names the session for the guard at once (it matches as a prefix).
+      await writeDoc({ ...t, sessions: [...(t.sessions || []), id8] }, settings, phase, o.round);
+      const id = (await fullId(need.bin, id8)) || id8;
+      const sessions = [...(t.sessions || []), id];
       const sentAt = new Date(now()).toISOString();
       await updateDay((d) => {
         const x = d.tickets.find((y) => y.key === key);
         if (!x) return;
-        Object.assign(x, { step: phase, sessionId: id, sessions, cwd, sentAt, note: null });
+        Object.assign(x, { step: phase, sessionId: id, sessions, cwd, sentAt, note: null, stoppedFrom: null });
         if (o.round) {
           x.rounds = (x.rounds || 0) + 1;
-          if (o.round.sig) x.sigs = [...(x.sigs || []), o.round.sig].slice(-20);
+          const sigs = [...(o.round.sigs || []), ...(o.round.sig ? [o.round.sig] : [])];
+          if (sigs.length) x.sigs = [...new Set([...(x.sigs || []), ...sigs])].slice(-20);
         }
       });
-      // The guard finds the session by id: the ticket file names it now.
       await writeDoc({ ...t, sessions }, settings, phase, o.round);
       lastError = null;
-      if (settings.auto.showTab && id) await tab(key, { quiet: true });
+      if (settings.auto.showTab) await tab(key, { quiet: true });
       return { ok: true, key, phase, sessionId: id, command };
     } finally {
       busy.delete(key);
@@ -391,8 +548,32 @@ export function createAutoService(deps) {
     if (state === 'planned') return 'implement';
     // Stopped with a session and no phase to go back to = watching ended (done).
     if (t.step === 'stopped') return t.stoppedFrom || (t.sessionId ? null : 'investigate');
-    if (state === 'failed' || state === 'ended') return ['investigate', 'implement', 'qa', 'review'].includes(t.step) ? t.step : null;
+    // failed / ended / its skill said it stopped: that phase again
+    if (state === 'failed' || state === 'ended' || state === 'stopped' || state === 'paused') return PHASES.includes(t.step) ? t.step : null;
     return null;
+  }
+
+  /**
+   * Start a ticket now (the page's Start): what `startPhase` says; a round
+   * started by hand counts the comments there now as handled, so the same
+   * comment never starts another round by itself.
+   */
+  async function start(key) {
+    const st = await info();
+    const x = st.tickets.find((y) => y.key === key);
+    if (!x) return { error: `${key} is not in today's Auto list.`, status: 404 };
+    const phase = x.start;
+    if (!phase) return { error: `${key} has nothing to start now (${x.state}).` };
+    let round;
+    if (phase === 'qa' || phase === 'review') {
+      const t = readDay().tickets.find((y) => y.key === key);
+      const data = deps.taskData ? await deps.taskData().catch(() => null) : null;
+      const task = taskOf(data, key);
+      const sigs = task ? signatures(t, task) : [];
+      const r = task ? roundFor(t, task) : null;
+      round = { n: (t.rounds || 0) + 1, from: phase, comments: r && r.comments ? r.comments : [], sig: null, sigs };
+    }
+    return send(key, phase, { by: 'user', round });
   }
 
   function tell(key, what, text) {
@@ -411,12 +592,42 @@ export function createAutoService(deps) {
     if (ticking) return;
     ticking = true;
     try {
-      const day = readDay();
+      let day = readDay();
       if (!day.on || !day.tickets.length) return;
+      if (!holdLock()) return; // another csm on this computer runs Auto
       const settings = deps.readSettings();
       const cs = await status();
       if (!cs.features.auto) return;
-      const liveMap = live();
+      let liveMap = live();
+
+      // Someone changed the guard or a ticket's checklist: put them back and stop everything.
+      const bad = tampered(settings, day);
+      if (bad) {
+        for (const t of day.tickets) {
+          if (t.step === 'stopped' || t.step === 'queued') continue;
+          if (t.sessionId && liveOf(liveMap, t.sessionId)) await stopSession(t).catch(() => {});
+          await park(t.key, PHASES.includes(t.step) ? t.step : 'investigate', `csm's guard file ${bad} was changed while Auto ran — stopped; check what the session did, then Start`);
+        }
+        await ensureFiles(settings).catch(() => {});
+        for (const t of readDay().tickets) if (docs.has(t.key)) await writeDoc(t, settings, PHASES.includes(t.stoppedFrom) ? t.stoppedFrom : 'investigate', null).catch(() => {});
+        tell('AUTO', 'failed', `Auto stopped: ${bad} was changed by someone other than csm`);
+        return;
+      }
+
+      // An 8-char id (claude had not listed the session yet) gets its full id.
+      for (const t of day.tickets) {
+        if (!t.sessionId || t.sessionId.length !== 8) continue;
+        const full = [...liveMap.keys()].find((id) => id.startsWith(t.sessionId));
+        if (!full) continue;
+        await updateDay((d) => {
+          const x = d.tickets.find((y) => y.key === t.key);
+          if (x && x.sessionId === t.sessionId) { x.sessionId = full; x.sessions = (x.sessions || []).map((s) => (s === t.sessionId ? full : s)); }
+        });
+        const fresh = readDay().tickets.find((y) => y.key === t.key);
+        if (fresh && docs.has(t.key)) await writeDoc(fresh, settings, PHASES.includes(fresh.step) ? fresh.step : 'investigate', null).catch(() => {});
+      }
+      day = readDay();
+      liveMap = live();
       const results = readResults();
       const list = day.tickets.map((t) => ({ t, st: stateOf(t, liveMap, results) }));
       const used = (st) => settings.auto.waitWhileUsed && st.live && st.live.promptedAt && now() - Number(st.live.promptedAt) < USED_MS;
@@ -428,6 +639,27 @@ export function createAutoService(deps) {
         if (now() - last > TAB_AGAIN_MS) {
           await tab(t.key, { quiet: true });
           tell(t.key, 'waiting', `${t.key} waits for you${st.live && st.live.waitingFor ? ` (${st.live.waitingFor})` : ''}`);
+        }
+      }
+      // A turn that ended with no result line (a question asked as text?), a
+      // session that is gone, a step that failed: told once per step sent.
+      for (const { t, st } of list) {
+        const since = st.live && st.live.since ? Number(st.live.since) : (t.sentAt ? Date.parse(t.sentAt) : 0);
+        const what = st.state === 'idle' && now() - since > IDLE_TELL_MS ? 'idle'
+          : st.state === 'ended' ? 'ended' : st.state === 'failed' ? 'failed' : st.state === 'paused' ? 'paused' : null;
+        if (!what || !t.sentAt) continue;
+        const mark = `${what}:${t.sentAt}`;
+        if ((t.told || []).includes(mark)) continue;
+        await updateDay((d) => { const x = d.tickets.find((y) => y.key === t.key); if (x) x.told = [...(x.told || []), mark].slice(-10); });
+        if (what === 'idle') {
+          await tab(t.key, { quiet: true });
+          tell(t.key, 'waiting', `${t.key} stopped without saying it is done — it may be asking you something in its tab`);
+        } else if (what === 'paused') {
+          tell(t.key, 'waiting', `${t.key} paused: ${(st.result && st.result.note) || 'it waits for something outside it'}`);
+        } else if (what === 'ended') {
+          tell(t.key, 'failed', `${t.key}: its session ended without a result — Start sends that step again`);
+        } else {
+          tell(t.key, 'failed', `${t.key}: ${(st.result && st.result.note) || 'the step failed'}`);
         }
       }
 
@@ -445,7 +677,7 @@ export function createAutoService(deps) {
           const data = deps.taskData ? await deps.taskData().catch(() => null) : null;
           for (const { t, st } of list) {
             if (st.state !== 'watching' || used(st) || !data) continue;
-            const task = data.tasks && data.tasks[t.key];
+            const task = taskOf(data, t.key);
             const r = roundFor(t, task);
             if (!r) continue;
             if (r.finished) {
@@ -493,6 +725,48 @@ export function createAutoService(deps) {
     }
   }
 
+  /** The task a ticket belongs to: its own, or the one a sub-task rolls up into. */
+  function taskOf(data, key) {
+    if (!data || !data.tasks) return null;
+    if (data.tasks[key]) return data.tasks[key];
+    const rk = data.rollup && data.rollup[key];
+    if (rk && data.tasks[rk]) return data.tasks[rk];
+    return Object.values(data.tasks).find((x) => Array.isArray(x.keys) && x.keys.includes(key)) || null;
+  }
+
+  /**
+   * What the review comments of a task's open PRs are now: the newest
+   * blocking comment (a review with a summary, an unresolved thread or a
+   * reply in one) and how many block. A new thread with no summary changes it.
+   */
+  function reviewSig(key, task) {
+    const open = (task.prs || []).filter((x) => x.state === 'OPEN');
+    let last = 0;
+    let count = 0;
+    for (const pr of open) {
+      for (const c of pr.toAnswer || []) last = Math.max(last, c.at || 0);
+      count += pr.unresolved || 0;
+      for (const it of pr.discussion || []) {
+        const parts = [it, ...(it.threads || [])];
+        for (const x of parts) {
+          if (x.st !== 'blk') continue;
+          last = Math.max(last, x.at || 0, (x.reply && x.reply.at) || 0);
+        }
+      }
+    }
+    return last || count ? `review:${key}:${last}:${count}` : null;
+  }
+
+  /** Every round signature a task's comments give now (a round started by hand marks them handled). */
+  function signatures(t, task) {
+    const items = ((task.progress || {}).items) || [];
+    const out = [];
+    for (const i of items) if (i.id === 'qaFix' && i.commentId) out.push(`qa:${t.key}:${i.commentId}`);
+    const r = reviewSig(t.key, task);
+    if (r) out.push(r);
+    return out;
+  }
+
   /**
    * The round a watched ticket needs now, or that watching is over.
    * @returns {{ phase: 'qa'|'review', comments: string[], sig: string }|{ finished: string }|null}
@@ -510,12 +784,23 @@ export function createAutoService(deps) {
       if (!(t.sigs || []).includes(sig)) return { phase: 'qa', comments: [String(qa.commentId)], sig };
     }
     if (items.some((i) => i.id === 'feedback')) {
-      const open = (task.prs || []).filter((x) => x.state === 'OPEN');
-      const lastAt = Math.max(0, ...open.flatMap((x) => (x.toAnswer || []).map((c) => c.at || 0)));
-      const sig = `review:${t.key}:${lastAt}`;
-      if (lastAt && !(t.sigs || []).includes(sig)) return { phase: 'review', comments: [], sig };
+      const sig = reviewSig(t.key, task);
+      if (sig && !(t.sigs || []).includes(sig)) return { phase: 'review', comments: [], sig };
     }
     return null;
+  }
+
+  /** Only one csm on this computer moves Auto along (the app and a dev agent could both run). */
+  function holdLock() {
+    const file = path.join(autoDir(), 'agent.lock');
+    let cur = null;
+    try { cur = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none */ }
+    if (cur && cur.pid !== process.pid && pidAlive(cur.pid) && now() - Number(cur.at || 0) < LOCK_STALE_MS) return false;
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: now() }));
+    } catch { /* best effort */ }
+    return true;
   }
 
   function arm() {
@@ -526,7 +811,7 @@ export function createAutoService(deps) {
   if (readDay().on) arm();
 
   return {
-    info, edit, send, stop, tab, tick, ensureFiles, stateOf, roundFor,
+    info, edit, send, start, stop, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
     close() { if (timer) clearInterval(timer); timer = null; },
   };
 }

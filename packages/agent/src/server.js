@@ -170,6 +170,8 @@ export function createServer(opts = {}) {
   let lastTasks = { at: 0, data: null };
   const auto = createAutoService({
     readSettings,
+    // the port this agent answers on (a session must never call it)
+    agentPort: () => { const ad = server.address(); return ad && typeof ad === 'object' ? ad.port : null; },
     getSessions: () => getSessions(),
     taskService,
     activity,
@@ -220,14 +222,8 @@ export function createServer(opts = {}) {
     if (url.pathname === '/api/auto/start') {
       // Start (or send the next step to) one ticket now: investigate when it
       // has not started, implement once it is planned. Rounds start by themselves.
-      const info = await auto.info();
-      const t = info.tickets.find((x) => x.key === key);
-      if (!t) return send(res, 404, { error: `${key} is not in today's Auto list.` });
-      const phase = t.start;
-      if (!phase) return send(res, 409, { error: `${key} has nothing to start now (${t.state}).` });
-      const round = phase === 'qa' || phase === 'review' ? { n: (t.rounds || 0) + 1, from: phase, comments: [], sig: null } : undefined;
-      const r = await auto.send(key, phase, { by: 'user', round });
-      return send(res, r.error ? 409 : 200, r);
+      const r = await auto.start(key);
+      return send(res, r.error ? (r.status || 409) : 200, r);
     }
     if (url.pathname === '/api/auto/stop') {
       const r = await auto.stop(key);

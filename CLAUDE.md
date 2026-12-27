@@ -478,7 +478,10 @@ command is always built from the settings (`stepCommand`: the task /
 Fix / PR feedback command + ` --auto [--phase=…]`). claude runs as
 `claude --bg --permission-mode auto --settings <csm-auto/auto.json>`
 (never `--dangerously-skip-permissions`), spawned without a shell. A tab
-only ever runs `claude attach <id8>` of a session csm started.
+only ever runs `claude attach <id8>` of a session csm started. Any local
+process can read the token from `/` (index.html), so an Auto session must
+not reach this agent at all: its guard denies URLs to the agent's port
+(`agentPorts` in guard-config, the running port + 4778).
 Setup: `/api/setup/preview` / `apply` take a pack (≤ 8 MB) checked by
 `checkPack` (pack names / relative paths only, no `..`, ≤ 2 MB a file);
 nothing is written by `preview`; `apply` writes the team's settings
@@ -1497,7 +1500,12 @@ leaves out. Off by default (no tickets); a new computer starts at
   `backgrounded · <id8> · <name>`; `--session-id` is ignored with
   `--resume`), so the ticket file lists every id (`sessions`) and the
   guard finds the ticket by any of them. Full id: the live registry, else
-  `claude agents --json`.
+  `claude agents --json`. Not found yet → the 8-char id is kept (the
+  guard matches it as a prefix; the next tick swaps in the full one), and
+  a resume with no full id is refused (a bare `--resume <id8>` would start a
+  fresh conversation). While claude starts, the ticket file carries
+  `launching {at, cwd}`: the guard takes the one ticket launching in that
+  folder in the last 2 minutes for a session it does not know yet.
 - **Background sessions are in `~/.claude/sessions`** (`kind: "bg"`,
   `nameSource: "peer"`, plus a `<pid>.<hash>.key` file — never read
   those). Waiting = registry `status: waiting`.
@@ -1506,18 +1514,98 @@ leaves out. Off by default (no tickets); a new computer starts at
   result): a `qaFix` progress item with a new comment id → QA round; a
   `feedback` item with a newer `toAnswer` → review round (signatures kept
   in `day.json` `sigs`, never twice); ≤ `maxRounds`, then "over to you".
-  Done / PROD / approved with nothing to answer → stops watching.
-- **The guard** (`autoGuard.js`, copied to `csm-auto/guard.mjs`, Node
-  built-ins only, a PreToolUse hook on Bash / PowerShell / Write / Edit /
-  mcp__, `onFailure: block`) only answers **deny** or **ask**, never allow:
-  release branch push / merge / deploy, force-push, deleting, another
-  ticket's issue / branch, claude.ai connectors, links outside the allowed
-  domains, writes to csm's own files → deny; a push during a round
-  (the "hard lock"), merging without the ticked item, creating a Jira issue
-  → ask. **A hook "ask" stops a `--bg` session** at `waiting` /
-  `permission prompt` (verified) — csm then opens its tab (`wt -w csm-auto
-  new-tab … claude attach <id8>`, once per 15 min) and tells (activity kind
-  `auto`). Needs `node` on PATH (NO_NODE otherwise).
+  A review signature (`reviewSig`) = the newest blocking comment of
+  `toAnswer` **and** `discussion` (an inline thread with no review summary
+  is not in `toAnswer`) + the unresolved count; the task is found through
+  `rollup` / `keys` (`taskOf`), so a sub-task's ticket finds its PRs. A
+  round started by hand records the current signatures, so it is not sent
+  again by itself. Done / PROD / approved with nothing to answer → stops
+  watching.
+- **Nothing stays silent:** a session idle > 90s with no result line (it
+  may be asking something in its tab), a session gone, a failed run, a
+  result `waiting` (**Paused**: waits on something outside it; keeps the
+  DEV lane) → told once per step (`told`), Start offers that phase again.
+- **The guard** (`autoGuard.js`, copied to `csm-auto/guard-<sha12>.mjs`,
+  Node built-ins only, a PreToolUse hook on Bash / PowerShell / Write /
+  Edit / MultiEdit / NotebookEdit / Read / Grep / mcp__, `onFailure:
+  block`) only answers **deny** or **ask**, never allow: release branch
+  push / merge / deploy, force-push, deleting, another ticket's issue /
+  branch, claude.ai connectors, links outside the allowed domains, writes
+  to csm's / Claude Code's own files, reading their secrets (also through
+  the Read / Grep tools) → deny; a push during a round (the "hard lock"),
+  merging without the ticked item, creating a Jira issue, writing
+  `.git/config` / hooks → ask. **A hook "ask" stops a `--bg` session** at
+  `waiting` / `permission prompt` (verified) — csm then opens its tab
+  (`wt -w csm-auto new-tab … claude attach <id8>`, once per 15 min) and
+  tells (activity kind `auto`). Needs `node` on PATH (NO_NODE otherwise).
+  - **It reads the shell, not the text** (`parseShell`: quotes, `\` /
+    backtick / `^` escapes, `$'…'` ANSI-C quoting, `#` comments, brace
+    expansion `{a,b}`, globs, `$()`, redirections, heredocs, PowerShell
+    here-strings, `; & && || | ( ) { }`). Variables set earlier in the line
+    and `${X:-default}` are filled in (`expand`, `resolveWord`); `$(echo
+    …)` / `$(cat <<EOF …)` too. Three independent reviews found ~150
+    ways round earlier versions (`GIT_TRACE=1 git push`, `g\it push`,
+    `git push origin {main,}`, `$'\x6dain'`, `c="git push …"; $c`, `echo …
+    | bash`, `git rebase -x`, `GIT_CONFIG_*`, `-c core.fsmonitor=…`,
+    PowerShell `& (…)`, NTFS `::$DATA` / trailing dots / 8.3 names, `gh
+    api -X=DELETE`, GraphQL mutations, `--body-file`, `www.` links;
+    then PowerShell `git push origin ('main')` / `a,main` / typographic
+    quotes, `cmd /cgit …`, `powershell /e`, `bash -c -- …`, `bash
+    <(…)`, `/dev/stdin`, `<<E"O"F`, `((x<<y))` read as a heredoc, `git
+    push --repo=URL` / `host:x.git` / `ext::`, `--git-dir`, `send-pack`,
+    `\\localhost\c$\…`, `Documents and Settings`, `FileSystem::`, a
+    junction to the config folder, `cp x ~/.claude`, `node --eval=`,
+    `python -Ic`, octal / `chr()` spellings, `sed s///e`, a `#` comment
+    in GraphQL, `&#58;` in a link, `https://evil#@github.com`, …); each
+    is a test (`core/test/autoGuard.test.js`). Paths are followed through
+    links (`realish`: fs.realpath of the longest part that exists), and
+    Claude's folder itself is never a destination nor the target of a link /
+    drive / mount. **csm's own agent is never called** (its API can change
+    what Auto may do, and `/` hands any local process the token): URLs to
+    `agentPorts` (guard-config, 4778 + the running agent's port) are
+    denied in commands, code and MCP tools. Wrappers that run another
+    command line (`bash -c`, `cmd /c`, `wsl`, `env -S`, `npx -c`,
+    `powershell -Command` / `-EncodedCommand`, `eval`, `iex`, `xargs`…)
+    and scripts the session wrote are read too; code runners (`python -c`,
+    `node -e`) ask when their code pushes, calls gh, or decodes something
+    and runs it. What it cannot read (a program, branch or code built at
+    run time, an unknown git / gh subcommand = maybe an alias, code piped
+    into a shell) → ask, never pass; a path it can only partly read that
+    may be one of csm's → ask. An implicit destination asks git
+    (`@{push}`, the branch checked out); `gh pr merge` asks gh for the base.
+  - **Everyday work is not stopped** (also tests): worktrees under
+    `<repo>/.claude/worktree(s)`, `projects/*/memory`, reading csm-auto's
+    ticket file, appending results with `>>`, annotations / GraphQL
+    directives / e-mail addresses are no @mention, messages (`-m`,
+    `--message=`, `--body`) are not paths, calls to this computer
+    (`localhost:8080`), a repo's own scripts' HTTP calls (only inline code
+    is judged), `node --check`, gradlew's `eval set -- $JAVA_OPTS` (in a
+    script, unknown values are the environment's: asked only when that code
+    or the command line reads as risky). A variable holding something
+    unknown is unknown, not "any file". Replayed on 8,400 real commands of
+    this computer's transcripts: the denies left are things Auto must not do
+    (gh auth switch, `--delete-branch`, reading `~/.claude/sessions`).
+  - **A loader runs it** (`hookArgs(file, sha256)`: `node -e
+    eval(<base64>) guard-<sha12>.mjs`): it reads the file, checks its
+    SHA-256 and imports exactly those bytes (a `data:` URL). A guard file
+    that is missing, changed by one byte, emptied or broken answers deny
+    for every call instead of passing silently. The name carries the hash,
+    so an update never changes the guard a running session uses; other
+    versions' guards are removed after 2 days. Verified with Claude Code
+    2.1.358 in a throwaway repo (fake config folder): push denied, `git
+    status` ran, Read of a fake `.credentials.json` denied, `curl
+    127.0.0.1:4778` denied, a guard changed by one byte blocked `git
+    status`.
+  - **csm's files are read-only on disk** (`writeLocked`) and checked
+    every tick (`tampered`): csm's guard by its hash; auto.json must be
+    exactly one hook through the loader (`guardOfConf`: no
+    `disableAllHooks`, permissions or second hook, the matcher still
+    covers Bash / PowerShell / Write / Edit / mcp__) naming a guard whose
+    hash its loader checks; guard-config.json (every field as written; the
+    domains may only shrink); a ticket whose `do` grew →
+    every Auto session stopped, tickets parked, files written again, one
+    event. Only one csm agent moves Auto (`csm-auto/agent.lock`, pid +
+    time, stale after 60s).
 - **A step that cannot be sent parks the ticket** (`stopped` +
   `stoppedFrom` + the reason): retrying every 15s repeated the same error.
   Start sends that phase again (`startPhase`).
@@ -1545,14 +1633,16 @@ settings › App › Run setup….
   (unticked by default)** — offered to the recipient as a choice, never
   applied by itself.
 - **Secret-looking files never travel** (`looksSecret`: .env, keys,
-  tokens, cookies, login states…): left out of an export (listed in the
+  tokens, cookies, login states, auth.json / `.auth/`, `.mcp.json`,
+  `.har`, `.pgpass`, `application-*.yml`, keystores, `.aws/` / `.ssh/`…): left out of an export (listed in the
   toast), dropped from a hand-made pack, ignored when comparing a skill, and
   the recipient's own ones are kept when a skill is replaced.
 - **A skill that differs is moved to `~/.claude/csm-skill-backups/<time>/`**
   — outside `skills/`, or Claude Code would load the backup as a second
-  skill of the same name.
+  skill of the same name. A skill named twice in a pack is installed once.
 - The Jira site moves only while no token is stored (the token is only
-  ever sent to the site it was saved for).
+  ever sent to the site it was saved for) — also when a token was saved
+  with no site yet.
 
 ## Where a task is (`core/progress.js`, `ui/public/progress.js`)
 

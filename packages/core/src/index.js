@@ -108,6 +108,7 @@ export {
 } from './claudeCli.js';
 export {
   AUTO_GROUPS, AUTO_IDS, AUTO_PRESETS, PRESET_NAMES, AUTO_MAX_TICKETS, AUTO_MODES, presetOf, normalizeAuto, defaultAuto,
-  autoDir, ticketFile, resultsFile, readDay, updateDay, ticketDoc, writeTicket, removeTicket, stepCommand, autoName,
+  autoDir, ticketFile, resultsFile, readDay, updateDay, ticketDoc, writeTicket, writeLocked, removeLocked, removeTicket, stepCommand, autoName,
   readResults, lastResult, inMentionHours, localDay,
 } from './auto.js';
+export { hookArgs } from './autoGuard.js';

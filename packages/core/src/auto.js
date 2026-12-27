@@ -176,6 +176,7 @@ export function localDay(ms = Date.now()) {
  * @property {number} [rounds]           fix rounds done (QA + review)
  * @property {string|null} [tabAt]       when an attach tab was last opened
  * @property {string[]} [sigs]           rounds already started (a QA comment, a review's newest comment)
+ * @property {string[]} [told]           events already sent for a step
  * @property {string|null} [note]
  */
 
@@ -188,13 +189,15 @@ export function normalizeDay(raw, today = localDay()) {
   const out = { date: today, on: r.on === true && r.date === today, tickets: /** @type {AutoTicket[]} */ ([]) };
   for (const t of Array.isArray(r.tickets) ? r.tickets : []) {
     if (!t || !KEY_RE.test(t.key) || out.tickets.some((x) => x.key === t.key)) continue;
-    const ids = (Array.isArray(t.sessions) ? t.sessions : []).filter((s) => /^[0-9a-f-]{36}$/i.test(s)).slice(-20);
+    // a full id, or the 8-char one claude prints before it lists the session
+    const idOk = (s) => typeof s === 'string' && (/^[0-9a-f-]{36}$/i.test(s) || /^[0-9a-f]{8}$/i.test(s));
+    const ids = (Array.isArray(t.sessions) ? t.sessions : []).filter(idOk).slice(-20);
     out.tickets.push({
       key: t.key,
       mode: AUTO_MODES.includes(t.mode) ? t.mode : 'auto',
       addedAt: typeof t.addedAt === 'string' ? t.addedAt : new Date().toISOString(),
       step: ['queued', 'stopped', ...PHASES].includes(t.step) ? t.step : 'queued',
-      sessionId: typeof t.sessionId === 'string' && /^[0-9a-f-]{36}$/i.test(t.sessionId) ? t.sessionId : null,
+      sessionId: idOk(t.sessionId) ? t.sessionId : null,
       sessions: ids,
       cwd: typeof t.cwd === 'string' ? t.cwd : null,
       sentAt: typeof t.sentAt === 'string' ? t.sentAt : null,
@@ -203,6 +206,8 @@ export function normalizeDay(raw, today = localDay()) {
       sigs: (Array.isArray(t.sigs) ? t.sigs : []).filter((x) => typeof x === 'string' && x.length <= 120).slice(-20),
       note: typeof t.note === 'string' ? t.note.slice(0, 200) : null,
       stoppedFrom: ['investigate', 'implement', 'qa', 'review'].includes(t.stoppedFrom) ? t.stoppedFrom : null,
+      // what was already told about a step (`<what>:<sentAt>`), so it is told once
+      told: (Array.isArray(t.told) ? t.told : []).filter((x) => typeof x === 'string' && x.length <= 80).slice(-10),
     });
     if (out.tickets.length >= AUTO_MAX_TICKETS) break;
   }
@@ -251,22 +256,45 @@ export function ticketDoc(o) {
     mentionHours: o.auto.mentionHours ? { days: [1, 2, 3, 4, 5], from: '09:00', to: '18:00' } : null,
     scope: o.scope,
     sessions: o.sessions.slice(-20),
+    // Being started in this folder, its id not known yet: the guard takes
+    // this ticket for a new session there (one at a time, < 2 min).
+    launching: o.launching || null,
     updatedAt: new Date().toISOString(),
   };
 }
 
+/**
+ * Write a file csm keeps READ-ONLY (the guard, its config, the ticket
+ * files): a session that tries to change one with a plain write fails even
+ * where the guard could not read its command. csm lifts the flag, writes
+ * (tmp + rename) and sets it again.
+ * @param {string} file @param {string} text
+ */
+export async function writeLocked(file, text) {
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  try { await fsp.chmod(file, 0o644); } catch { /* new */ }
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fsp.writeFile(tmp, text, 'utf8');
+  await fsp.rename(tmp, file);
+  try { await fsp.chmod(file, 0o444); } catch { /* best effort */ }
+}
+
+/** @param {string} file */
+export async function removeLocked(file) {
+  try { await fsp.chmod(file, 0o644); } catch { /* gone */ }
+  await fsp.rm(file, { force: true });
+}
+
 /** @param {string} key @param {Object} doc */
 export async function writeTicket(key, doc) {
-  const file = ticketFile(key);
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(doc, null, 2), 'utf8');
-  await fsp.rename(tmp, file);
+  const text = JSON.stringify(doc, null, 2);
+  await writeLocked(ticketFile(key), text);
+  return text;
 }
 
 /** @param {string} key */
 export async function removeTicket(key) {
-  await fsp.rm(ticketFile(key), { force: true });
+  await removeLocked(ticketFile(key));
 }
 
 /**

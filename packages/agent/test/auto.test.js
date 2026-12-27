@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { createAutoService, parseBackgrounded, folderTrusted } from '../src/autoService.js';
+import crypto from 'node:crypto';
+import { createAutoService, parseBackgrounded, folderTrusted, guardOfConf, GUARD_MATCHER } from '../src/autoService.js';
 import { normalizeSettings, readDay, ticketFile, resultsFile, autoDir, AUTO_PRESETS } from '../../core/src/index.js';
 import { itemsOf as items } from '../../core/src/auto.js';
 
@@ -22,6 +23,12 @@ after(() => {
 });
 
 const ID = (n) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
+/** The guard file csm wrote (its name carries its hash). */
+const guardFile = () => {
+  const names = fs.readdirSync(autoDir()).filter((n) => /^guard-[0-9a-f]{12}\.mjs$/.test(n));
+  assert.equal(names.length, 1, 'one guard file');
+  return path.join(autoDir(), names[0]);
+};
 
 function harness(o = {}) {
   const settings = normalizeSettings({
@@ -38,7 +45,8 @@ function harness(o = {}) {
     if (args[0] === '--bg') {
       n++;
       const id = ID(n);
-      liveMap.set(id, { status: 'busy' });
+      if (o.onBg) o.onBg(args);
+      if (!o.unlisted) liveMap.set(id, { status: 'busy' });
       return { code: 0, stdout: `backgrounded · ${id.slice(0, 8)} · x\n`, stderr: '' };
     }
     if (args[0] === 'stop') { for (const [k] of liveMap) if (k.startsWith(args[1])) liveMap.delete(k); return { code: 0, stdout: `stopped ${args[1]}`, stderr: '' }; }
@@ -56,6 +64,7 @@ function harness(o = {}) {
     status: async () => o.status || { state: 'ok', bin: 'C:\\claude.exe', shim: false, version: '2.1.358', features: { auto: true } },
     live: () => liveMap,
     trusted: () => (o.trusted === undefined ? true : o.trusted),
+    sleep: async () => {},
     timer: false,
   });
   return { svc, calls, liveMap, tabs, settings };
@@ -92,9 +101,16 @@ test('a day: prep lane → planned → DEV lane → watching → a QA round with
   assert.deepEqual(doc.sessions, [ID(1)]);
   assert.deepEqual(doc.scope.branches, ['ABC-1-fix']);
   // guard files are there
-  for (const f of ['guard.mjs', 'guard-config.json', 'auto.json']) assert.ok(fs.existsSync(path.join(autoDir(), f)), f);
+  for (const f of ['guard-config.json', 'auto.json']) assert.ok(fs.existsSync(path.join(autoDir(), f)), f);
   const conf = JSON.parse(fs.readFileSync(path.join(autoDir(), 'auto.json'), 'utf8'));
   assert.equal(conf.hooks.PreToolUse[0].hooks[0].onFailure, 'block');
+  assert.equal(conf.hooks.PreToolUse[0].matcher, GUARD_MATCHER);
+  assert.ok(/Read\|Grep/.test(GUARD_MATCHER), 'secrets read through the Read / Grep tools are checked too');
+  // its name and the loader carry the file's hash
+  const gf = guardFile();
+  const sum = crypto.createHash('sha256').update(fs.readFileSync(gf)).digest('hex');
+  assert.ok(path.basename(gf).includes(sum.slice(0, 12)));
+  assert.deepEqual(guardOfConf(fs.readFileSync(path.join(autoDir(), 'auto.json'), 'utf8'), autoDir()), { file: gf, sum });
   const gc = JSON.parse(fs.readFileSync(path.join(autoDir(), 'guard-config.json'), 'utf8'));
   assert.equal(gc.release, 'main');
   assert.equal(gc.stgBranch, 'staging');
@@ -218,4 +234,227 @@ test('stop, then remove takes the ticket file away', async () => {
   await h.svc.edit({ remove: ['ABC-1'] });
   assert.equal(readDay().tickets.length, 0);
   assert.ok(!fs.existsSync(ticketFile('ABC-1')));
+});
+
+test('a session claude has not listed yet: its 8-char id names it, the full id comes later', async () => {
+  reset();
+  let launching = null;
+  const h = harness({ unlisted: true, onBg: () => { launching = JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8')).launching; } });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }] });
+  const r = await h.svc.send('ABC-1', 'investigate');
+  assert.ok(r.ok);
+  assert.ok(launching && launching.cwd === cfg, 'the guard can take this ticket for the new session while it starts');
+  let t = readDay().tickets[0];
+  assert.equal(t.sessionId, ID(1).slice(0, 8));
+  const doc = JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8'));
+  assert.deepEqual(doc.sessions, [ID(1).slice(0, 8)]);
+  assert.equal(doc.launching, null);
+  // its state is found by the short id; the next tick learns the full one
+  h.liveMap.set(ID(1), { status: 'busy' });
+  assert.equal((await h.svc.info()).tickets[0].state, 'working');
+  await h.svc.edit({ on: true });
+  await h.svc.tick();
+  t = readDay().tickets[0];
+  assert.equal(t.sessionId, ID(1));
+  assert.deepEqual(JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8')).sessions, [ID(1)]);
+  // Stop reaches it
+  await h.svc.stop('ABC-1');
+  assert.ok(h.calls.some((c) => c.args[0] === 'stop' && c.args[1] === ID(1).slice(0, 8)));
+});
+
+test('a resume never starts a fresh conversation when the full id is unknown', async () => {
+  reset();
+  const h = harness({ unlisted: true });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }] });
+  await h.svc.send('ABC-1', 'investigate');
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'done' });
+  const r = await h.svc.send('ABC-1', 'implement');
+  assert.match(r.error, /cannot be found/);
+  assert.equal(h.calls.filter((c) => c.args[0] === '--bg').length, 1, 'nothing started without --resume');
+});
+
+test('stuck tickets: a turn that ends with no result, a session gone, a skill that stopped', async () => {
+  reset();
+  const events = [];
+  const h = harness({ events });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  const id = readDay().tickets[0].sessionId;
+  // idle with no result line for long enough → its tab and one event
+  h.liveMap.set(id, { status: 'idle', since: Date.now() - 5 * 60_000 });
+  await h.svc.tick();
+  await h.svc.tick();
+  assert.equal(events.filter((e) => e.what === 'waiting').length, 1);
+  assert.equal(h.tabs.length, 1);
+  // the session is gone (a minute after the step was sent) → told once, Start sends the step again
+  h.liveMap.delete(id);
+  const { updateDay } = await import('../../core/src/index.js');
+  await updateDay((d) => { d.tickets[0].sentAt = new Date(Date.now() - 2 * 60_000).toISOString(); });
+  await h.svc.tick();
+  await h.svc.tick();
+  assert.equal(events.filter((e) => e.what === 'failed' && /ended/.test(e.text)).length, 1);
+  assert.equal((await h.svc.info()).tickets[0].start, 'investigate');
+  // the skill said it stopped → Start offers that phase again (not a dead end)
+  h.liveMap.set(id, { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'stopped' });
+  const info = await h.svc.info();
+  assert.equal(info.tickets[0].state, 'stopped');
+  assert.equal(info.tickets[0].start, 'investigate');
+});
+
+test('review rounds: inline threads with no summary count; a round started by hand is not sent again', async () => {
+  reset();
+  const pr = (at, extra = {}) => ({ state: 'OPEN', toAnswer: [], unresolved: 1, discussion: [{ kind: 'thread', st: 'blk', at, by: 'lena' }], ...extra });
+  const data = { tasks: { 'ABC-1': { keys: ['ABC-1', 'ABC-3'], progress: { phase: 'stg', items: [{ id: 'feedback' }] }, prs: [pr(1000)] } }, rollup: { 'ABC-3': 'ABC-1' } };
+  const h = harness({ data });
+  assert.ok(h.svc.roundFor({ key: 'ABC-1', sigs: [] }, data.tasks['ABC-1']).phase === 'review', 'a thread alone starts a round');
+  assert.equal(h.svc.taskOf(data, 'ABC-3'), data.tasks['ABC-1'], 'a sub-task finds its parent\'s task');
+  // started by hand from a parked review round: the comments there now count as handled
+  await h.svc.edit({ add: [{ key: 'ABC-1' }] });
+  await h.svc.send('ABC-1', 'investigate');
+  await h.svc.stop('ABC-1');
+  const { updateDay } = await import('../../core/src/index.js');
+  await updateDay((d) => { d.tickets[0].stoppedFrom = 'review'; });
+  const r = await h.svc.start('ABC-1');
+  assert.ok(r.ok, JSON.stringify(r));
+  const t = readDay().tickets[0];
+  assert.equal(t.rounds, 1);
+  assert.ok(t.sigs.some((s) => s.startsWith('review:ABC-1:1000')), 'the comment it was started for is marked');
+  assert.equal(h.svc.roundFor(t, data.tasks['ABC-1']), null, 'not sent again by itself');
+  // a new thread → a new signature → a new round
+  data.tasks['ABC-1'].prs = [pr(2000, { unresolved: 2 })];
+  assert.equal(h.svc.roundFor(t, data.tasks['ABC-1']).phase, 'review');
+});
+
+test('guard files: read-only on disk, and a changed one stops Auto', async () => {
+  reset();
+  const events = [];
+  const h = harness({ events });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  for (const f of [path.basename(guardFile()), 'guard-config.json', 'auto.json', path.join('tickets', 'ABC-1.json')]) {
+    assert.equal(fs.statSync(path.join(autoDir(), f)).mode & 0o200, 0, `${f} is read-only`);
+  }
+  const conf = JSON.parse(fs.readFileSync(path.join(autoDir(), 'auto.json'), 'utf8'));
+  assert.equal(conf.hooks.PreToolUse[0].hooks[0].args[0], '-e', 'through the loader');
+  // csm rewrites its own files (read-only is no obstacle to csm)
+  await h.svc.stop('ABC-1');
+  await h.svc.send('ABC-1', 'investigate');
+  // a session widens its own checklist → Auto stops everything and puts it back
+  const f = ticketFile('ABC-1');
+  fs.chmodSync(f, 0o644);
+  const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
+  doc.do = [...doc.do, 'stgDeploy', 'prReady'];
+  fs.writeFileSync(f, JSON.stringify(doc));
+  await h.svc.tick();
+  const t = readDay().tickets[0];
+  assert.equal(t.step, 'stopped');
+  assert.match(t.note, /tickets\/ABC-1\.json was changed/);
+  assert.ok(events.some((e) => e.what === 'failed' && /changed/.test(e.text)));
+  assert.ok(!JSON.parse(fs.readFileSync(f, 'utf8')).do.includes('stgDeploy'), 'put back');
+  // an emptied guard too
+  await h.svc.start('ABC-1');
+  const g = guardFile();
+  fs.chmodSync(g, 0o644);
+  fs.writeFileSync(g, '');
+  await h.svc.tick();
+  assert.match(readDay().tickets[0].note, /guard-[0-9a-f]{12}\.mjs was changed/);
+  assert.ok(fs.readFileSync(g, 'utf8').length > 20_000, 'restored');
+  // one changed byte is enough (the hash, not the look)
+  await h.svc.start('ABC-1');
+  fs.chmodSync(g, 0o644);
+  fs.writeFileSync(g, fs.readFileSync(g, 'utf8').replace('never push to', 'never pushes to'));
+  await h.svc.tick();
+  assert.match(readDay().tickets[0].note, /guard-[0-9a-f]{12}\.mjs was changed/);
+  // auto.json switching the hooks off, or allowing things, is a change too
+  await h.svc.start('ABC-1');
+  const a = path.join(autoDir(), 'auto.json');
+  const conf2 = JSON.parse(fs.readFileSync(a, 'utf8'));
+  fs.chmodSync(a, 0o644);
+  fs.writeFileSync(a, JSON.stringify({ ...conf2, disableAllHooks: true }));
+  await h.svc.tick();
+  assert.match(readDay().tickets[0].note, /auto\.json was changed/);
+  assert.ok(!('disableAllHooks' in JSON.parse(fs.readFileSync(a, 'utf8'))), 'put back');
+});
+
+test('guard files of other versions: kept while a session may use them, then removed', async () => {
+  reset();
+  const h = harness();
+  fs.mkdirSync(autoDir(), { recursive: true });
+  const old = path.join(autoDir(), 'guard-0123456789ab.mjs');
+  const recent = path.join(autoDir(), 'guard-ba9876543210.mjs');
+  const legacy = path.join(autoDir(), 'guard.mjs');
+  for (const f of [old, recent, legacy]) fs.writeFileSync(f, 'x');
+  const past = new Date(Date.now() - 3 * 24 * 3600_000);
+  fs.utimesSync(old, past, past);
+  fs.utimesSync(legacy, past, past);
+  fs.chmodSync(old, 0o444);
+  await h.svc.ensureFiles(normalizeSettings({}));
+  assert.ok(!fs.existsSync(old), 'an old one goes (read-only is no obstacle)');
+  assert.ok(!fs.existsSync(legacy));
+  assert.ok(fs.existsSync(recent), 'a recent one stays');
+  const mine = fs.readdirSync(autoDir()).filter((n) => /^guard-[0-9a-f]{12}\.mjs$/.test(n) && n !== path.basename(recent));
+  assert.equal(mine.length, 1, 'and this version\'s guard is written');
+});
+
+test('guardOfConf: only csm\'s own shape of settings file', () => {
+  const dir = path.join(os.tmpdir(), 'x', 'csm-auto');
+  const file = path.join(dir, 'guard-0123456789ab.mjs');
+  const loader = (sum) => `eval(Buffer.from('${Buffer.from(`if(h!==${JSON.stringify(sum)})no()`).toString('base64')}','base64').toString())`;
+  const sum = 'a'.repeat(64);
+  const conf = (o = {}) => JSON.stringify({ hooks: { PreToolUse: [{ matcher: GUARD_MATCHER, hooks: [{ type: 'command', command: 'node', args: ['-e', loader(sum), file], timeout: 15, onFailure: 'block', ...o }] }] } });
+  assert.deepEqual(guardOfConf(conf(), dir), { file, sum });
+  assert.equal(guardOfConf(conf({ onFailure: 'allow' }), dir), null);
+  assert.equal(guardOfConf(conf({ args: ['-e', loader(sum), path.join(os.tmpdir(), 'elsewhere', 'guard-0123456789ab.mjs')] }), dir), null, 'a guard outside csm-auto');
+  assert.equal(guardOfConf(conf({ args: ['-e', loader(sum), path.join(dir, 'evil.mjs')] }), dir), null);
+  assert.equal(guardOfConf(JSON.stringify({ ...JSON.parse(conf()), permissions: { allow: ['Bash'] } }), dir), null);
+  const two = JSON.parse(conf());
+  two.hooks.PreToolUse.push(two.hooks.PreToolUse[0]);
+  assert.equal(guardOfConf(JSON.stringify(two), dir), null);
+  const narrow = JSON.parse(conf());
+  narrow.hooks.PreToolUse[0].matcher = '^Write$';
+  assert.equal(guardOfConf(JSON.stringify(narrow), dir), null, 'a matcher that leaves Bash out');
+  assert.equal(guardOfConf('not json', dir), null);
+});
+
+test('only one csm on this computer moves Auto along', async () => {
+  reset();
+  const h = harness();
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  fs.mkdirSync(autoDir(), { recursive: true });
+  // another live process holds the lock (this test's parent: alive, not us)
+  fs.writeFileSync(path.join(autoDir(), 'agent.lock'), JSON.stringify({ pid: process.ppid, at: Date.now() }));
+  await h.svc.tick();
+  assert.equal(h.calls.filter((c) => c.args[0] === '--bg').length, 0);
+  // a stale lock is taken over
+  fs.writeFileSync(path.join(autoDir(), 'agent.lock'), JSON.stringify({ pid: process.ppid, at: Date.now() - 5 * 60_000 }));
+  await h.svc.tick();
+  assert.equal(h.calls.filter((c) => c.args[0] === '--bg').length, 1);
+});
+
+test('a run that ends waiting on something outside it: Paused, keeps the DEV lane, told once', async () => {
+  reset();
+  const events = [];
+  const h = harness({ events });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }, { key: 'ABC-2' }], on: true });
+  await h.svc.tick();
+  const id1 = readDay().tickets.find((t) => t.key === 'ABC-1').sessionId;
+  h.liveMap.set(id1, { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'done' });
+  await h.svc.tick(); // ABC-1 implements
+  const id1b = readDay().tickets.find((t) => t.key === 'ABC-1').sessionId;
+  h.liveMap.set(id1b, { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'comment', outcome: 'waiting', note: 'held @mention until 09:00' });
+  const id2 = readDay().tickets.find((t) => t.key === 'ABC-2').sessionId;
+  h.liveMap.set(id2, { status: 'idle' });
+  result({ key: 'ABC-2', phase: 'investigate', outcome: 'done' });
+  await h.svc.tick();
+  await h.svc.tick();
+  const info = await h.svc.info();
+  const a = info.tickets.find((t) => t.key === 'ABC-1');
+  assert.equal(a.state, 'paused');
+  assert.equal(a.start, 'implement', 'Start sends the step again');
+  assert.equal(info.devLane, 'ABC-1', 'its DEV work is not finished: the lane stays taken');
+  assert.ok(!h.calls.some((c) => c.args.at(-1) === '/todo ABC-2 --auto --phase=implement'));
+  assert.equal(events.filter((e) => e.key === 'ABC-1' && /paused: held @mention/.test(e.text)).length, 1);
 });

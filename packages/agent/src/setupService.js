@@ -36,7 +36,7 @@ const REL_RE = /^(?!\/)(?!.*\.\.)(?!.*\/\/)[\w .@+()-]+(?:\/[\w .@+()-]+)*$/;
  * Files that look like they hold a secret are never put in a pack: a pack is
  * passed around, and a skill folder can hold a login state or an .env.
  */
-const SECRET_RE = /(^|\/)(\.env(\..*)?|.*\.(pem|key|pfx|p12|crt|cer|kdbx|dat)|.*(secret|credential|password|token|cookie|storage[-_]?state|auth[-_]?state).*|id_(rsa|ed25519|ecdsa)(\.pub)?|\.npmrc|\.netrc)$/i;
+const SECRET_RE = /(^|\/)(\.env(\..*)?|.*\.(pem|key|pfx|p12|crt|cer|kdbx|dat|jks|keystore|ppk|ovpn|har|gpg|sqlite|db)|.*(secret|credential|password|passwd|token|cookie|storage[-_]?state|auth[-_]?state).*|id_(rsa|ed25519|ecdsa|dsa)(\.pub)?|\.npmrc|\.netrc|\.pypirc|\.pgpass|\.htpasswd|\.git-credentials|\.mcp\.json|auth\.json|kubeconfig|application-[^/]*\.(ya?ml|properties))$|(^|\/)(\.auth|\.aws|\.ssh|\.docker|\.kube|\.gnupg)\//i;
 export const looksSecret = (rel) => SECRET_RE.test(rel);
 
 /** Settings that are the team's, carried by a pack. */
@@ -187,6 +187,7 @@ export async function installSkill(s, stamp) {
   let backup = null;
   if (state === 'diff') {
     backup = path.join(backupsDir(), stamp, s.name);
+    for (let n = 2; fs.existsSync(backup); n++) backup = path.join(backupsDir(), stamp, `${s.name}-${n}`);
     await fsp.mkdir(path.dirname(backup), { recursive: true });
     await fsp.rename(dir, backup).catch(async () => {
       await fsp.cp(dir, backup, { recursive: true });
@@ -220,7 +221,7 @@ export function mergePack(current, packSettings, tokenStored) {
   const out = JSON.parse(JSON.stringify(current));
   for (const k of SHARED) out[k] = packSettings[k];
   out.staging = { ...current.staging, workbook: packSettings.staging.workbook, link: packSettings.staging.link, testers: packSettings.staging.testers, every: packSettings.staging.every };
-  if (!tokenStored || !current.jiraSite) out.jiraSite = packSettings.jiraSite;
+  if (!tokenStored) out.jiraSite = packSettings.jiraSite;
   return out;
 }
 
@@ -311,7 +312,7 @@ export function createSetupService(deps) {
           minCsm: pk.minCsm,
           settings: {
             site: pk.settings.jiraSite || null,
-            siteKept: !!(hasJiraToken() && cur.jiraSite && pk.settings.jiraSite && pk.settings.jiraSite !== cur.jiraSite),
+            siteKept: !!(hasJiraToken() && pk.settings.jiraSite && pk.settings.jiraSite !== cur.jiraSite),
             keys: pk.settings.projectKeys,
             repos: pk.settings.githubRepos.length,
             routines: pk.settings.routines.length,
@@ -329,7 +330,12 @@ export function createSetupService(deps) {
       const want = new Set(Array.isArray(body.skills) ? body.skills.map(String) : []);
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const installed = [];
-      for (const s of pk.skills.filter((x) => want.has(x.name))) installed.push(await installSkill(s, stamp));
+      const done = new Set();
+      for (const s of pk.skills.filter((x) => want.has(x.name))) {
+        if (done.has(s.name)) continue; // a pack naming a skill twice installs it once
+        done.add(s.name);
+        installed.push(await installSkill(s, stamp));
+      }
       let saved = null;
       // The pack's Auto checklist only when the user ticked "use it" (unticked at first).
       const useAuto = body.autoItems === true && pk.auto;

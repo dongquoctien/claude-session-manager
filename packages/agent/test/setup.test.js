@@ -66,8 +66,12 @@ after(async () => {
 });
 
 test('secret-looking files are never packed', () => {
-  for (const p of ['.env', 'a/.env.prod', 'id_rsa', 'x/cookies.txt', 'auth-state.json', 'k.pem', 'c/credentials.json']) assert.equal(looksSecret(p), true, p);
-  for (const p of ['SKILL.md', 'references/auto-mode.md', 'scripts/deploy_check.py', 'templates/done.md']) assert.equal(looksSecret(p), false, p);
+  for (const p of ['.env', 'a/.env.prod', 'id_rsa', 'x/cookies.txt', 'auth-state.json', 'k.pem', 'c/credentials.json',
+    'auth.json', '.auth/user.json', 'x/.mcp.json', 'net.har', '.htpasswd', '.pgpass', '.git-credentials', 'src/application-prod.yml',
+    'cfg/application-local.properties', 'k.jks', 'p.ppk', 'vpn.ovpn', 'scripts/kubeconfig', '.aws/config', '.ssh/known_hosts', 'data.sqlite']) {
+    assert.equal(looksSecret(p), true, p);
+  }
+  for (const p of ['SKILL.md', 'references/auto-mode.md', 'scripts/deploy_check.py', 'templates/done.md', 'assets/logo.png', 'references/application.md']) assert.equal(looksSecret(p), false, p);
 });
 
 test('a pack: team settings only, ticked skills without secrets, Auto only when asked', () => {
@@ -113,6 +117,9 @@ test('mergePack keeps personal fields, and the Jira site while a token is stored
   assert.equal(kept.staging.workbook, 'https://x.sharepoint.com/new.xlsx');
   assert.deepEqual(kept.projectKeys, ['ABC']);
   assert.equal(mergePack(cur, team, false).jiraSite, 'https://team.example.net');
+  // a token stored for no site yet (saved before the site was typed): the pack still cannot pick where it goes
+  const noSite = normalizeSettings({ jiraEmail: 'me@x' });
+  assert.equal(mergePack(noSite, team, true).jiraSite, '');
 });
 
 test('routes: skills, export, preview (new / same / diff), apply with a backup outside skills, done', async () => {
@@ -144,6 +151,13 @@ test('routes: skills, export, preview (new / same / diff), apply with a backup o
   assert.ok(!fs.readdirSync(path.join(cfg, 'skills')).some((n) => n.startsWith('.csm') || n === 'csm-skill-backups'));
   r = await api('/api/setup/preview', { pack });
   assert.equal(r.body.skills.find((k) => k.name === 'qa').state, 'same');
+  // a pack naming a skill twice: installed once, each replaced copy kept in its own backup
+  fs.writeFileSync(path.join(cfg, 'skills', 'qa', 'SKILL.md'), '---\nname: qa\n---\nmine again\n');
+  const twice = { ...pack, skills: [...pack.skills, pack.skills.find((k) => k.name === 'qa')] };
+  r = await api('/api/setup/apply', { pack: twice, settings: false, skills: ['qa'] });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.installed.filter((i) => i.name === 'qa').length, 1);
+  assert.equal(fs.readFileSync(path.join(r.body.backups, 'qa', 'SKILL.md'), 'utf8'), '---\nname: qa\n---\nmine again\n');
   // settings + the pack's Auto checklist only when ticked
   const autoPack = { ...pack, auto: { items: Object.fromEntries(AUTO_PRESETS.careful.map((id) => [id, true])) } };
   r = await api('/api/setup/apply', { pack: autoPack, settings: false, skills: [], autoItems: false });

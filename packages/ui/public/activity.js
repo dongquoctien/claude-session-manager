@@ -129,7 +129,10 @@ export function createActivity(ctx) {
         break;
       case 'auto':
         // The key is on the line below: the text without it.
-        add(String(e.text || '').replace(new RegExp(`^${String(e.key || '').replace(/[-]/g, '\\-')}(?!\\d):?\\s*`), '') || 'Auto');
+        {
+          const rest = String(e.text || '').replace(new RegExp(`^${String(e.key || '').replace(/[-]/g, '\\-')}(?!\\d):?\\s*`), '');
+          add(rest ? rest[0].toUpperCase() + rest.slice(1) : 'Auto');
+        }
         if (e.what === 'waiting') t.append(el('span', 'need', 'waits for you'));
         break;
       case 'qaFail':
@@ -222,7 +225,7 @@ export function createActivity(ctx) {
       }
       if (/^https:\/\//.test(e.url || '')) acts.append(link('btn-ghost', 'external-link', 'Open in Jira', e.url, e));
     } else if (e.kind === 'auto') {
-      if (e.key && e.what !== 'done') {
+      if (/^[A-Z][A-Z0-9_]*-\d+$/.test(e.key || '') && e.what !== 'done') {
         acts.append(button('btn-primary', 'app-window', 'Open its tab', 'The ticket’s Claude session, in the csm-auto window', async (x) => {
           markRead([e.id]);
           x.disabled = true;
@@ -256,7 +259,8 @@ export function createActivity(ctx) {
     const bd = el('div', 'bd');
     bd.append(headline(e));
     const m = el('div', 'm');
-    if (e.key) m.append(el('span', 'key', e.key));
+    // Auto's own events (key AUTO: not a ticket) carry no key line.
+    if (e.key && !(e.kind === 'auto' && !/-\d+$/.test(e.key))) m.append(el('span', 'key', e.key));
     m.append(el('span', 'sm', titleOf(e)));
     m.append(el('span', 'tm', `${e.mine ? '' : 'you reviewed · '}${when(e.kind === 'resolve' ? e.seenAt : e.at)}`));
     bd.append(m);
@@ -269,7 +273,7 @@ export function createActivity(ctx) {
       mk.append(icon('sparkles'));
       q.append(mk, document.createTextNode(e.text));
       bd.append(q);
-    } else if (e.text) bd.append(quote(e.text));
+    } else if (e.text && !e.auto) bd.append(quote(e.text)); // Auto's text is its headline already
     if (e.kind === 'reply' && e.quote) bd.append(el('div', 'm sub', `on your comment: ${e.quote}`));
     if (e.kind === 'merge' || e.kind === 'reviewedMerge') {
       const by = el('div', 'm');
