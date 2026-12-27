@@ -175,6 +175,7 @@ export async function startNewSession(opts = {}, deps = {}) {
     ...(opts.colorScheme ? { colorScheme: opts.colorScheme } : {}),
     ...(opts.settingsFile ? { settingsFile: opts.settingsFile } : {}),
     ...(opts.window ? { window: opts.window } : {}),
+    ...(opts.claudeBin ? { claudeBin: opts.claudeBin } : {}),
   };
   const base = { id, cwd: folder.path, name, firstCommand: prompt };
   if (opts.dryRun) return { action: 'launch', dryRun: true, ...base, ...buildLaunch(launchOpts) };

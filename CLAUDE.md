@@ -35,7 +35,10 @@ packages/
                          which terminal is in front (frontWindow.js),
                          Jira comments: QA results + questions
                          (jiraComments.js), Claude reading one
-                         (claudeRead.js)
+                         (claudeRead.js),
+                         Claude Code on this computer (claudeCli.js),
+                         Auto: checklist, day list, ticket files,
+                         results (auto.js) + its hook (autoGuard.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
@@ -53,7 +56,10 @@ packages/
                          settingsTabs.js = the tabs of Task settings;
                          startup.js = the desktop app's start screen;
                          comments.js = Task settings › Notify ›
-                         Jira comments (people, roles, commands)
+                         Jira comments (people, roles, commands);
+                         auto.js = the Auto button, popup, Task settings › Auto;
+                         claude.js = "Claude Code is not installed" strip + dialog;
+                         setup.js = Set up csm dialog + Export setup pack
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js,
                          ghToast.js = GitHub notification text,
@@ -464,6 +470,21 @@ built here (`commentUrl`: saved site + checked key + digits) and a toast
 button opens only `https://<host>/browse/<KEY>[?focusedCommentId=<n>]`
 (`isJiraUrl`). Fix / Reply are command **references** (`{kind: 'rule',
 id: 'qaFix' | 'qaReply', key}`) built from `settings.comments`.
+`/api/claude` takes nothing (`?fresh=1` only re-checks): state, version,
+plan; never the e-mail or org of `claude auth status`.
+Auto: `/api/auto/*` take ticket **keys** only (checked against the
+project keys), a mode (`auto` | `approve`) and the day switch; the
+command is always built from the settings (`stepCommand`: the task /
+Fix / PR feedback command + ` --auto [--phase=…]`). claude runs as
+`claude --bg --permission-mode auto --settings <csm-auto/auto.json>`
+(never `--dangerously-skip-permissions`), spawned without a shell. A tab
+only ever runs `claude attach <id8>` of a session csm started.
+Setup: `/api/setup/preview` / `apply` take a pack (≤ 8 MB) checked by
+`checkPack` (pack names / relative paths only, no `..`, ≤ 2 MB a file);
+nothing is written by `preview`; `apply` writes the team's settings
+(`mergePack`: never the e-mail, token, GitHub login, sheet name, plan files)
+and the skills ticked, moving a different one to `csm-skill-backups`
+first. `export` never packs secret-looking files (`looksSecret`).
 
 ## Jira tasks (`core/tasks.js` + friends, `agent/src/taskService.js`, `ui/public/tasks.js`)
 
@@ -1433,6 +1454,106 @@ window regions can't be anti-aliased and lose the shadow — PR #29, closed).
   ever `showInactive`), and stub `Menu.buildFromTemplate` to inspect / click
   the menu instead of popping a real one.
 
+## Claude Code on this computer (`core/claudeCli.js`, `ui/public/claude.js`)
+
+Without Claude Code the list, Jira, GitHub, the sheet and deploys work;
+opening / starting a conversation, Auto and Claude reading Jira comments
+wait for it. csm **never installs** anything: it shows the official
+commands (`INSTALL`) to copy. Verified on Claude Code 2.1.358:
+- **Finding it** (`findClaude`): PATH (`where.exe`), then the usual
+  folders (`~/.local/bin`, npm global, …), then the registry's user +
+  machine `Path` (a fresh install is not on the agent's PATH until it
+  restarts). `.exe` is preferred to an npm `.cmd` shim (`shim`: Auto
+  needs the native one). `claudeStatus` = `--version` + `auth status
+  --json` (only `loggedIn` + plan kept), 10 min cache, ~450ms.
+  `claudeBinNow()` is the sync path for launching (`none` cached 60s): the
+  old `resolveClaudeBin` cached a miss forever, so installing Claude while
+  csm ran needed a restart.
+- `/api/open` / `/api/new` answer 409 `needClaude` with no binary (a live
+  session is still switched to). The page's `api()` opens the dialog on
+  any `needClaude` (once per 30s); a strip above the list says it at start
+  (hidden until the next start by its ✕).
+- `features.auto` is false while signed out too — the dialog says which.
+
+## Auto (`core/auto.js`, `core/autoGuard.js`, `agent/src/autoService.js`, `ui/public/auto.js`)
+
+Today's tickets (≤ 12), each worked on by Claude in its own **background
+session**, asking the user only what the checklist (Task settings › Auto)
+leaves out. Off by default (no tickets); a new computer starts at
+**Careful**. Verified end to end with the real Claude Code and a probe skill:
+- **Each step** = `claude --bg --name "<KEY> · auto" --permission-mode auto
+  --settings ~/.claude/csm-auto/auto.json [--resume <id>] "<cmd> KEY --auto
+  --phase=investigate|implement"`; rounds: `<comments.fix> KEY --auto`
+  (QA), `<rules.commands.feedback> KEY --auto` (review). The skills read
+  `csm-auto/tickets/<KEY>.json` (`do` / `ask` = the checklist split by
+  mode, phase, round, scope) and append `{key, phase, outcome, at, note?,
+  card?}` to `csm-auto/results.jsonl` — that line (not the session going
+  idle) says a step is done. Measured: investigate → planned in ~21s, the
+  append needed no permission prompt.
+- **`claude --resume <id> "…"` is refused on a running background session**
+  (even idle: "That session is running in the background… claude attach /
+  claude stop"). The next step is `claude stop <id8>` then `--bg --resume`
+  (~1.5s); the conversation goes on under a **new session id** (printed as
+  `backgrounded · <id8> · <name>`; `--session-id` is ignored with
+  `--resume`), so the ticket file lists every id (`sessions`) and the
+  guard finds the ticket by any of them. Full id: the live registry, else
+  `claude agents --json`.
+- **Background sessions are in `~/.claude/sessions`** (`kind: "bg"`,
+  `nameSource: "peer"`, plus a `<pid>.<hash>.key` file — never read
+  those). Waiting = registry `status: waiting`.
+- **Lanes:** preparing = up to `prepAtOnce` (2) investigations at once;
+  the DEV lane = one implement or round at a time. Watching (after the DEV
+  result): a `qaFix` progress item with a new comment id → QA round; a
+  `feedback` item with a newer `toAnswer` → review round (signatures kept
+  in `day.json` `sigs`, never twice); ≤ `maxRounds`, then "over to you".
+  Done / PROD / approved with nothing to answer → stops watching.
+- **The guard** (`autoGuard.js`, copied to `csm-auto/guard.mjs`, Node
+  built-ins only, a PreToolUse hook on Bash / PowerShell / Write / Edit /
+  mcp__, `onFailure: block`) only answers **deny** or **ask**, never allow:
+  release branch push / merge / deploy, force-push, deleting, another
+  ticket's issue / branch, claude.ai connectors, links outside the allowed
+  domains, writes to csm's own files → deny; a push during a round
+  (the "hard lock"), merging without the ticked item, creating a Jira issue
+  → ask. **A hook "ask" stops a `--bg` session** at `waiting` /
+  `permission prompt` (verified) — csm then opens its tab (`wt -w csm-auto
+  new-tab … claude attach <id8>`, once per 15 min) and tells (activity kind
+  `auto`). Needs `node` on PATH (NO_NODE otherwise).
+- **A step that cannot be sent parks the ticket** (`stopped` +
+  `stoppedFrom` + the reason): retrying every 15s repeated the same error.
+  Start sends that phase again (`startPhase`).
+- **The day switch does not carry over**: `day.json` keeps yesterday's
+  tickets, but `on` only counts on the day it was turned on — a computer
+  started the next morning never resumes Auto by itself.
+- Skills: the task / QA / PR-feedback skills learn `--auto` in the user's own
+  skill folder (csm only passes the flag; a skill without it runs as a
+  normal, asking run). The setup dialog says which ones know it.
+- Tests fake the runner (`run`), `status`, `live`, `trusted`,
+  `openTab`: nothing starts claude. A real check: a throwaway skill + key,
+  then `csm rm` its transcripts.
+
+## Set up csm + setup packs (`agent/src/setupService.js`, `ui/public/setup.js`)
+
+One dialog: this computer (Claude Code, Windows Terminal, Git, gh, Node —
+missing ones with the command to copy), import a pack, each part of the
+settings (done / to do, with its Task settings tab), what Auto needs (start
+folder trusted by Claude, skills that know `--auto`). Opens once on a first
+run (no settings at all, `setupDone` unset in csm-state), else from Task
+settings › App › Run setup….
+- **A pack** (`.csmpack`, JSON, ≤ 8 MB): the team's settings (`SHARED` +
+  the sheet's workbook / link / testers + the Jira site), the skills ticked
+  (base64 files), and the Auto checklist **only when ticked at export
+  (unticked by default)** — offered to the recipient as a choice, never
+  applied by itself.
+- **Secret-looking files never travel** (`looksSecret`: .env, keys,
+  tokens, cookies, login states…): left out of an export (listed in the
+  toast), dropped from a hand-made pack, ignored when comparing a skill, and
+  the recipient's own ones are kept when a skill is replaced.
+- **A skill that differs is moved to `~/.claude/csm-skill-backups/<time>/`**
+  — outside `skills/`, or Claude Code would load the backup as a second
+  skill of the same name.
+- The Jira site moves only while no token is stored (the token is only
+  ever sent to the site it was saved for).
+
 ## Where a task is (`core/progress.js`, `ui/public/progress.js`)
 
 A task card said the same things in four places (PR chips, STG chip, deploy
@@ -1567,7 +1688,7 @@ preset leaves it on).
   `width: fit-content`**, not `left: 50%` + `translate(-50%)`: a fixed box at
   `left: 50%` gets at most half the viewport, so in the 440px widget card
   its text was a ~150px column. Long titles in it go through `shortTitle`.
-- **Task settings has 10 tabs** (`settingsTabs.js`; it was one page of 4,700px,
+- **Task settings has 11 tabs** (`settingsTabs.js`; it was one page of 4,700px,
   6,700px in the widget). The dialog keeps one size and only `.st-body`
   scrolls. One Save for all: a dot marks each tab with unsaved changes
   (`TAB_SETTINGS` says which settings are whose; a test checks that every

@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { configDir } from './paths.js';
 import { ACTIVITY_KINDS, QUIET_KINDS } from './ghActivity.js';
+import { defaultAuto, normalizeAuto } from './auto.js';
 
 /**
  * Task settings, kept on this machine only (`~/.claude/csm-settings.json`).
@@ -217,6 +218,7 @@ export function defaultSettings() {
     staging: { workbook: '', link: '', name: '', testers: [], every: 15 },
     deploys: { envs: [], remerge: '', every: 5 },
     comments: { on: true, claude: true, every: 0, replyHours: 4, people: [], fix: '', reply: '' },
+    auto: defaultAuto(),
   };
 }
 
@@ -444,6 +446,7 @@ export function normalizeSettings(raw) {
   }
   out.comments.fix = cleanCommand(cm.fix);
   out.comments.reply = cleanCommand(cm.reply);
+  out.auto = normalizeAuto(r.auto);
   return out;
 }
 

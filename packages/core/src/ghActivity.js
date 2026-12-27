@@ -29,7 +29,7 @@
  * QA reports a failure, someone asks the user something, QA passes, a
  * mention that asks nothing.
  */
-export const ACTIVITY_KINDS = ['comment', 'approve', 'merge', 'resolve', 'reply', 'reviewedMerge', 'reset', 'qaFail', 'jiraAsk', 'qaPass', 'jiraMention'];
+export const ACTIVITY_KINDS = ['comment', 'approve', 'merge', 'resolve', 'reply', 'reviewedMerge', 'reset', 'qaFail', 'jiraAsk', 'qaPass', 'jiraMention', 'auto'];
 /** Jira comment kinds (Task settings › Jira comments has their rows). */
 export const JIRA_KINDS = ['qaFail', 'jiraAsk', 'qaPass', 'jiraMention'];
 /** Kinds with no Windows notification until the user turns it on. */

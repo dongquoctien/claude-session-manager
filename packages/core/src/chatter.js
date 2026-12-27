@@ -1,7 +1,8 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { claudeBinNow } from './claudeCli.js';
 
 /**
  * Office "agent chatter": short, fun water-cooler lines the avatars buzz in
@@ -53,23 +54,15 @@ const CHATTER_THEMES = [
   'on-call horror stories',
 ];
 
-let _claudeBinCache; // undefined = not probed, string|null = result
-
 /**
- * Resolve the `claude` CLI on PATH. Mirrors launcher.findWindowsTerminal():
- * trust `where.exe` / `which`'s exit status, not a stat check.
- * @returns {string|null} the bin name to spawn ('claude') or null if absent
+ * The `claude` CLI to spawn: its full path, or null when it is not on this
+ * computer. A "not found" is asked again after a minute (claudeCli.js): it
+ * used to be remembered until the agent restarted, so installing Claude Code
+ * while csm ran was never seen.
+ * @returns {string|null}
  */
 export function resolveClaudeBin() {
-  if (_claudeBinCache !== undefined) return _claudeBinCache;
-  const finder = process.platform === 'win32' ? 'where.exe' : 'which';
-  try {
-    const probe = spawnSync(finder, ['claude'], { encoding: 'utf8' });
-    _claudeBinCache = probe.status === 0 ? 'claude' : null;
-  } catch {
-    _claudeBinCache = null;
-  }
-  return _claudeBinCache;
+  return claudeBinNow();
 }
 
 /** The instruction we hand to `claude -p`. Asks for strict JSON, no prose.

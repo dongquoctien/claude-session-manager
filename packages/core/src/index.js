@@ -15,7 +15,7 @@ export {
   Status,
   ACTIVE_WINDOW_MS,
 } from './metrics.js';
-export { launch, buildLaunch, claudeArgsFor, findWindowsTerminal, launchEnv } from './launcher.js';
+export { launch, buildLaunch, claudeArgsFor, findWindowsTerminal, launchEnv, wtEscape } from './launcher.js';
 export {
   readSessionRecords,
   liveSessionMap,
@@ -103,3 +103,11 @@ export {
   RESULTS, BAD_RESULTS, ASKS, ENVS, ACCOUNT_RE, COMMENT_TEXT_MAX, WORK_START, WORK_END,
 } from './jiraComments.js';
 export { readComment, parseRead, readInput, claudeAvailable, READ_MODEL } from './claudeRead.js';
+export {
+  claudeStatus, lastClaudeStatus, claudeBinNow, findClaude, AUTO_MIN_VERSION, INSTALL as CLAUDE_INSTALL,
+} from './claudeCli.js';
+export {
+  AUTO_GROUPS, AUTO_IDS, AUTO_PRESETS, PRESET_NAMES, AUTO_MAX_TICKETS, AUTO_MODES, presetOf, normalizeAuto, defaultAuto,
+  autoDir, ticketFile, resultsFile, readDay, updateDay, ticketDoc, writeTicket, removeTicket, stepCommand, autoName,
+  readResults, lastResult, inMentionHours, localDay,
+} from './auto.js';

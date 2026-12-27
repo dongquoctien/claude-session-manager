@@ -340,6 +340,11 @@ export function createWidget(opts) {
     openPanel();
     setTimeout(() => panel.webContents.send('widget:activity', d), 120); // after the list has focused itself
   }
+  /** Open the list with the Auto popup on top of it. */
+  function openAuto() {
+    openPanel();
+    setTimeout(() => panel.webContents.send('widget:auto'), 120); // after the list has focused itself
+  }
   /** Open the list with Today's plan on top of it. */
   function openPlan() {
     openPanel();
@@ -515,12 +520,13 @@ export function createWidget(opts) {
     hidePeek();
     let live = new Map();
     try { live = liveSessionMap(); } catch (err) { /* registry unreadable: empty */ }
-    const [sessions, summary, settings, plan, gh] = await Promise.all([
+    const [sessions, summary, settings, plan, gh, autoInfo] = await Promise.all([
       runningSessions(),
       agent('/api/tasks?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
       agent('/api/settings').then((r) => (r.ok ? r.body : null)).catch(() => null),
       agent('/api/plan?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
       agent('/api/activity?summary=1').then((r) => (r.ok ? r.body : null)).catch(() => null),
+      agent('/api/auto').then((r) => (r.ok ? r.body : null)).catch(() => null),
     ]);
     if (button.isDestroyed()) return;
 
@@ -573,6 +579,14 @@ export function createWidget(opts) {
       click: openPlan,
     } : null;
 
+    // Auto: today's tickets in background sessions, and how many need the user.
+    const autoTickets = autoInfo && Array.isArray(autoInfo.tickets) ? autoInfo.tickets : [];
+    const autoWait = autoTickets.filter((t) => ['waiting', 'idle', 'ended', 'failed'].includes(t.state)).length;
+    const autoItem = autoTickets.length ? {
+      label: `Auto (${autoTickets.length} ticket${autoTickets.length === 1 ? '' : 's'}${autoWait ? ` · ${autoWait} need${autoWait === 1 ? 's' : ''} you` : ''}${autoInfo.on ? '' : ' · off'})…`,
+      click: openAuto,
+    } : null;
+
     const notifyOk = Notification.isSupported();
     // GitHub activity: what other people did on the user's PRs / the PRs they reviewed.
     const ghOn = !!(gh && gh.configured);
@@ -611,6 +625,7 @@ export function createWidget(opts) {
         submenu: fromJira.length ? fromJira : [{ label: 'Nothing new', enabled: false }],
       }] : []),
       ...(planItem ? [planItem] : []),
+      ...(autoItem ? [autoItem] : []),
       { label: 'New session…', click: () => newSession() },
       { type: 'separator' },
       {

@@ -6,6 +6,9 @@ import { createStartup } from './startup.js';
 import { createCardView } from './cardView.js';
 import { createFront } from './front.js';
 import { createToTop } from './toTop.js';
+import { createAuto } from './auto.js';
+import { createClaude } from './claude.js';
+import { createSetup } from './setup.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -21,9 +24,15 @@ async function api(path, options = {}) {
     },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // Claude Code missing / signed out: say how to install it (claude.js).
+    if (data && data.needClaude && claudeUi) claudeUi.needed();
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { needClaude: !!(data && data.needClaude) });
+  }
   return data;
 }
+/** Claude Code on this computer (claude.js); set once the page is built. */
+let claudeUi = null;
 
 const fetchSessions = (params) => {
   const qs = new URLSearchParams();
@@ -88,6 +97,8 @@ if (isWidget) {
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
   // The button's menu: Today's plan…
   if (desktop.widget.onPlan) desktop.widget.onPlan(() => { skipStartup(); plan.open(); });
+  // The button's menu: Auto…
+  if (desktop.widget.onAuto) desktop.widget.onAuto(() => { skipStartup(); auto.open(); });
   // A GitHub notification was clicked: the bell's popup, at that item.
   // Or its menu: GitHub activity… / Notify me › Notification settings…
   if (desktop.widget.onActivity) desktop.widget.onActivity((d) => {
@@ -727,6 +738,17 @@ const activity = createActivity({
 });
 // Jira comments: Task settings › Notify › Jira comments (comments.js).
 const comments = createComments({ api, el, icon });
+// Claude Code missing / signed out: a strip and how to install it (claude.js).
+claudeUi = createClaude({ api, el, icon, toast });
+// Auto: today's tickets in background Claude sessions (auto.js).
+const auto = createAuto({ api, el, icon, toast, claude: claudeUi, openSettings: (tab) => tasks.openSettings(tab) });
+// Set up csm + setup pack (setup.js).
+const setup = createSetup({
+  api, el, icon, toast, claude: claudeUi,
+  openSettings: (tab) => tasks.openSettings(tab),
+  closeSettings: () => tasks.closeSettings(),
+  settingsChanged: () => { tasks.load({ now: true }).catch(() => {}); refresh(); auto.load(); },
+});
 // Follow the terminal in front: mark the conversation the user is in, scroll to it.
 front = createFront({
   token: TOKEN, el, icon,
@@ -783,7 +805,7 @@ function showAllFilters() {
 
 // Task settings sections owned by other modules: Today's plan, GitHub activity.
 for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
-  const fns = [plan.hooks, activity.hooks, comments.hooks].map((h) => h[name]).filter(Boolean);
+  const fns = [plan.hooks, activity.hooks, comments.hooks, auto.hooks].map((h) => h[name]).filter(Boolean);
   taskHooks[name] = (s) => { for (const fn of fns) fn(s); };
 }
 
@@ -5099,6 +5121,8 @@ if (startVersion && /^\d+\.\d+\.\d+$/.test(startVersion)) {
   refresh();
 }
 connectLive(); // cheap registry feed (not the metrics stream) — stays on
+// No settings yet (a new computer): the setup dialog, once.
+setup.firstRun();
 front.sync(); // the terminal in front (only while the list shows and the option is on)
 paintPill();
 // Light auto-refresh so new conversations show up without a manual reload.

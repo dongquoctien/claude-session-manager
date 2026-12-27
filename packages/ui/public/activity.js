@@ -16,10 +16,11 @@ const KINDS = [
   { k: 'reply', icon: 'corner-down-right', name: 'Someone replies to my comment', sub: 'On a PR I reviewed' },
   { k: 'reviewedMerge', icon: 'git-merge', name: 'A PR I reviewed is merged', sub: 'Off by default: most of them are' },
   { k: 'reset', icon: 'history', name: 'A reset takes my ticket out of an environment', sub: 'While it is still being tested (Deploys tab): merge it again' },
+  { k: 'auto', icon: 'bot', name: 'Auto: a ticket waits for me, a round starts', sub: 'Today’s plan › Auto — also when it stops watching or reaches the round limit' },
 ];
 const ICON = {
   comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge', reset: 'history',
-  qaFail: 'circle-alert', jiraAsk: 'message-circle', qaPass: 'circle-check', jiraMention: 'bell',
+  qaFail: 'circle-alert', jiraAsk: 'message-circle', qaPass: 'circle-check', jiraMention: 'bell', auto: 'bot',
 };
 /** Jira comments (Task settings › Notify › Jira comments has their rows: comments.js). */
 const JIRA = new Set(['qaFail', 'jiraAsk', 'qaPass', 'jiraMention']);
@@ -66,7 +67,7 @@ export function createActivity(ctx) {
     $bell.title = n ? `GitHub activity: ${n} not read yet` : 'GitHub activity on your PRs and the PRs you reviewed';
     $bell.setAttribute('aria-label', $bell.title);
     // A blue dot on the PR chip of a task with something not read yet.
-    const unread = new Set(on ? data.events.filter((e) => !e.read && e.mine && !e.jira).map(refOf) : []);
+    const unread = new Set(on ? data.events.filter((e) => !e.read && e.mine && !e.jira && !e.auto).map(refOf) : []);
     if (tasks.setUnreadPrs(unread)) ctx.rerenderIfTasks();
     if (open) fill();
   }
@@ -125,6 +126,11 @@ export function createActivity(ctx) {
         break;
       case 'reset':
         add(e.by ? b(e.by) : 'Someone', ' reset ', b(e.base), `${e.env ? ` (${e.env})` : ''}: `, el('span', 'pr', e.key || 'your ticket'), ' was taken out', el('span', 'pr', ` · ${repoName(e)}`));
+        break;
+      case 'auto':
+        // The key is on the line below: the text without it.
+        add(String(e.text || '').replace(new RegExp(`^${String(e.key || '').replace(/[-]/g, '\\-')}(?!\\d):?\\s*`), '') || 'Auto');
+        if (e.what === 'waiting') t.append(el('span', 'need', 'waits for you'));
         break;
       case 'qaFail':
         add(b(e.by), ` reported ${e.result === 'blocked' ? 'it could not be tested' : e.result === 'incomplete' ? 'testing is not finished' : 'a failure'}${e.env ? ` on ${String(e.env).toUpperCase()}` : ''}`);
@@ -215,6 +221,15 @@ export function createActivity(ctx) {
         acts.lastChild.querySelector('span').classList.add('mono');
       }
       if (/^https:\/\//.test(e.url || '')) acts.append(link('btn-ghost', 'external-link', 'Open in Jira', e.url, e));
+    } else if (e.kind === 'auto') {
+      if (e.key && e.what !== 'done') {
+        acts.append(button('btn-primary', 'app-window', 'Open its tab', 'The ticket’s Claude session, in the csm-auto window', async (x) => {
+          markRead([e.id]);
+          x.disabled = true;
+          try { await api('/api/auto/tab', { method: 'POST', body: JSON.stringify({ key: e.key }) }); } catch (err) { toast(err.message || String(err), 'warn'); }
+          x.disabled = false;
+        }));
+      }
     } else if (e.kind === 'reset') {
       const step = tasks.remergeStep(e.key, e.base);
       if (step) {
@@ -301,8 +316,9 @@ export function createActivity(ctx) {
     pop.append(head);
 
     const tabs = el('div', 'gp-tabs');
-    const groups = [['all', 'All', () => true], ['mine', 'My PRs', (e) => e.mine && !e.jira], ['reviewed', 'PRs I reviewed', (e) => !e.mine],
-      ...(ev.some((e) => e.jira) ? [['jira', 'Jira', (e) => !!e.jira]] : [])];
+    const groups = [['all', 'All', () => true], ['mine', 'My PRs', (e) => e.mine && !e.jira && !e.auto], ['reviewed', 'PRs I reviewed', (e) => !e.mine],
+      ...(ev.some((e) => e.jira) ? [['jira', 'Jira', (e) => !!e.jira]] : []),
+      ...(ev.some((e) => e.auto) ? [['auto', 'Auto', (e) => !!e.auto]] : [])];
     for (const [id, label, f] of groups) {
       const t = el('button', `gp-tab${tab === id ? ' on' : ''}`);
       t.type = 'button';

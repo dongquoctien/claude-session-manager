@@ -60,6 +60,14 @@ import {
   prRef,
   ACTIVITY_KINDS,
   attachProgress,
+  claudeStatus,
+  claudeBinNow,
+  liveSessionMap,
+  CLAUDE_INSTALL,
+  AUTO_GROUPS,
+  AUTO_PRESETS,
+  PRESET_NAMES,
+  AUTO_MODES,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
 import { createPlanService } from './planService.js';
@@ -68,6 +76,8 @@ import { createStagingService } from './stagingService.js';
 import { createStartupService } from './startupService.js';
 import { createDeployService } from './deployService.js';
 import { createCommentService } from './commentService.js';
+import { createAutoService } from './autoService.js';
+import { createSetupService } from './setupService.js';
 import { publicDir } from '@csm/ui/dir';
 import { createLiveHub } from './live.js';
 import { createFrontHub } from './front.js';
@@ -155,6 +165,82 @@ export function createServer(opts = {}) {
   const staging = createStagingService({ taskService, ...(opts.stagingDeps || {}) });
   const deploys = createDeployService({ activity, ...(opts.deployDeps || {}) });
   const comments = createCommentService({ taskService, activity, ...(opts.commentDeps || {}) });
+  // Full task data (progress attached) for Auto's watching: what /api/tasks
+  // sends, kept a minute; read again when older and Auto asks.
+  let lastTasks = { at: 0, data: null };
+  const auto = createAutoService({
+    readSettings,
+    getSessions: () => getSessions(),
+    taskService,
+    activity,
+    taskData: async () => {
+      if (Date.now() - lastTasks.at < 60_000 && lastTasks.data) return lastTasks.data;
+      const settings = readSettings();
+      const all = await getSessions();
+      return fullTaskData(settings, all, { wait: true });
+    },
+    ...(opts.autoDeps || {}),
+  });
+  /** /api/tasks' data with everything attached (Auto reads it while watching). */
+  async function fullTaskData(settings, all, o = {}) {
+    await taskService.ensureFresh(settings, all, { wait: o.wait !== false, extraKeys: planService.keys(settings) });
+    const data = taskService.info(all, settings);
+    comments.maybeRead(settings, data);
+    await staging.attach(data, all, settings, {});
+    deploys.maybeRead(settings);
+    deploys.attach(data, settings, {});
+    comments.attach(data, settings, all);
+    attachProgress(data, settings);
+    lastTasks = { at: Date.now(), data };
+    return data;
+  }
+
+  /**
+   * /api/auto…: today's Auto list. Keys must be task keys of the configured
+   * projects; commands are built from the settings (autoService), never sent.
+   */
+  async function handleAuto(req, res, url) {
+    if (req.method === 'GET' && url.pathname === '/api/auto') return send(res, 200, await auto.info());
+    if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+    const body = (await readJson(req)) || {};
+    const settings = readSettings();
+    const keyOf = (v) => (typeof v === 'string' ? parseTaskInput(v, settings.projectKeys) : null);
+    if (url.pathname === '/api/auto/edit') {
+      const add = (Array.isArray(body.add) ? body.add : []).slice(0, 12).map((a) => ({ key: keyOf(a && a.key), mode: a && AUTO_MODES.includes(a.mode) ? a.mode : 'auto' })).filter((a) => a.key);
+      const remove = (Array.isArray(body.remove) ? body.remove : []).map(keyOf).filter(Boolean);
+      const mode = body.mode && keyOf(body.mode.key) && AUTO_MODES.includes(body.mode.mode) ? { key: keyOf(body.mode.key), mode: body.mode.mode } : null;
+      const on = typeof body.on === 'boolean' ? body.on : null;
+      if (on === true && !settings.taskCommand) return send(res, 400, { error: 'Set the task command in Task settings › Tasks first.' });
+      await auto.edit({ add, remove, mode, on });
+      if (on === true) auto.tick().catch(() => {});
+      return send(res, 200, await auto.info());
+    }
+    const key = keyOf(body.key);
+    if (!key) return send(res, 400, { error: 'Not a task key' });
+    if (url.pathname === '/api/auto/start') {
+      // Start (or send the next step to) one ticket now: investigate when it
+      // has not started, implement once it is planned. Rounds start by themselves.
+      const info = await auto.info();
+      const t = info.tickets.find((x) => x.key === key);
+      if (!t) return send(res, 404, { error: `${key} is not in today's Auto list.` });
+      const phase = t.start;
+      if (!phase) return send(res, 409, { error: `${key} has nothing to start now (${t.state}).` });
+      const round = phase === 'qa' || phase === 'review' ? { n: (t.rounds || 0) + 1, from: phase, comments: [], sig: null } : undefined;
+      const r = await auto.send(key, phase, { by: 'user', round });
+      return send(res, r.error ? 409 : 200, r);
+    }
+    if (url.pathname === '/api/auto/stop') {
+      const r = await auto.stop(key);
+      return send(res, r.error ? 409 : 200, r);
+    }
+    if (url.pathname === '/api/auto/tab') {
+      const r = await auto.tab(key);
+      return send(res, r.error ? 409 : 200, r);
+    }
+    return send(res, 404, { error: 'not found' });
+  }
+
+  const setup = createSetupService({ readSettings, taskService, getSessions: () => getSessions(), appVersion: APP_VERSION, ...(opts.setupDeps || {}) });
   /** Top-left of the free area beside the pinned Sessions window (last dock). */
   let pipFree = null;
   /** csm's theme on the page that last said (POST /api/ui-theme): terminal colours follow it. */
@@ -452,8 +538,22 @@ export function createServer(opts = {}) {
         // Where each task is (DEV / STG / PR / PROD) and what to do now: from
         // everything above, so it goes last.
         attachProgress(data, settings);
+        lastTasks = { at: Date.now(), data };
         return send(res, 200, data);
       }
+
+      if (url.pathname === '/api/claude' && req.method === 'GET') {
+        // Claude Code on this computer: installed, signed in, version. Only
+        // `loggedIn` and the plan are kept from `claude auth status`.
+        const st = await claudeStatus({ fresh: url.searchParams.get('fresh') === '1' });
+        return send(res, 200, {
+          state: st.state, version: st.version, onPath: st.onPath, shim: st.shim, loggedIn: st.loggedIn, plan: st.plan,
+          features: st.features, install: CLAUDE_INSTALL, platform: process.platform,
+        });
+      }
+
+      if (url.pathname.startsWith('/api/auto')) return await handleAuto(req, res, url);
+      if (url.pathname.startsWith('/api/setup/')) return await setup.handle(req, res, url, { send, readJson });
 
       if (url.pathname.startsWith('/api/staging/') && (req.method === 'POST' || req.method === 'GET')) {
         return await handleStaging(req, res, url);
@@ -869,6 +969,8 @@ export function createServer(opts = {}) {
           gh,
           // Review requests recorded (Task settings › Pull requests).
           reviewLog: reviewLogStats(),
+          // Task settings › Auto: the checklist and its presets.
+          autoChecklist: { groups: AUTO_GROUPS, presets: AUTO_PRESETS, names: PRESET_NAMES },
           // Terminal colours: only Windows Terminal takes a scheme.
           terminal: {
             wt: process.platform === 'win32' && !!findWindowsTerminal(),
@@ -1139,7 +1241,7 @@ export function createServer(opts = {}) {
   });
 
   // The "terminal in front" helper is a process of its own: never outlive the server.
-  server.on('close', () => frontHub.close());
+  server.on('close', () => { frontHub.close(); auto.close(); });
   return { server, token };
 }
 
@@ -1166,6 +1268,21 @@ export function start(opts = {}) {
 }
 
 // --- handlers -------------------------------------------------------------
+
+const NEED_CLAUDE = { error: 'Claude Code is not installed on this computer.', needClaude: true };
+
+/**
+ * The claude to start: its full path (found even when this process's PATH
+ * is older than the install). Not found → asked again at once, so "I just
+ * installed it" works without restarting csm.
+ * @returns {Promise<string|null>}
+ */
+async function claudeBinFor() {
+  const bin = claudeBinNow();
+  if (bin) return bin;
+  const st = await claudeStatus({ fresh: true });
+  return st.bin;
+}
 
 /**
  * @param {{ prompt?: string, colors?: { colorScheme?: string, settingsFile?: string }, remergeBranch?: (key: string, want: string|null) => string|null }} [extra]
@@ -1206,10 +1323,17 @@ async function handleOpen(res, body, findForAction, pipFree, extra = {}) {
     if (!prompt) { send(res, 400, { error: 'That command is not set up in Task settings.' }); return null; }
   }
 
+  // No Claude Code here: a running one can still be switched to; anything
+  // that would start claude says so instead of opening a tab that fails.
+  const dry = !!(body && body.dryRun);
+  const bin = dry ? 'claude' : await claudeBinFor();
+  if (!bin && !(liveSessionMap().get(match.id) && !(body && body.fork))) { send(res, 409, NEED_CLAUDE); return null; }
+
   // Already running → switch to its window instead of a second `claude
   // --resume` on the same transcript; otherwise resume in a new terminal.
   // openSession reads the live registry fresh (the scan above may be cached).
   const r = await openSession(match, {
+    claudeBin: bin || 'claude',
     fork: !!(body && body.fork),
     // Default ON (friction-free resume); the UI sends false to opt out.
     skipPermissions: body && body.skipPermissions !== undefined
@@ -1295,9 +1419,12 @@ async function handleNew(res, body, pipFree, colors = {}) {
     firstCommand = buildFirstCommand(settings, b.firstCommand, taskKey);
     if (!firstCommand) { send(res, 400, { error: 'That first command is not set up in Task settings.' }); return null; }
   }
+  const bin = b.dryRun ? 'claude' : await claudeBinFor();
+  if (!bin) { send(res, 409, NEED_CLAUDE); return null; }
   let r;
   try {
     r = await startNewSession({
+      claudeBin: bin,
       cwd: b.cwd,
       name: b.name,
       firstCommand,
@@ -1520,12 +1647,12 @@ async function serveStatic(res, pathname, token) {
   res.end(data);
 }
 
-function readJson(req) {
+function readJson(req, max = 1_000_000) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (c) => {
       raw += c;
-      if (raw.length > 1_000_000) reject(new Error('body too large'));
+      if (raw.length > max) reject(new Error('body too large'));
     });
     req.on('end', () => {
       if (!raw) return resolve({});

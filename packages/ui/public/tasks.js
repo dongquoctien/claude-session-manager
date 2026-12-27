@@ -3072,6 +3072,7 @@ export function createTasks(ctx) {
     linkButton,
     openLink,
     openSettings,
+    closeSettings,
     taskOptions,
     jiraTicket,
     optionPill,
