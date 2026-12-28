@@ -5,7 +5,7 @@
  * can't be carried anywhere else.
  */
 
-const FIELDS = 'summary,status,issuetype,parent,issuelinks,priority,updated,reporter';
+const FIELDS = 'summary,status,issuetype,parent,issuelinks,priority,updated,reporter,duedate';
 const BATCH = 50;
 
 /**
@@ -21,6 +21,7 @@ const BATCH = 50;
  * @property {{ key: string, type: string }[]} links   related issues (relates / blocks / clones…)
  * @property {string|null} updated   when anything on it last changed (a new comment too): Jira's own string
  * @property {{ id: string, name: string }|null} reporter
+ * @property {string|null} due   Jira's due date, YYYY-MM-DD (a date, no time)
  */
 
 /** @param {*} f issue.fields @returns {Omit<JiraIssue,'key'>} */
@@ -50,8 +51,12 @@ function shape(key, f) {
     updated: typeof f.updated === 'string' ? f.updated.slice(0, 40) : null,
     reporter: f.reporter && typeof f.reporter.accountId === 'string' && /^[A-Za-z0-9:_-]{6,128}$/.test(f.reporter.accountId)
       ? { id: f.reporter.accountId, name: String(f.reporter.displayName || '').slice(0, 80) } : null,
+    due: dueOf(f),
   };
 }
+
+/** Jira's `duedate` when it is a plain YYYY-MM-DD date, else null. */
+const dueOf = (f) => (typeof f.duedate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.duedate) ? f.duedate : null);
 
 /**
  * One GET to the site. Throws an Error with `.status` on HTTP errors.
@@ -177,7 +182,7 @@ export async function fetchTicketFacts(cred, keys, personFields = [], deps = {})
     };
     for (const id of ['reporter', ...ids]) take(f[id]);
     return {
-      due: typeof f.duedate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.duedate) ? f.duedate : null,
+      due: dueOf(f),
       priority: (f.priority && typeof f.priority.name === 'string' && f.priority.name) || null,
       people: people.slice(0, 30),
     };
@@ -213,7 +218,7 @@ function shapeQueue(key, f) {
     statusCategory: base.statusCategory,
     type: base.type,
     priority: (f.priority && typeof f.priority.name === 'string' && f.priority.name) || null,
-    due: typeof f.duedate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.duedate) ? f.duedate : null,
+    due: dueOf(f),
     parent: base.parent ? base.parent.key : null,
   };
 }

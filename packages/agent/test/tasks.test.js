@@ -40,9 +40,9 @@ function writeConv(slug, id, lines, ageMin = 1) {
 
 const issues = {
   'ELS-5120': { key: 'ELS-5120', summary: 'Cancellation fee shows the wrong currency', status: 'Ready for Prod', type: 'Story', subtask: false, parent: null, links: [] },
-  'ELS-5121': { key: 'ELS-5121', summary: 'DEV QA', status: 'Done', type: 'Sub-task', subtask: true, parent: { key: 'ELS-5120', summary: 'Cancellation fee shows the wrong currency', status: 'Ready for Prod', type: 'Story' }, links: [] },
+  'ELS-5121': { key: 'ELS-5121', summary: 'DEV QA', status: 'Done', due: '2026-01-05', type: 'Sub-task', subtask: true, parent: { key: 'ELS-5120', summary: 'Cancellation fee shows the wrong currency', status: 'Ready for Prod', type: 'Story' }, links: [] },
   'ELS-7': { key: 'ELS-7', summary: 'Rounding', status: 'In Progress', type: 'Bug', subtask: false, parent: null, links: [] },
-  'ELS-9': { key: 'ELS-9', summary: 'Follow-up', status: 'In Progress', type: 'Bug', subtask: false, parent: null, links: [] },
+  'ELS-9': { key: 'ELS-9', summary: 'Follow-up', status: 'In Progress', due: '2030-01-05', type: 'Bug', subtask: false, parent: null, links: [] },
 };
 
 before(async () => {
@@ -167,6 +167,13 @@ test('/api/tasks: grouped, sub-task rolled up, next step, routines; Jira only fo
   assert.ok(!JSON.stringify(body).includes('fake'), 'no token in the answer');
   const sum = await api('/api/tasks?summary=1');
   assert.equal(sum.body.actionable, 1);
+});
+
+test('/api/tasks: each task carries its Jira due date; a Done sub-task\'s sets none', async () => {
+  const { body } = await api('/api/tasks');
+  assert.deepEqual(body.tasks['ELS-9'].due, { date: '2030-01-05', key: 'ELS-9' });
+  assert.equal(body.tasks['ELS-5120'].due, null, 'no date of its own, and its only sub-task is Done');
+  assert.equal(body.tasks['ELS-9'].issue.due, '2030-01-05');
 });
 
 test('search matches the task key and its Jira status', async () => {

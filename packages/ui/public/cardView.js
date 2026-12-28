@@ -24,6 +24,7 @@
 export const CARD_ITEMS = [
   { id: 'rel', label: 'Related tickets', group: 'task', desc: 'Jira links of the task: related, blocks…' },
   { id: 'sum', label: 'Jira summary', group: 'task', desc: 'The task\'s title from Jira' },
+  { id: 'due', label: 'Due date', group: 'task', desc: 'Its Jira due date until it is finished: red once overdue, amber on the day' },
   { id: 'folder', label: 'Folder', group: 'row', desc: 'Where each conversation ran (the task head names its repos)' },
   { id: 'branch', label: 'Branch', group: 'row', desc: 'The branch it worked on' },
   { id: 'when', label: 'Time', group: 'row', desc: 'When it was last active' },
@@ -129,6 +130,7 @@ const PROGRESS = '<div class="pg-wrap"><div class="prog"><span class="pg-bar">'
 export const SAMPLE = {
   rel: { base: `<span class="rel-wrap"><a class="rel-chip">${ic('link')}<span>related ABC-120</span></a></span>`, ctx: 'task-line' },
   sum: { base: '<span class="task-sum">Limit sign-in attempts on the admin page</span>', ctx: 'task-line' },
+  due: { base: `<span class="q-due task-due today">${ic('calendar-clock')}<span>due today</span></span>`, ctx: 'task-line' },
   linked: { base: '<span class="chip-wrap"><span class="key-src sure">linked by you</span></span>', ctx: 'row-meta' },
   folder: { base: `<span class="folder">${ic('folder')}<span>D:\\Code\\web</span></span>`, ctx: 'row-meta' },
   branch: { base: `<span class="branch">${ic('git-branch')}<span class="name">ABC-123-sign-in-limit</span></span>`, ctx: 'row-meta' },
@@ -144,7 +146,7 @@ export const SAMPLE = {
 export function sampleCard() {
   return `${SAMPLE.phases.base}<section class="group task-group">`
     + `<div class="task-head"><div class="task-line"><a class="task-key">${ic('ticket')}<span>ABC-123</span></a>`
-    + `<span class="st st-progress">In Progress</span>${SAMPLE.sum.base}${SAMPLE.rel.base}`
+    + `<span class="st st-progress">In Progress</span>${SAMPLE.due.base}${SAMPLE.sum.base}${SAMPLE.rel.base}`
     + `<span class="task-repos">${ic('folder')}<span>web</span></span><span class="group-count">1</span></div></div>`
     + `<div class="task-info">${PROGRESS}</div>`
     + `<div class="row in-front"><span class="row-star">${ic('star')}</span><div class="row-main">`

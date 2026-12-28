@@ -15,6 +15,7 @@ import { createSettingsTabs, TAB_NAMES } from './settingsTabs.js';
 import { createStaging } from './staging.js';
 import { createDeploys, when as whenShort } from './deploys.js';
 import { createProgress } from './progress.js';
+import { dueChip, dueOptions, matchesDue, dueLabel } from './due.js';
 
 const SOURCE_NOTE = {
   linked: 'linked by you',
@@ -1187,6 +1188,14 @@ export function createTasks(ctx) {
     }
     if (issue && issue.status) line.append(pill(issue));
     if (g.t && g.t.inMaster) line.append(inMasterBadge(g.t.inMaster, 'task'));
+    // Its Jira due date (none once finished): red when overdue, amber today.
+    const dc = g.t && !g.t.finished && g.t.due ? dueChip(g.t.due.date) : null;
+    if (dc) {
+      const d = el('span', `q-due task-due${dc.cls ? ` ${dc.cls}` : ''}`);
+      d.append(icon('calendar-clock'), el('span', null, dc.text));
+      d.title = `Jira due date: ${dc.long}${g.t.due.key !== g.rk ? `, of its sub-task ${g.t.due.key}` : ''}`;
+      line.append(d);
+    }
     // Without a Jira summary: a PR title, else a conversation title — minus
     // the key itself (a session renamed to just the key says nothing more).
     const strip = (t) => String(t || '').replace(/^[\s[(]*/, '').replace(new RegExp(`^(?:\\w+\\()?${g.rk}\\b[\\])]*[\\s:.,—–-]*`, 'i'), '').trim();
@@ -1735,7 +1744,7 @@ export function createTasks(ctx) {
     if (it.status) l1.append(pill({ status: it.status, statusCategory: it.statusCategory }));
     if (it.dueLabel) {
       const d = el('span', `q-due ${it.dueLabel.cls}`);
-      d.append(icon('calendar-check'), el('span', null, it.dueLabel.text));
+      d.append(icon('calendar-clock'), el('span', null, it.dueLabel.text));
       d.title = `Jira due date: ${it.due}`;
       l1.append(d);
     }
@@ -2962,7 +2971,7 @@ export function createTasks(ctx) {
       if (f) out.push(filterTag(f, j.filterName));
       if (j.dueLabel) {
         const d = el('span', `q-due ${j.dueLabel.cls}`);
-        d.append(icon('calendar-check'), el('span', null, j.dueLabel.text));
+        d.append(icon('calendar-clock'), el('span', null, j.dueLabel.text));
         d.title = `Jira due date: ${j.due}`;
         out.push(d);
       }
@@ -3054,6 +3063,10 @@ export function createTasks(ctx) {
     deployOptions: (sessions, current) => deploys.filterOptions(sessions, taskOfSession, current),
     matchesDeploy: (s, v) => deploys.matches(taskOfSession(s), v),
     deployLabel: (v) => deploys.label(v),
+    /** The Due filter (tasks' Jira due dates): options with counts, a match, its words. */
+    dueOptions: (sessions) => dueOptions(sessions, taskOfSession),
+    matchesDue: (s, v) => matchesDue(taskOfSession(s), v),
+    dueLabel: (v) => dueLabel(v),
     /** Today's plan: a ticket's deploy cells, and the report lines. */
     deployCells: (key) => {
       const t = taskInfo(rollupOf(key));

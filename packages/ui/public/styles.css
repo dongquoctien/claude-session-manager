@@ -3407,6 +3407,7 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .cv-empty,
 .cv-root.cv-h-rel .rel-wrap,
 .cv-root.cv-h-sum .task-sum,
+.cv-root.cv-h-due .task-due,
 .cv-root.cv-h-phases .pg-sec,
 .cv-root.cv-h-folder .task-group .row-meta .folder,
 .cv-root.cv-h-branch .row-meta .branch,

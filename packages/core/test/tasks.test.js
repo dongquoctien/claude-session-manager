@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectTask, parseTaskInput, keyFinder, findKey, routineOf, recordTaskHistory, removedOf, taskBranchOf, worktreeName } from '../src/tasks.js';
+import { detectTask, parseTaskInput, keyFinder, findKey, routineOf, recordTaskHistory, removedOf, taskBranchOf, worktreeName, taskDue } from '../src/tasks.js';
 import { normalizeSettings } from '../src/settings.js';
 
 const settings = normalizeSettings({
@@ -132,4 +132,24 @@ test('taskBranchOf: a worktree folder of the task when no branch says it', () =>
   assert.deepEqual(taskBranchOf({ branch: 'master', branches: ['master'], cwds }, ['DBZ-42']), { name: 'DBZ-42-market', via: 'worktree' });
   assert.equal(taskBranchOf({ branch: 'develop', cwds: ['D:\\a\\.claude\\worktree\\ELS-8-other'] }, ['ELS-9']), null, 'another task\'s worktree is not this task\'s branch');
   assert.deepEqual(taskBranchOf({ branch: 'develop', branches: ['ELS-9-fix'], cwds: ['/x/worktrees/ELS-9-wt'] }, ['ELS-9']), { name: 'ELS-9-fix', via: 'branch' }, 'a branch wins over a folder');
+});
+
+test('taskDue: the task\'s own due date, else the earliest unfinished sub-task\'s', () => {
+  const issues = {
+    'ABC-1': { key: 'ABC-1', due: '2026-12-22', status: 'In Progress' },
+    'ABC-2': { key: 'ABC-2', due: '2026-12-10', status: 'Done' },
+    'ABC-3': { key: 'ABC-3', due: '2026-12-18', status: 'In Progress' },
+    'ABC-4': { key: 'ABC-4', due: '2026-12-15', status: 'IN REVIEW' },
+    'ABC-5': { key: 'ABC-5', due: null, status: 'To Do' },
+  };
+  const of = (k) => issues[k];
+  const fin = (s) => s === 'Done';
+  // Its own date wins, even when a sub-task's is earlier.
+  assert.deepEqual(taskDue('ABC-1', issues['ABC-1'], ['ABC-1', 'ABC-3', 'ABC-4'], of, fin), { date: '2026-12-22', key: 'ABC-1' });
+  // None of its own: the earliest sub-task that is not finished (ABC-2 is Done).
+  assert.deepEqual(taskDue('ABC-9', { due: null }, ['ABC-9', 'ABC-2', 'ABC-3', 'ABC-4', 'ABC-5'], of, fin), { date: '2026-12-15', key: 'ABC-4' });
+  assert.deepEqual(taskDue('ABC-9', null, ['ABC-9', 'ABC-3'], of, fin), { date: '2026-12-18', key: 'ABC-3' });
+  // Only finished or undated sub-tasks, or none at all: no date.
+  assert.equal(taskDue('ABC-9', { due: null }, ['ABC-9', 'ABC-2', 'ABC-5'], of, fin), null);
+  assert.equal(taskDue('ABC-9', undefined, new Set(['ABC-9', 'ABC-7']), of, fin), null);
 });

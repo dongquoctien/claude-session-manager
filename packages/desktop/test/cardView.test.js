@@ -58,7 +58,7 @@ test('Task settings has the Cards tab; the filter bar has no button for it', () 
 test('the sample card has every part, and every part has its picture', () => {
   const card = sampleCard();
   const part = {
-    rel: 'class="rel-wrap"', sum: 'class="task-sum"', folder: 'class="folder"', branch: 'class="branch"',
+    rel: 'class="rel-wrap"', sum: 'class="task-sum"', due: 'class="q-due task-due', folder: 'class="folder"', branch: 'class="branch"',
     when: 'class="when"', id: 'class="id"', src: 'class="src"', prompt: 'class="row-preview"', linked: 'class="key-src sure"',
     phases: 'class="pg-sec"', front: 'class="front-badge"',
   };

@@ -51,6 +51,7 @@ packages/
                          progress.js = a task's progress bar, the line
                          under it, its popup;
                          cardView.js = Task settings › Cards (parts of a card shown);
+                         due.js = a task's due date chip + the Due filter;
                          front.js = mark / scroll to the terminal in front;
                          toTop.js = the Back to top button;
                          settingsTabs.js = the tabs of Task settings;
@@ -697,6 +698,24 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
   conversations' tasks (rolled up; guessed keys count, as the Tasks layout
   files them) in workflow order with counts, then No task. Hidden in the bar
   and the popover while Jira is not set up (`.fb-na`).
+- **Due date** (`ui/public/due.js`, Cards › Due date, Filters › Due date):
+  the task search asks Jira for `duedate` (`issue.due`, YYYY-MM-DD only).
+  Each task in `/api/tasks` has `due` = `{date, key}`: its own date, else
+  the earliest of its **unfinished** sub-tasks' (`taskDue`; a Done
+  sub-task sets nothing). The card head shows it after the status, worded
+  like the From Jira rows (`q-due`, calendar-clock icon): red "overdue N
+  days", amber "due today", else "due tomorrow" / "due Wed" / "due
+  Jan 5"; the tooltip has the full date and the sub-task it came from.
+  **Overdue counts until the task is finished** (`finishedStatuses`),
+  whatever its phase: the user chose this over "only while it is To Do /
+  In Progress", so IN REVIEW / Ready for Prod past their date are red
+  too. A finished task shows no date. Counted against the page's clock
+  (local days), so it turns at midnight without asking the agent. The
+  **Due filter** (pinnable; hidden while Jira is not set up): Overdue /
+  Due today / Next 7 days (1–7) / Later / No due date, every one offered
+  with how many conversations (an empty one too); finished tasks and
+  conversations with no task are in none. Real data on 2026-12-28: 33 of
+  35 tasks had a due date, 4 conversations overdue.
 
 ## From Jira (`core/queue.js`, `/api/queue/*`, top of the Tasks layout)
 

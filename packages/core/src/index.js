@@ -63,6 +63,7 @@ export {
   routineOf,
   recordTaskHistory,
   removedOf,
+  taskDue,
   taskBranchOf,
   worktreeName,
   TASK_KEY_RE,
