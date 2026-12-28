@@ -16,10 +16,12 @@ const KINDS = [
   { k: 'reply', icon: 'corner-down-right', name: 'Someone replies to my comment', sub: 'On a PR I reviewed' },
   { k: 'reviewedMerge', icon: 'git-merge', name: 'A PR I reviewed is merged', sub: 'Off by default: most of them are' },
   { k: 'reset', icon: 'history', name: 'A reset takes my ticket out of an environment', sub: 'While it is still being tested (Deploys tab): merge it again' },
+  { k: 'fixOn', icon: 'user-check', name: 'My fix is on DEV / STG', sub: 'Every commit is deployed there after a QA failure or a merge that missed some: ask QA to test again' },
+  { k: 'ready', icon: 'send', name: 'A ticket I watch is ready to release', sub: 'Select tasks › More › Watch' },
   { k: 'auto', icon: 'bot', name: 'Auto: a ticket waits for me, a round starts', sub: 'Today’s plan › Auto — also when it stops watching or reaches the round limit' },
 ];
 const ICON = {
-  comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge', reset: 'history',
+  comment: 'message-circle', approve: 'circle-check', merge: 'git-merge', resolve: 'check-check', reply: 'corner-down-right', reviewedMerge: 'git-merge', reset: 'history', fixOn: 'user-check', ready: 'send',
   qaFail: 'circle-alert', jiraAsk: 'message-circle', qaPass: 'circle-check', jiraMention: 'bell', auto: 'bot',
 };
 /** Jira comments (Task settings › Notify › Jira comments has their rows: comments.js). */
@@ -127,6 +129,12 @@ export function createActivity(ctx) {
       case 'reset':
         add(e.by ? b(e.by) : 'Someone', ' reset ', b(e.base), `${e.env ? ` (${e.env})` : ''}: `, el('span', 'pr', e.key || 'your ticket'), ' was taken out', el('span', 'pr', ` · ${repoName(e)}`));
         break;
+      case 'fixOn':
+        add(el('span', 'pr', e.key || 'Your ticket'), ' is on ', b(e.env || e.base), ' with every commit');
+        break;
+      case 'ready':
+        add(el('span', 'pr', e.key || 'A ticket you watch'), ' is ', b(e.text || 'ready to release'));
+        break;
       case 'auto':
         // The key is on the line below: the text without it.
         {
@@ -233,6 +241,21 @@ export function createActivity(ctx) {
           x.disabled = false;
         }));
       }
+    } else if (e.kind === 'fixOn') {
+      const step = tasks.commentStep(e.key, 'askQa');
+      if (step) {
+        acts.append(button('btn-primary', 'user-check', step.command, step.live
+          ? `Switch to “${step.title}” (open now; it did this task's work) and copy ${step.command} to paste there`
+          : `Resume “${step.title}” (it did this task's work) and send it ${step.command}`, (x) => {
+          markRead([e.id]);
+          step.run(x);
+        }));
+        acts.lastChild.querySelector('span').classList.add('mono');
+      }
+      if (/^https:\/\/github\.com\//.test(e.url)) acts.append(link('btn-ghost', 'external-link', 'The deploy run', e.url, e));
+    } else if (e.kind === 'ready') {
+      acts.append(button('btn-primary', 'send', 'Post PR…', 'Check its PR and post it for review', () => { markRead([e.id]); close(); tasks.postPr(e.key); }));
+      if (/^https:\/\/github\.com\//.test(e.url)) acts.append(link('btn-ghost', 'external-link', 'On GitHub', e.url, e));
     } else if (e.kind === 'reset') {
       const step = tasks.remergeStep(e.key, e.base);
       if (step) {
@@ -273,7 +296,7 @@ export function createActivity(ctx) {
       mk.append(icon('sparkles'));
       q.append(mk, document.createTextNode(e.text));
       bd.append(q);
-    } else if (e.text && !e.auto) bd.append(quote(e.text)); // Auto's text is its headline already
+    } else if (e.text && !e.auto && e.kind !== 'ready') bd.append(quote(e.text)); // Auto's text is its headline already
     if (e.kind === 'reply' && e.quote) bd.append(el('div', 'm sub', `on your comment: ${e.quote}`));
     if (e.kind === 'merge' || e.kind === 'reviewedMerge') {
       const by = el('div', 'm');

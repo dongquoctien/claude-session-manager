@@ -190,7 +190,7 @@ test('settled answers are kept: a restart reads only what moved', async () => {
   const file = path.join(dir, 'csm-deploys.json');
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(saved.heads['o/app|develop'], 'h1');
-  assert.ok(Array.isArray(saved.commits['o/app|develop'].c));
+  assert.ok(Array.isArray(saved.commits['o/app|develop'].c2));
   const again = createDeployService({ deployReader: w.reader, now: () => clock.t, file });
   w.calls.length = 0;
   await again.read(settings);
@@ -282,5 +282,67 @@ test('HTTP: /api/deploys/refresh, and "merge it again" only for a branch the tas
     server.closeAllConnections();
     server.close();
     process.env.CLAUDE_CONFIG_DIR = before;
+  }
+});
+
+test('a fix pushed after the merge: behind, then on with all of it (told once); notes and "not needed" ask nothing', async () => {
+  const old = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'csm-deploys-cfg-'));
+  try {
+    const w = world();
+    const wc = (oid, msg, at) => ({ oid, msg, at, au: at, diff: '+1-0', parents: ['m0'] });
+    w.work = { tip1: [wc('w1', 'ABC-1 login', T0 - 6 * H)], tip2: [wc('w1', 'ABC-1 login', T0 - 6 * H), wc('w2', 'ABC-1 fix', T0 - 1 * H), wc('w3', 'ABC-1 note', T0 - 0.9 * H)] };
+    w.develop = [c('w1', 'ABC-1 login', T0 - 6 * H, 'm0')];
+    w.runs.develop = [okRun({ sha: 'w1', created: T0 - 3 * H, queued: T0 - 3 * H, updated: T0 - 2.5 * H })];
+    const base = w.reader;
+    w.reader = async () => {
+      const r = await base();
+      return { ...r, compare: async (repo, b, head) => (w.work[head] ? { commits: w.work[head], ahead: 1, truncated: false } : r.compare(repo, b, head)),
+        files: async (repo, b, head) => { w.calls.push(`files ${head}`); return head === 'w3' ? ['notes/x.md'] : ['src/a.js']; } };
+    };
+    const clock = { t: T0 };
+    const events = [];
+    const { s } = svc(w, clock, events);
+    const st = { ...settings, rules: { ...settings.rules, inProgress: ['In Progress'], inReview: [] }, deploys: { ...settings.deploys, every: 0 } };
+    const get = async (sha) => {
+      const data = { actionable: 0, tasks: { 'ABC-1': task('ABC-1', { issue: { status: 'In Progress', summary: 'x' }, prs: [{ repo: 'o/app', number: 5, base: 'main', head: 'ABC-1-login', headSha: sha, state: 'OPEN' }] }) } };
+      s.attach(data, st);
+      return data.tasks['ABC-1'].deploy;
+    };
+    await s.read(st);
+    await get('tip1');
+    await s.read(st); // the attach said which branches to read
+    let d = await get('tip1');
+    assert.deepEqual([d.cells[0].state, d.cells[0].commits.have, d.cells[0].commits.total], ['on', 1, 1]);
+    assert.equal(d.step, null);
+    await get('tip2');
+    await s.read(st);
+    d = await get('tip2');
+    assert.equal(d.cells[0].state, 'behind');
+    assert.equal(d.cells[0].repos[0].was, 'on');
+    assert.deepEqual(d.cells[0].repos[0].commits.missing.map((x) => x.oid), ['w2'], 'the note is not a missing fix');
+    assert.deepEqual([d.step.id, d.step.behind, d.step.command], ['remerge', 1, '/open-pr-to develop']);
+    assert.equal(s.remergeBranch('ABC-1', 'develop'), 'develop');
+    assert.deepEqual(events, []);
+    // Not needed: quiet until the work branch moves; taken back.
+    await s.skip('ABC-1', d.cells[0]);
+    d = await get('tip2');
+    assert.deepEqual([d.cells[0].state, d.step, d.cells[0].repos[0].commits.skipped], ['on', null, true]);
+    await s.skip('ABC-1', d.cells[0], true);
+    d = await get('tip2');
+    assert.equal(d.cells[0].state, 'behind');
+    // Cherry-picked and deployed.
+    clock.t = T0 + H;
+    w.head = 'h2';
+    w.develop = [...w.develop, { ...wc('e2', 'ABC-1 fix', T0 - 1 * H), at: T0 + 0.2 * H, parents: ['w1'] }];
+    w.runs.develop = [okRun({ id: 2, sha: 'e2', created: T0 + 0.3 * H, queued: T0 + 0.3 * H, updated: T0 + 0.5 * H }), ...w.runs.develop];
+    await s.read(st);
+    d = await get('tip2');
+    assert.equal(d.cells[0].state, 'on');
+    assert.equal(d.cells[0].since, T0 + 0.5 * H);
+    await get('tip2');
+    assert.deepEqual(events.map((e) => [e.kind, e.key, e.env]), [['fixOn', 'ABC-1', 'DEV']]);
+  } finally {
+    if (old === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = old;
   }
 });

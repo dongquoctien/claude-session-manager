@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { launch, buildLaunch } from './launcher.js';
 import { placeLaunched } from './open.js';
-import { cleanCommand } from './settings.js';
+import { cleanCommand, MAX_BATCH_COMMAND } from './settings.js';
 
 /** Longest display name passed to `claude --name`. */
 export const MAX_NAME_LENGTH = 80;
@@ -161,7 +161,7 @@ export async function startNewSession(opts = {}, deps = {}) {
   const id = (deps.uuid || crypto.randomUUID)();
   const name = cleanSessionName(opts.name);
   // Only a command csm built itself (settings.buildFirstCommand) gets here.
-  const prompt = typeof opts.firstCommand === 'string' && cleanCommand(opts.firstCommand) ? opts.firstCommand : null;
+  const prompt = typeof opts.firstCommand === 'string' && cleanCommand(opts.firstCommand, MAX_BATCH_COMMAND) ? opts.firstCommand : null;
   /** @type {import('./launcher.js').LaunchOptions} */
   const launchOpts = {
     cwd: folder.path,

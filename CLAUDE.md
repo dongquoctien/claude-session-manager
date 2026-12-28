@@ -26,7 +26,8 @@ packages/
                          staging sheet (excel.js, stagingSheet.js,
                          workbookLink.js, gitPushed.js,
                          read without Excel: xlsx.js),
-                         deploys per environment (deploys.js),
+                         deploys per environment (deploys.js, envCommits.js),
+                         can a PR be posted (prGates.js),
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
@@ -48,6 +49,7 @@ packages/
                          activity.js = GitHub activity bell + popup;
                          staging.js = staging sheet chip, popup, dialogs;
                          deploys.js = deploy details popup, filter;
+                         batch.js = Select tasks: post PRs, ask QA, merge;
                          progress.js = a task's progress bar, the line
                          under it, its popup;
                          cardView.js = Task settings › Cards (parts of a card shown);
@@ -1249,6 +1251,55 @@ the **release** one. Verified on a real team's repos (read-only):
 - Today's plan's tickets with no task here (done in another conversation)
   get cells too (`data.deploys.extra`, no step).
 - Tests fake the reader (`deployDeps.deployReader`): nothing reaches GitHub.
+
+## Are the fix commits there? (`core/envCommits.js`, `agent/src/deployService.js`)
+
+"On STG" used to mean "some commit of the ticket is there". After QA fails a
+ticket the fix is pushed to the work branch, and nothing said whether it was
+merged and deployed again. Now every commit of the work branch is looked for
+on the environment. Verified on 15 real branches:
+- **Work branch** = the head of the open PR to the release branch (not its
+  `-develop` / `-staging` copy), read by head SHA (`st.work`), in the
+  background after the deploys (`refreshing` while it runs).
+- **Match** (`matchWork`, one to one, merges skipped): same SHA; author time
+  + headline (a cherry-pick keeps both; another diff size = amended since:
+  `changed`, not there); author time + size (reworded); headline alone.
+- **Quiet** commits (`isQuiet`: only documents or tests, or, where services
+  are set up, nothing of a service) are not counted. A test-only commit
+  read as "not on staging" on a ticket QA had passed.
+- **Services** (`deploys.services`: folder → words of workflow names): a
+  change is `on` only when every workflow its folders need built it
+  (`need`, `lacking`). Folder not listed → any deploy with it counts.
+- State **`behind`** only where the task is tested now (staging once it is
+  there or in review, else the first branch). Step "Fix pushed · N new
+  commits not on STG" (runs `remerge`), then deploying, then **Ask QA**
+  (`deploys.askQa`, `{key}` `{env}`). **Not needed** (`/api/deploys/skip`,
+  csm-state `envSkip`) holds until a newer commit. Event `fixOn` once
+  everything is deployed after a QA failure or after being behind.
+
+## Select tasks (`ui/public/batch.js`, `agent/src/batchService.js`, `core/prGates.js`)
+
+Filters › **Select tasks** (Tasks layout): ticks on the cards, quick picks
+(due tomorrow, ready, on staging, all), a bar at the bottom. **One command
+for all the ticked tasks**, not one conversation each:
+- **Post PRs…** (`batch.post`, default the review command): per ticket its
+  gates, read fresh from GitHub in one query (`fetchPrFacts`: draft,
+  conflict, behind, CI, headings of `batch.sections`) + Jira, the staging
+  commits, the review log. Not ready in Jira / no PR = can't be ticked;
+  a conflict, red CI, commits missing or not read yet = unticked. csm posts
+  nothing: the command checks again and asks.
+- Placeholders `{keys}` `{rebase}` (`--rebase`) `{where}` (`--thread=<id>`
+  or `--room`); a word whose value is empty is dropped. The template has no
+  place for one → the dialog says so and disables it (else a ticked
+  Rebase did nothing). A pasted link only gives its id (`threadIdOf`).
+- **Ask QA…** (one environment), **Merge to STG…** (each in its own
+  conversation, one click at a time: they know their branches), **Copy
+  status**, **Watch** (csm-state `watch`; event `ready` when Jira says it
+  is ready to release).
+- `/api/batch/info|preview|start|watch` take keys of the tasks last sent,
+  an action and choices; ≤ 12 keys; the command is built by the agent
+  (`buildBatchCommand`). Runs in a new conversation, or the one the last
+  batch of that kind ran in (`batchRun`).
 
 ## Terminal colours (`core/terminalTheme.js`)
 

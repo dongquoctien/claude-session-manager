@@ -144,7 +144,7 @@ test('settings: deploy environments are checked, the "merge it again" command ta
   assert.deepEqual(s.deploys.envs[0].workflows, ['deploy-dev', 'dev pipeline']);
   assert.deepEqual(s.deploys.envs[1].workflows, ['deploy-test', 'stg pipeline']);
   assert.equal(s.deploys.every, 60);
-  assert.deepEqual(normalizeSettings({}).deploys, { envs: [], remerge: '', every: 5 });
+  assert.deepEqual(normalizeSettings({}).deploys, { envs: [], remerge: '', askQa: '', services: [], every: 5 });
   assert.equal(normalizeSettings({ deploys: { remerge: '/x "$(rm)"' } }).deploys.remerge, '');
 
   assert.equal(buildFirstCommand(s, { kind: 'rule', id: 'remerge', key: 'ABC-1', branch: 'staging' }, 'ABC-1'), '/open-pr-to staging');

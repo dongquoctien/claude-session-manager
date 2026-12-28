@@ -25,12 +25,13 @@
  * @param {(ms: number) => string} h.when
  * @param {(g: any) => boolean} h.unread   GitHub activity not read yet on one of its PRs
  * @param {() => HTMLElement} h.newDot
+ * @param {(g: any, c: any, undo: boolean) => Promise<void>} h.skipCommits  "Not needed" on the commits an environment lacks
  * @param {(id: string, undo: boolean) => Promise<void>} h.dismiss  "No answer needed" on a Jira comment
  */
 export function createProgress(h) {
   const { el, icon } = h;
   const LOOK = { bad: ['warn', 'circle-alert'], action: ['action', 'play'], remind: ['remind', 'bell'], wait: ['wait', 'hourglass'], info: ['info', 'loader'] };
-  const ICON_OF = { askReview: 'send', prPost: 'send', remerge: 'history', stgAdd: 'plus', stgSelect: 'send', feedback: 'message-circle', qaReply: 'message-circle', jiraAsk: 'message-circle', qaFix: 'circle-alert' };
+  const ICON_OF = { askReview: 'send', prPost: 'send', remerge: 'history', stgAdd: 'plus', stgSelect: 'send', feedback: 'message-circle', qaReply: 'message-circle', jiraAsk: 'message-circle', qaFix: 'circle-alert', askQa: 'user-check', mergePr: 'git-pull-request' };
 
   /** Claude's mark: what follows is its reading of a comment, not the comment. */
   function aiMark() {
@@ -67,7 +68,7 @@ export function createProgress(h) {
     if (it.src === 'next') return t.next && t.next.id === it.id ? t.next : null;
     if (it.src === 'deploy') return t.deploy && t.deploy.step && t.deploy.step.id === it.id ? t.deploy.step : null;
     // A Jira comment's Fix / Reply: the agent built the command from the settings.
-    if (it.src === 'comments' && it.command) return { id: it.id, command: it.command };
+    if (it.src === 'comments' && it.command) return { id: it.id, command: it.command, ...(it.env ? { env: it.env } : {}) };
     return null;
   }
 
@@ -200,6 +201,11 @@ export function createProgress(h) {
         row.append(ic, el('span', 'nm', s.label), segs(s.note, el('span', 'nt')));
         sec.append(row);
       }
+      const cell = ph.id === 'pr' ? null : ((g.t.deploy && g.t.deploy.cells) || []).find((c) => c.env === ph.name && !c.release);
+      if (cell && (ph.id === 'stg' || ph.state === 'cur')) {
+        const cb = commitsBox(g, cell);
+        if (cb) sec.append(cb);
+      }
       if (ph.rounds && ph.rounds.length) sec.append(roundsBox(ph.rounds));
       if (ph.id === 'stg') {
         const sheet = h.sheet(g);
@@ -227,6 +233,56 @@ export function createProgress(h) {
       foot.append(a);
     }
     box.append(foot);
+    return box;
+  }
+
+  /** The work branch's commits against one environment: how many are there, which are missing, which service has them. */
+  function commitsBox(g, c) {
+    const repos = c.repos.filter((x) => x.commits && x.commits.total);
+    if (!repos.length) return null;
+    const box = el('div', 'pp-cm');
+    for (const x of repos) {
+      const m = x.commits;
+      const all = m.have === m.total;
+      const hd = el('div', 'cmh');
+      const br = el('span', 'br', m.branch);
+      br.title = `${x.repo}: ${m.branch}`;
+      hd.append(icon('git-branch'), el('b', null, x.repo.split('/').pop()), br, el('span', 'grow'));
+      const n = el('span', `cm-n ${all ? 'ok' : m.skipped || x.state !== 'behind' ? 'dim' : 'bad'}`);
+      n.append(icon(all ? 'check' : 'circle-alert'), el('span', null, `${m.have} of ${m.total} commits`));
+      hd.append(n);
+      box.append(hd);
+      for (const k of m.missing) {
+        const l = el('div', 'c');
+        const a = el('a', 'm');
+        a.href = `https://github.com/${x.repo}/commit/${encodeURIComponent(k.oid)}`;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.title = k.msg;
+        a.append(el('code', null, k.oid.slice(0, 7)), document.createTextNode(k.msg));
+        l.append(icon('x'), a, el('span', 'tm', h.when(k.at)));
+        if (k.changed) l.append(el('span', 'w', `Changed since it was merged to ${c.branch}`));
+        box.append(l);
+      }
+      // Each service's newest build, when the change is known to need some.
+      const need = x.builds.filter((b) => b.need);
+      if (need.length) {
+        const by = el('div', 'by');
+        for (const b of need) {
+          const s = el('span', b.has ? 'ok' : 'no');
+          s.append(icon(b.has ? 'check' : 'hourglass'), el('span', null, `${b.name} ${h.when(b.at)}${b.has ? '' : ': without it'}`));
+          by.append(s);
+        }
+        box.append(by);
+      }
+    }
+    const lacks = repos.some((x) => x.commits.missing.length && !x.commits.skipped && x.state === 'behind');
+    const skipped = repos.some((x) => x.commits.skipped && x.commits.missing.length);
+    if (lacks || skipped) {
+      const act = el('div', 'act');
+      act.append(link(skipped ? 'undo-2' : 'check', skipped ? 'Ask for them again' : 'Not needed', () => h.skipCommits(g, c, skipped)));
+      box.append(act);
+    }
     return box;
   }
 
@@ -415,6 +471,7 @@ export function createProgress(h) {
     const it = p.items.find((i) => i.src === 'comments');
     if (!it) return null;
     if (it.id === 'qaFixing') return { cls: 'fix', icon: 'loader', text: 'Fixing QA failure', title: plain(it.text) };
+    if (it.id === 'askQa') return { cls: 'fix', icon: 'user-check', text: `Fix on ${it.env}: ask QA`, title: plain(it.short) };
     if (it.id === 'qaFix') return { cls: 'bad', icon: 'circle-alert', text: 'QA failed', title: plain(it.text) };
     const role = (it.short.find((x) => x.role) || {}).role;
     const late = it.dueState === 'late';

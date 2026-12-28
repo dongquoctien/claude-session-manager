@@ -8,7 +8,7 @@
  */
 
 /** Icon of each cell state. */
-export const STATE_ICON = { on: 'check', wait: 'clock', run: 'loader', fail: 'circle-alert', gone: 'history', in: 'git-merge', master: 'git-merge', none: '' };
+export const STATE_ICON = { on: 'check', wait: 'clock', run: 'loader', fail: 'circle-alert', gone: 'history', behind: 'circle-alert', in: 'git-merge', master: 'git-merge', none: '' };
 
 const DAY = 86400_000;
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -44,6 +44,7 @@ export function cellText(c, master, now = Date.now()) {
     case 'run': return `deploying${part}`;
     case 'fail': return c.of > 1 ? `${repoName(one('fail').repo)} failed` : 'deploy failed';
     case 'gone': { const g = one('gone'); return `removed ${g && g.lost ? dayMonth(g.lost.at) : ''}`.trim(); }
+    case 'behind': return `${c.commits.behind} commit${s(c.commits.behind)} missing`;
     case 'in': return `${c.release ? `in ${master}` : 'merged'}${part}`;
     case 'master': return `via ${master}`;
     default: return c.release ? 'not yet' : 'no';
@@ -60,6 +61,7 @@ export function cellPhrase(c, master) {
     case 'run': return `Deploying${where('run')}`;
     case 'fail': return `Not deployed${where('fail')}: deploys failing`;
     case 'gone': return `Removed by a reset${where('gone')}`;
+    case 'behind': return `${c.commits.behind} commit${s(c.commits.behind)} missing${where('behind')}`;
     case 'in': return c.release ? `In ${master}` : 'Merged (no deploy runs to check)';
     case 'master': return `In ${master}: ${c.branch} gets it from there`;
     default: return c.release ? `Not in ${master} yet` : `Not in ${c.branch}`;
@@ -76,6 +78,7 @@ export function cellTitle(c, master, now = Date.now()) {
       case 'run': return `${r}: deploying since ${when(x.running && x.running.at, now)}`;
       case 'fail': return `${r}: ${x.failing ? `the ${x.failing.n} deploy${s(x.failing.n)} since ${when(x.failing.since, now)} failed` : 'deploys failing'}`;
       case 'gone': return `${r}: taken out of ${c.branch} by the reset on ${when(x.lost.at, now)}${x.lost.by ? ` (${x.lost.by})` : ''}`;
+      case 'behind': return `${r}: ${x.commits.have} of ${x.commits.total} commits of ${x.commits.branch} in ${c.branch}`;
       case 'in': return `${r}: in ${c.release ? master : c.branch}`;
       case 'master': return `${r}: in ${master}`;
       default: return `${r}: not in ${c.release ? master : c.branch}`;
@@ -93,6 +96,7 @@ export function cellReport(c, master, now = Date.now()) {
     case 'run': return `${c.env} deploying`;
     case 'fail': return `${c.env} ✗ ${c.of > 1 ? `${fails.join(', ')} ` : ''}not deployed (deploys failing)`;
     case 'gone': { const g = c.repos.find((x) => x.state === 'gone'); return `${c.env} ✗ removed by a reset${g && g.lost ? ` ${dayMonth(g.lost.at)}` : ''}`; }
+    case 'behind': return `${c.env} ✗ ${c.commits.have} of ${c.commits.total} commits`;
     case 'in': return `${c.env} ${c.release ? `in ${master}` : 'merged'}`;
     case 'master': return `${c.env} via ${master}`;
     default: return `${c.env} –`;
@@ -143,7 +147,7 @@ export function createDeploys(h) {
     const master = h.master();
     const wrap = el('div', 'env-wrap');
     // Show on cards › Deploys › Needs me: only when a reset removed it or deploys fail.
-    if (d.cells.some((c) => c.state === 'gone' || c.state === 'fail')) wrap.classList.add('cv-needs');
+    if (d.cells.some((c) => ['gone', 'fail', 'behind'].includes(c.state))) wrap.classList.add('cv-needs');
     const b = el('button', 'env-line');
     b.type = 'button';
     b.setAttribute('aria-haspopup', 'dialog');
@@ -217,6 +221,12 @@ export function createDeploys(h) {
     } else {
       out.push(evLine('sub', 'ban', [`Not in ${c.branch}`]));
     }
+    if (!c.release && x.commits && x.commits.total) {
+      const m = x.commits;
+      const all = m.have === m.total;
+      out.push(evLine(all ? 'ok' : x.state === 'behind' ? 'er' : 'sub', all ? 'check' : 'circle-alert', [`${m.have} of ${m.total} commits of `, el('span', 'm', m.branch), m.missing.length ? dim(`: missing ${m.missing.slice(0, 3).map((k) => k.oid.slice(0, 7)).join(', ')}${m.missing.length > 3 ? '…' : ''}`) : '']));
+    }
+    if (x.lacking && x.lacking.length) out.push(evLine('wn', 'hourglass', [`Still to deploy: ${x.lacking.join(', ')}`, dim(' (Task settings › Deploys › Services)')]));
     if (latest.length) {
       const at = Math.max(...latest.map((b) => b.at));
       out.push(evLine('ok', 'check', [latest.map(nameOf).join(', '), dim(` deployed ${when(at, now)}${!c.release && x.newest != null ? ', with its last change' : ''}`)]));
@@ -330,6 +340,7 @@ export function createDeploys(h) {
       opts.push({ value: `on:${e.name}`, label: `On ${e.name}` });
       if (e.release) opts.push({ value: `wait:${e.name}`, label: `Waiting for ${e.name}` });
     }
+    opts.push({ value: 'behind', label: 'Missing commits' });
     opts.push({ value: 'gone', label: 'Removed by a reset' });
     const out = [{ value: '', label: 'Any deploy state' }];
     for (const o of opts) {
@@ -343,6 +354,7 @@ export function createDeploys(h) {
     if (!v) return true;
     const d = t && t.deploy;
     if (!d) return false;
+    if (v === 'behind') return d.cells.some((c) => c.state === 'behind');
     if (v === 'gone') return d.cells.some((c) => c.state === 'gone');
     const [kind, env] = v.split(':');
     const c = d.cells.find((x) => x.env === env);
@@ -353,6 +365,7 @@ export function createDeploys(h) {
   }
   const label = (v) => {
     if (!v) return '';
+    if (v === 'behind') return 'Missing commits';
     if (v === 'gone') return 'Removed by a reset';
     const [kind, env] = v.split(':');
     return kind === 'on' ? `On ${env}` : `Waiting for ${env}`;

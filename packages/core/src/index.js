@@ -42,6 +42,10 @@ export {
   normalizeSettings,
   defaultSettings,
   buildFirstCommand,
+  buildBatchCommand,
+  threadIdOf,
+  MAX_BATCH,
+  MAX_BATCH_COMMAND,
   cleanCommand,
   cleanFilterId,
   cleanSchemeName,
@@ -113,3 +117,5 @@ export {
   readResults, lastResult, inMentionHours, localDay,
 } from './auto.js';
 export { hookArgs } from './autoGuard.js';
+export { fetchPrFacts, postGates, askGates, headingsOf } from './prGates.js';
+export { matchWork, isThere, isCopyBranch, workBranchesOf, isQuiet, neededWorkflows } from './envCommits.js';

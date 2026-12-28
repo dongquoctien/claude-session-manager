@@ -311,3 +311,40 @@ test('a failure that also asks the user: one Fix, no second Reply for it', () =>
   const its = p.items.filter((x) => x.src === 'comments');
   assert.deepEqual(its.map((x) => [x.id, x.commentId]), [['qaFix', '9'], ['qaReply', '10']]);
 });
+
+// ---- the fix after QA's failure: is it on staging?
+const stgWith = (state, commits, extra = {}, step = null) => onStg({
+  comments: { rounds: [round({ at: NOW - 5 * H })], list: [] },
+  deploy: { cells: [{ ...cell('STG', 'staging', state), since: null, commits, ...extra }], step },
+});
+const askCmd = { ...oc, cmd: (id, env) => (id === 'askQa' ? `/ask-qa ABC-1 ${env}` : oc.cmd(id)) };
+
+test('fix pushed, not on staging: merge it again, not "fix it"', () => {
+  const step = { id: 'remerge', kind: 'remind', env: 'STG', branch: 'staging', behind: 2, text: [{ t: 'x' }], command: '/open staging' };
+  const p = taskProgress(stgWith('behind', { have: 1, total: 3, behind: 2, workAt: NOW - H }, {}, step), rules, askCmd);
+  assert.equal(p.items[0].id, 'remerge');
+  assert.match(words(p.items[0].short), /Fix pushed · 2 new commits not on STG/);
+  assert.ok(!p.items.some((x) => x.id === 'qaFix' || x.id === 'qaTesting'));
+  assert.equal(p.phases.find((x) => x.id === 'stg').steps[1].st, 'w');
+});
+
+test('fix merged, deploying → wait; deployed → ask QA with the command of that environment', () => {
+  const c = { have: 3, total: 3, behind: 0, workAt: NOW - 2 * H };
+  let p = taskProgress(stgWith('wait', c), rules, askCmd);
+  assert.equal(p.items[0].id, 'fixDeploying');
+  p = taskProgress(stgWith('on', c, { since: NOW - H }), rules, askCmd);
+  assert.deepEqual([p.items[0].id, p.items[0].command, p.items[0].env, p.items[0].kind], ['askQa', '/ask-qa ABC-1 STG', 'STG', 'action']);
+  assert.match(words(p.items[0].short), /Fix on STG · all 3 commits · ask QA to test again/);
+});
+
+test('no commit since the failure: still "fix it"', () => {
+  const p = taskProgress(stgWith('on', { have: 3, total: 3, behind: 0, workAt: NOW - 9 * H }, { since: NOW - 8 * H }), rules, askCmd);
+  assert.equal(p.items[0].id, 'qaFix');
+});
+
+test('commits missing with no QA failure: one line, a plain reminder', () => {
+  const step = { id: 'remerge', kind: 'remind', env: 'STG', branch: 'staging', behind: 1, text: [{ t: 'x' }], command: '/open staging' };
+  const p = taskProgress(onStg({ deploy: { cells: [{ ...cell('STG', 'staging', 'behind'), commits: { have: 1, total: 2, behind: 1, workAt: NOW } }], step } }), rules, askCmd);
+  assert.deepEqual(p.items.map((x) => [x.id, x.kind]), [['remerge', 'remind']]);
+  assert.equal(words(p.items[0].short), '1 new commit not on STG');
+});

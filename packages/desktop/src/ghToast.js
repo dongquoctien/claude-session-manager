@@ -16,6 +16,8 @@ export const GH_KINDS = [
   ['reply', 'Replies to my comments'],
   ['reviewedMerge', 'PRs I reviewed merged'],
   ['reset', 'A reset takes my ticket out of an environment'],
+  ['fixOn', 'My fix is on DEV / STG'],
+  ['ready', 'A ticket I watch is ready to release'],
   ['qaFail', 'QA reports a failure'],
   ['jiraAsk', 'Someone asks me something'],
   ['qaPass', 'QA passes'],
@@ -104,6 +106,18 @@ export function ghToastText(e) {
       sub = clip(task, 80);
       button = isJiraUrl(e.url) ? { label: 'Open in Jira', url: e.url } : null;
       break;
+    case 'fixOn':
+      // Every commit of the fix is deployed there: QA can test again.
+      title = `Fix on ${e.env || e.base} · ${e.key || 'your ticket'}`;
+      body = clip(`${e.text ? `${e.text}. ` : ''}Ask QA to test again. ${task}`, 180);
+      sub = String(e.repo).split('/').pop();
+      button = gh(e.url) ? { label: 'The deploy run', url: e.url } : null;
+      break;
+    case 'ready':
+      title = `${e.key || 'A ticket you watch'} is ${e.text || 'ready to release'}`;
+      body = clip(`${e.number ? `Post ${pr} for review. ` : ''}${task}`, 180);
+      sub = 'Watched';
+      break;
     case 'auto':
       // Auto (today's tickets in background sessions): waits / round / done.
       title = clip(e.text || `Auto · ${e.key || ''}`, 120);
@@ -148,7 +162,7 @@ export function ghToastXml(t) {
 export function ghBreakdown(list) {
   const words = {
     qaFail: ['QA failure', 'QA failures'], jiraAsk: ['question for you', 'questions for you'],
-    answer: ['review to answer', 'reviews to answer'], reset: ['ticket taken out by a reset', 'tickets taken out by a reset'], comment: ['comment', 'comments'], approve: ['approval', 'approvals'],
+    answer: ['review to answer', 'reviews to answer'], reset: ['ticket taken out by a reset', 'tickets taken out by a reset'], fixOn: ['fix deployed', 'fixes deployed'], ready: ['ticket ready to release', 'tickets ready to release'], comment: ['comment', 'comments'], approve: ['approval', 'approvals'],
     merge: ['merged', 'merged'], resolve: ['comment of yours resolved', 'comments of yours resolved'], reply: ['reply', 'replies'],
     reviewedMerge: ['PR you reviewed merged', 'PRs you reviewed merged'],
     qaPass: ['QA pass', 'QA passes'], jiraMention: ['mention', 'mentions'], auto: ['Auto update', 'Auto updates'],

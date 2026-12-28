@@ -15,6 +15,7 @@ import { createSettingsTabs, TAB_NAMES } from './settingsTabs.js';
 import { createStaging } from './staging.js';
 import { createDeploys, when as whenShort } from './deploys.js';
 import { createProgress } from './progress.js';
+import { createBatch } from './batch.js';
 import { dueChip, dueOptions, matchesDue, dueLabel } from './due.js';
 
 const SOURCE_NOTE = {
@@ -71,7 +72,7 @@ export function createTasks(ctx) {
         // The staging sheet or the Jira comments are being read (a few
         // seconds): ask again for them.
         clearTimeout(soonAgain);
-        if ((d.staging && d.staging.refreshing) || (d.comments && d.comments.reading)) soonAgain = setTimeout(() => { if (!document.hidden) load().then(() => { if (!openMenu) ctx.rerenderIfTasks(); }); }, 4000);
+        if ((d.staging && d.staging.refreshing) || (d.comments && d.comments.reading) || (d.deploys && d.deploys.refreshing)) soonAgain = setTimeout(() => { if (!document.hidden) load().then(() => { if (!openMenu) ctx.rerenderIfTasks(); }); }, 4000);
         return d;
       })
       .catch(() => info)
@@ -775,6 +776,18 @@ export function createTasks(ctx) {
     // GitHub activity not read yet on one of its PRs: a blue dot on the PR phase.
     unread: (g) => ((g.t && g.t.prs) || []).some((p) => unreadPrs.has(prRefOf(p))),
     newDot,
+    // "Not needed" on the commits an environment lacks (or asked for again).
+    skipCommits: async (g, c, undo) => {
+      try {
+        await api('/api/deploys/skip', { method: 'POST', body: JSON.stringify({ key: g.rk, branch: c.branch, undo }) });
+        closeMenu();
+        await load();
+        ctx.rerender();
+        toast(undo ? 'Asked for again.' : `Not asked for until ${g.rk} gets a new commit.`, 'ok');
+      } catch (err) {
+        toast(`Couldn't change it: ${err.message}`, 'err');
+      }
+    },
     // A Jira comment needs no answer (or does again): the list is read again.
     dismiss: async (id, undo) => {
       try {
@@ -787,6 +800,22 @@ export function createTasks(ctx) {
         toast(`Couldn't change it: ${err.message}`, 'err');
       }
     },
+  });
+
+  /** Select tasks: tick several cards, one action for all of them. */
+  const batch = createBatch({
+    api, el, icon, toast, load, closeMenu,
+    info: () => info || {},
+    rerender: () => ctx.rerender(),
+    master: () => masterName(),
+    openPop: togglePop,
+    runStep: (g, n, b) => runStep(g, n, b),
+    placement: () => ctx.placement(),
+    placedWhere: () => ctx.placedWhere(),
+    doneOpening: () => ctx.doneOpening(),
+    skipPerms: () => ctx.skipPerms(),
+    changed: (on) => { if (ctx.pickChanged) ctx.pickChanged(on); },
+    overlay: $('batch-overlay'),
   });
 
   function miniBtn(cls, iconName, label, title, onClick) {
@@ -1256,7 +1285,7 @@ export function createTasks(ctx) {
         method: 'POST',
         body: JSON.stringify({
           id: run.id, slug: run.slug, fork: false, skipPermissions: ctx.skipPerms(),
-          command: { kind: 'rule', id: n.id, key: g.rk, ...(n.id === 'remerge' ? { branch: n.branch } : {}) }, ...(await ctx.placement()),
+          command: { kind: 'rule', id: n.id, key: g.rk, ...(n.id === 'remerge' ? { branch: n.branch } : {}), ...(n.env && n.id === 'askQa' ? { env: n.env } : {}) }, ...(await ctx.placement()),
         }),
       });
       const name = `“${r.title || run.title}”`;
@@ -1306,7 +1335,7 @@ export function createTasks(ctx) {
    * when the task has that step and a conversation to run it in. A Reply
    * belongs to one comment (`commentId`): someone else's question on the
    * same ticket may be a planner's, which gets no command.
-   * @param {string|null} key @param {'qaFix'|'qaReply'} id @param {string} [commentId]
+   * @param {string|null} key @param {'qaFix'|'qaReply'|'askQa'} id @param {string} [commentId]
    */
   function commentStep(key, id, commentId) {
     if (!key) return null;
@@ -1314,7 +1343,7 @@ export function createTasks(ctx) {
     const t = taskInfo(rk);
     const it = t && t.progress ? t.progress.items.find((i) => i.src === 'comments' && i.id === id && i.command && (!commentId || i.commentId === commentId)) : null;
     if (!it || !t.runIn || !t.runIn.cwd) return null;
-    const n = { id: it.id, command: it.command };
+    const n = { id: it.id, command: it.command, ...(it.env ? { env: it.env } : {}) };
     return { command: it.command, title: t.runIn.title, live: !!t.runIn.live, run: (b) => runStep({ t, rk }, n, b) };
   }
 
@@ -1337,6 +1366,7 @@ export function createTasks(ctx) {
     const sec = el('section', 'group task-group');
     sec.dataset.task = g.rk;
     sec.append(taskHead(g));
+    batch.decorate(g, sec);
     const box = el('div', 'task-info');
     // Where it is and what to do now: replaces the PR chips, the STG chip,
     // the deploy line and the next step (progress.js).
@@ -1458,6 +1488,12 @@ export function createTasks(ctx) {
    * @param {{ plan?: { groupOf: (s: any) => string|null, order: (key: string) => number }, orphans?: boolean, inMaster?: boolean }} [opts]
    */
   function render(list, sessions, opts = {}) {
+    const strip = batch.begin();
+    if (strip) list.append(strip);
+    renderGroups(list, sessions, opts);
+    batch.end(list);
+  }
+  function renderGroups(list, sessions, opts) {
     if (opts.inMaster) {
       // The "In master" filter: every group, newest first — finished ones too.
       const groups = new Map();
@@ -2565,6 +2601,10 @@ export function createTasks(ctx) {
       tr.querySelector('[data-f=workflows]').value = e.workflows.join(', ');
     }
     $('set-remerge').value = s.deploys.remerge;
+    $('set-askqa').value = s.deploys.askQa;
+    $('set-services').value = s.deploys.services.map((x) => `${x.folder} = ${x.runs.join(', ')}`).join('\n');
+    $('set-batch-post').value = s.batch.post;
+    $('set-batch-sections').value = s.batch.sections.join(', ');
     $('set-deploy-every').value = String(s.deploys.every);
     paintGhLogin(s.githubLogin || '');
     if (ctx.hooks && ctx.hooks.settingsOpen) ctx.hooks.settingsOpen(s);
@@ -2641,8 +2681,12 @@ export function createTasks(ctx) {
         workflows: tr.querySelector('[data-f=workflows]').value.split(',').map((x) => x.trim()).filter(Boolean),
       })).filter((e) => e.name || e.branch || e.workflows.length),
       remerge: $('set-remerge').value.trim(),
+      askQa: $('set-askqa').value.trim(),
+      services: $('set-services').value.split('\n').map((l) => l.split('=')).filter((p) => p[0].trim())
+        .map(([folder, ...runs]) => ({ folder: folder.trim().replace(/^\/+|\/+$/g, ''), runs: runs.join('=').split(',').map((x) => x.trim()).filter(Boolean) })),
       every: Number($('set-deploy-every').value) || 5,
     };
+    s.batch = { post: $('set-batch-post').value.trim(), sections: $('set-batch-sections').value.split(',').map((x) => x.trim()).filter(Boolean) };
     if (ctx.hooks && ctx.hooks.settingsCollect) ctx.hooks.settingsCollect(s);
     return s;
   }
@@ -2693,6 +2737,8 @@ export function createTasks(ctx) {
     if (sent.plan) for (const p of lost(sent.plan.files, saved.plan.files)) out.push(`plan file “${p}” (a full path to a .md or .txt file)`);
     tab = 'deploys';
     for (const e of sent.deploys.envs) if (!saved.deploys.envs.some((x) => x.branch === e.branch)) out.push(`environment “${e.name || e.branch}” (a short name and a branch, each once)`);
+    for (const [a, b] of [[sent.deploys.askQa, saved.deploys.askQa], [sent.batch.post, saved.batch.post]]) if (a && !b) out.push(`command “${a}”`);
+    for (const x of sent.deploys.services) if (!saved.deploys.services.some((y) => y.folder.toLowerCase() === x.folder.toLowerCase())) out.push(`service folder “${x.folder}”`);
     if (sent.deploys.remerge && !saved.deploys.remerge) out.push(`command “${sent.deploys.remerge}”`);
     tab = 'staging';
     if (sent.staging.workbook && !saved.staging.workbook) out.push('workbook (an https://….sharepoint.com/… address, or a full path to an .xlsx file)');
@@ -3126,8 +3172,12 @@ export function createTasks(ctx) {
       unreadPrs = set;
       return !same;
     },
-    overlays: [$linkOverlay, $setOverlay, staging.overlay],
-    dialogOpen: () => !$linkOverlay.hidden || !$setOverlay.hidden || staging.open(),
+    /** Select tasks (batch.js): the mode's switch, and Post PR for one ticket. */
+    picking: () => batch.on(),
+    setPicking: (on) => batch.setMode(on),
+    postPr: (key) => batch.post(rollupOf(key)),
+    overlays: [$linkOverlay, $setOverlay, staging.overlay, batch.overlay],
+    dialogOpen: () => !$linkOverlay.hidden || !$setOverlay.hidden || staging.open() || batch.open(),
     closeMenu,
   };
 }
