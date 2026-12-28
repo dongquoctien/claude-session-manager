@@ -713,6 +713,7 @@ const tasks = createTasks({
   rerender: () => render(lastSessions),
   rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || $deployFilter.value || $dueFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
   allSessions: () => lastSessions,
+  pickChanged: () => paintFilters(),
   skipPerms: () => $skipperms.checked,
   openNewDialog: (preset) => openNewDialog(preset),
   showTask: (key) => {
@@ -789,7 +790,7 @@ function frontWhy(id) {
   if ($search.value.trim()) {
     return { note: 'hidden by the search', action: 'Clear search', run: () => { clearTimeout(searchTimer); $search.value = ''; refresh(); } };
   }
-  if (FILTER_KEYS.some((k) => k !== 'all' && k !== 'select' && isFilterOn(k))) {
+  if (FILTER_KEYS.some((k) => k !== 'all' && k !== 'select' && k !== 'pick' && isFilterOn(k))) {
     return { note: 'hidden by a filter', action: 'Show all', run: showAllFilters };
   }
   return null; // not in the scan yet (no message sent): the list refetches it
@@ -1539,6 +1540,8 @@ function onListKeydown(e) {
       clearSelection(); // first Escape drops the selection
     } else if (selectMode) {
       setSelectMode(false); // next Escape leaves select mode
+    } else if (tasks.picking()) {
+      setPicking(false);
     } else if (isWidget && !$search.value) {
       collapseWidget(); // widget: Escape folds it back into the button
     } else {
@@ -1600,11 +1603,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'due', 'jira', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'due', 'jira', 'orphans', 'select', 'pick'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
-const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', master: 'In master', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', due: 'calendar-clock', jira: 'ticket', orphans: 'folder', select: 'check' };
+const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', master: 'In master', orphans: 'Hide missing', select: 'Multi-select', pick: 'Select tasks', jira: 'Jira filters' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', due: 'calendar-clock', jira: 'ticket', orphans: 'folder', select: 'check', pick: 'check-check' };
 
 function loadPinned() {
   try {
@@ -1626,6 +1629,8 @@ const $filterActive = document.getElementById('filter-active');
 const $masterFpN = document.getElementById('master-fp-n');
 const $hideOrphansPop = document.getElementById('hide-orphans-pop');
 const $selTogglePop = document.getElementById('select-toggle-pop');
+const $pickToggle = document.getElementById('pick-toggle');
+const $pickTogglePop = document.getElementById('pick-toggle-pop');
 const $barFilters = [...$filterbar.querySelectorAll(':scope > [data-fkey]')];
 
 function isFilterOn(k) {
@@ -1636,6 +1641,7 @@ function isFilterOn(k) {
   if (k === 'jira') return tasks.jiraFilterActive();
   if (k === 'orphans') return $hideOrphans.checked;
   if (k === 'select') return selectMode;
+  if (k === 'pick') return tasks.picking();
   return activeFilter === k;
 }
 
@@ -1670,6 +1676,8 @@ function turnFilterOff(k) {
     refresh();
   } else if (k === 'select') {
     setSelectMode(false);
+  } else if (k === 'pick') {
+    setPicking(false);
   } else {
     setFilter('all');
   }
@@ -1707,6 +1715,8 @@ function paintFilters() {
   }
   $hideOrphansPop.checked = $hideOrphans.checked;
   $selTogglePop.checked = selectMode;
+  $pickToggle.checked = tasks.picking();
+  $pickTogglePop.checked = tasks.picking();
 }
 
 let filtersDoc = null;
@@ -1756,6 +1766,15 @@ $hideOrphansPop.addEventListener('change', () => {
   refresh();
 });
 $selTogglePop.addEventListener('change', () => setSelectMode($selTogglePop.checked));
+/** Select tasks (batch.js): on the task cards, so it needs the Tasks layout. */
+function setPicking(on) {
+  if (on && selectMode) setSelectMode(false);
+  tasks.setPicking(on);
+  if (on && viewMode !== 'tasks') setViewMode('tasks'); else render(lastSessions);
+  if (on) closeFilters();
+}
+$pickToggle.addEventListener('change', () => setPicking($pickToggle.checked));
+$pickTogglePop.addEventListener('change', () => setPicking($pickTogglePop.checked));
 document.getElementById('filters-reset').addEventListener('click', () => {
   pinnedFilters = new Set(DEFAULT_PINNED);
   savePinned();
@@ -1778,6 +1797,7 @@ function applyViewMode() {
 function setViewMode(mode) {
   if (!VIEW_MODES.includes(mode) || mode === viewMode) return;
   viewMode = mode;
+  if (mode !== 'tasks' && tasks.picking()) tasks.setPicking(false);
   try { localStorage.setItem('csm-sessions-view', viewMode); } catch (e) {}
   applyViewMode();
   lastCheckedIndex = -1; // row order changed, so the shift-click anchor is stale
@@ -1795,6 +1815,7 @@ applyViewMode();
 /** Enter/leave multi-select mode. Leaving clears any current selection. */
 function setSelectMode(on) {
   selectMode = on;
+  if (on && tasks.picking()) { tasks.setPicking(false); render(lastSessions); }
   if ($selToggle.checked !== on) $selToggle.checked = on;
   $list.classList.toggle('select-mode', on);
   if (!on) clearSelection();

@@ -41,7 +41,7 @@ export const looksSecret = (rel) => SECRET_RE.test(rel);
 
 /** Settings that are the team's, carried by a pack. */
 const SHARED = ['projectKeys', 'keySources', 'taskCommand', 'routines', 'finishedStatuses', 'refreshMinutes', 'refreshOnIdle',
-  'githubRepos', 'reviewRemindDays', 'approvalsNeeded', 'skipPrLabels', 'rules', 'jiraFilters', 'skipProjects', 'deploys', 'comments'];
+  'githubRepos', 'reviewRemindDays', 'approvalsNeeded', 'skipPrLabels', 'rules', 'jiraFilters', 'skipProjects', 'deploys', 'batch', 'comments'];
 
 export function skillsDir() {
   return path.join(configDir(), 'skills');
@@ -53,7 +53,7 @@ export function backupsDir() {
 /** Skill names csm's commands start with (`/name …`, a plugin's `plugin:name`). */
 export function commandSkills(settings) {
   const cmds = [settings.taskCommand, ...settings.routines.flatMap((r) => r.commands), ...Object.values(settings.rules.commands),
-    ...settings.jiraFilters.map((f) => f.command), settings.deploys.remerge, settings.comments.fix, settings.comments.reply];
+    ...settings.jiraFilters.map((f) => f.command), settings.deploys.remerge, settings.deploys.askQa, settings.batch.post, settings.comments.fix, settings.comments.reply];
   const out = new Set();
   for (const c of cmds) {
     const m = /^\/([\w:.-]+)/.exec(c || '');

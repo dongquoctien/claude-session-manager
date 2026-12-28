@@ -367,6 +367,11 @@
         <span class="switch-track"><span class="switch-knob"></span></span>
         <span class="switch-label">Multi-select</span>
       </label>
+      <label class="switch" data-fkey="pick" title="Tick several tasks: post their PRs, ask QA, merge them">
+        <input id="pick-toggle" type="checkbox" />
+        <span class="switch-track"><span class="switch-knob"></span></span>
+        <span class="switch-label">Select tasks</span>
+      </label>
       <!-- A filter that is on but not pinned: one chip each, so the list is
            never filtered without it showing; its x turns the filter off. -->
       <span id="filter-active" class="filter-active"></span>
@@ -456,6 +461,10 @@
           <div class="fp-row" data-fkey="select">
             <label class="fp-main" for="select-toggle-pop"><svg class="icon" viewBox="0 0 24 24"><use href="#i-check"/></svg>Multi-select</label>
             <label class="switch"><input id="select-toggle-pop" type="checkbox" /><span class="switch-track"><span class="switch-knob"></span></span></label><button type="button" class="pin-btn" data-pin="select" aria-pressed="false" title="Show Multi-select in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="pick">
+            <label class="fp-main" for="pick-toggle-pop"><svg class="icon" viewBox="0 0 24 24"><use href="#i-check-check"/></svg>Select tasks</label>
+            <label class="switch"><input id="pick-toggle-pop" type="checkbox" /><span class="switch-track"><span class="switch-knob"></span></span></label><button type="button" class="pin-btn" data-pin="pick" aria-pressed="false" title="Show Select tasks in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-foot">
             <span><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg> = shown in the bar</span>
@@ -731,6 +740,11 @@
     <form class="modal modal-stg" role="dialog" aria-modal="true" aria-label="Staging sheet" autocomplete="off" novalidate></form>
   </div>
 
+  <!-- Select tasks (batch.js): post PRs, ask QA, merge. -->
+  <div id="batch-overlay" class="modal-overlay" hidden>
+    <form class="modal modal-stg stg-bulk" role="dialog" aria-modal="true" aria-label="Selected tasks" autocomplete="off" novalidate></form>
+  </div>
+
   <div id="link-overlay" class="modal-overlay" hidden>
     <form id="link-form" class="modal modal-link" role="dialog" aria-modal="true"
           aria-labelledby="link-title" autocomplete="off" novalidate>
@@ -967,6 +981,17 @@
         <label class="field-label" for="set-remerge">"Merge it again" after a reset took a ticket out, while it is still being tested</label>
         <input id="set-remerge" class="field-input mono" type="text" spellcheck="false" placeholder="none, e.g. /open-pr-to {branch}" />
         <p class="hint"><code>{branch}</code> becomes the environment's branch, <code>{key}</code> the task key. The button runs it in the conversation that did the task's work. A Windows notification for it: Notify tab, <b>A reset takes my ticket out of an environment</b>.</p>
+        <label class="field-label" for="set-askqa">Ask QA to test</label>
+        <input id="set-askqa" class="field-input mono" type="text" spellcheck="false" placeholder="none, e.g. /ask-qa {key} {env}" />
+        <p class="hint">Offered when a fix pushed after QA's failure is deployed, and by <b>Select tasks</b> for several at once: <code>{key}</code> becomes the task key (or keys), <code>{env}</code> the environment's name.</p>
+        <label class="field-label" for="set-services">Services: which deploy a changed folder needs</label>
+        <textarea id="set-services" class="field-input mono" rows="3" spellcheck="false" placeholder="web-api = api-in, api-batch"></textarea>
+        <p class="hint">One line per folder: the folder from the top of the repository, then words of the workflow names that deploy it. A change there is <b>on</b> an environment only when all of those have deployed it. Not listed = any deploy run with the commit counts.</p>
+        <div class="field-label">Posting several release PRs (Select tasks)</div>
+        <input id="set-batch-post" class="field-input mono" type="text" spellcheck="false" aria-label="Command that posts several PRs" placeholder="the command that asks for a review (Next step tab)" />
+        <p class="hint"><code>{keys}</code> the task keys, <code>{rebase}</code> becomes <code>--rebase</code> when ticked, <code>{where}</code> becomes <code>--thread=&lt;id&gt;</code> or <code>--room</code> (left out: it asks you). Empty = the Next step command with the keys.</p>
+        <label class="field-label" for="set-batch-sections">Headings a release PR's description must have</label>
+        <input id="set-batch-sections" class="field-input" type="text" spellcheck="false" placeholder="none, e.g. Test evidence" />
         <div class="rq-days">
           <label for="set-deploy-every">Read again every</label>
           <input id="set-deploy-every" class="field-input" type="number" min="2" max="60" step="1" />

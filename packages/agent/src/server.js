@@ -75,6 +75,7 @@ import { createActivityService } from './activityService.js';
 import { createStagingService } from './stagingService.js';
 import { createStartupService } from './startupService.js';
 import { createDeployService } from './deployService.js';
+import { createBatchService } from './batchService.js';
 import { createCommentService } from './commentService.js';
 import { createAutoService } from './autoService.js';
 import { createSetupService } from './setupService.js';
@@ -168,6 +169,7 @@ export function createServer(opts = {}) {
   // Full task data (progress attached) for Auto's watching: what /api/tasks
   // sends, kept a minute; read again when older and Auto asks.
   let lastTasks = { at: 0, data: null };
+  const batch = createBatchService({ tasks: () => lastTasks.data, activity, ...(opts.batchDeps || {}) });
   const auto = createAutoService({
     readSettings,
     // the port this agent answers on (a session must never call it)
@@ -190,9 +192,10 @@ export function createServer(opts = {}) {
     comments.maybeRead(settings, data);
     await staging.attach(data, all, settings, {});
     deploys.maybeRead(settings);
-    deploys.attach(data, settings, {});
     comments.attach(data, settings, all);
+    deploys.attach(data, settings, {});
     attachProgress(data, settings);
+    batch.attach(data, settings);
     lastTasks = { at: Date.now(), data };
     return data;
   }
@@ -515,10 +518,13 @@ export function createServer(opts = {}) {
         await staging.attach(data, all, settings, { fresh: !!key });
         // Deploys: gh only (no Excel), so the floating button's polling reads
         // them too: a reset that takes a ticket out is told even with no page open.
+        // (QA's results first: a fix that reached the environment is told after a failure.)
         deploys.maybeRead(settings);
+        comments.attach(data, settings, all);
         deploys.attach(data, settings, url.searchParams.get('summary') === '1' ? {} : {
           extra: planService.keys(settings).filter((k) => !data.tasks[taskService.rollupOf(k)]).map((k) => ({ key: k, prs: taskService.prsOfKey(k) })),
         });
+        batch.attach(data, settings);
         if (url.searchParams.get('summary') === '1') {
           // The floating button's menu: "Start from Jira (N)" lists a few.
           const q = data.queue;
@@ -530,7 +536,6 @@ export function createServer(opts = {}) {
           } : null;
           return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
-        comments.attach(data, settings, all);
         // Where each task is (DEV / STG / PR / PROD) and what to do now: from
         // everything above, so it goes last.
         attachProgress(data, settings);
@@ -561,6 +566,52 @@ export function createServer(opts = {}) {
         if (!deploys.on(settings)) return send(res, 409, { error: 'Set up the environments in Task settings › Deploys first.' });
         await deploys.readSoon(settings);
         return send(res, 200, { ok: true, error: deploys.error() });
+      }
+
+      if (req.method === 'POST' && url.pathname.startsWith('/api/batch/')) {
+        // Several tasks at once (batchService.js): keys of the tasks last
+        // sent + choices; the command is built from the settings.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        if (url.pathname === '/api/batch/watch') {
+          return send(res, 200, { ok: true, ...(await batch.watch(settings, body.keys, body.on !== false)) });
+        }
+        if (url.pathname === '/api/batch/info') {
+          const all = await getSessions();
+          return send(res, 200, { ...(await batch.info(settings, body)), last: batch.lastSession(body.action, all), folder: taskService.startFolder(settings, null, all) });
+        }
+        const c = batch.command(settings, body);
+        if (url.pathname === '/api/batch/preview') return send(res, 200, { command: c.command, thread: c.thread, error: c.error });
+        if (url.pathname === '/api/batch/start') {
+          if (!c.command) return send(res, 400, { error: c.error });
+          const all = await getSessions();
+          const last = body.run === 'last' ? batch.lastSession(body.action, all) : null;
+          let r;
+          if (last) {
+            r = await handleOpen(res, { ...body, id: last.id, slug: last.slug, fork: false, command: undefined }, findForAction, pipFree, { prompt: c.command, colors: colors(body) });
+          } else {
+            const cwd = taskService.startFolder(settings, null, all);
+            if (!cwd) return send(res, 409, { error: 'No folder to start it in yet: start a task in its repository first.' });
+            const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+            r = await handleNew(res, { ...body, cwd, name: `${body.action === 'post' ? 'PR posts' : 'Ask QA'} · ${day}`, taskKey: undefined, firstCommand: undefined }, pipFree, colors(body), c.command);
+          }
+          if (r && !r.dryRun) { await batch.started(body.action, r.id); dropCache(); }
+          return;
+        }
+        return send(res, 404, { error: 'not found' });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/deploys/skip') {
+        // "Not needed": the commits an environment lacks of a task's work, as
+        // last shown, are not asked for until the work branch moves.
+        const body = (await readJson(req)) || {};
+        const settings = readSettings();
+        const key = typeof body.key === 'string' ? parseTaskInput(body.key, settings.projectKeys) : null;
+        const t = key && lastTasks.data && lastTasks.data.tasks[key];
+        const cell = t && t.deploy && t.deploy.cells.find((c) => !c.release && c.branch === body.branch);
+        if (!cell) return send(res, 404, { error: 'That task has nothing on that environment.' });
+        await deploys.skip(key, cell, body.undo === true);
+        return send(res, 200, { ok: true });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/activity') {
@@ -1315,7 +1366,7 @@ async function handleOpen(res, body, findForAction, pipFree, extra = {}) {
     // "Merge it again": a branch the last deploys check found the task taken
     // out of (the request may only pick one of those), never any other.
     const branch = c && c.id === 'remerge' && key ? (extra.remergeBranch ? extra.remergeBranch(key, typeof c.branch === 'string' ? c.branch : null) : null) : null;
-    prompt = c && c.kind === 'rule' && key && (c.id !== 'remerge' || branch) ? buildFirstCommand(settings, { kind: 'rule', id: c.id, key, branch }, key) : null;
+    prompt = c && c.kind === 'rule' && key && (c.id !== 'remerge' || branch) ? buildFirstCommand(settings, { kind: 'rule', id: c.id, key, branch, ...(typeof c.env === 'string' ? { env: c.env } : {}) }, key) : null;
     if (!prompt) { send(res, 400, { error: 'That command is not set up in Task settings.' }); return null; }
   }
 
@@ -1400,7 +1451,7 @@ function placement(body, pipFree) {
  * Start a new conversation in a folder of the user's choice (see the security
  * notes on createServer for what is accepted).
  */
-async function handleNew(res, body, pipFree, colors = {}) {
+async function handleNew(res, body, pipFree, colors = {}, command = null) {
   const b = body && typeof body === 'object' ? body : {};
   const settings = readSettings();
   // Task of the new session (linked right away, before any branch exists).
@@ -1410,8 +1461,9 @@ async function handleNew(res, body, pipFree, colors = {}) {
     if (!taskKey) { send(res, 400, { error: 'Not a task key' }); return null; }
   }
   // First command: built from the settings; the page only names the kind.
-  let firstCommand = null;
-  if (b.firstCommand) {
+  // (`command`: one the agent built already, for several tasks.)
+  let firstCommand = command;
+  if (!firstCommand && b.firstCommand) {
     firstCommand = buildFirstCommand(settings, b.firstCommand, taskKey);
     if (!firstCommand) { send(res, 400, { error: 'That first command is not set up in Task settings.' }); return null; }
   }

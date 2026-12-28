@@ -41,6 +41,7 @@ import { buildFirstCommand } from './settings.js';
  * @property {number} [prio]  ranks it among the others instead of its kind (a question with a reply clock)
  * @property {number} [due]  answer by then (a question)
  * @property {'soon'|'late'|''} [dueState]
+ * @property {string} [env]  the environment its command is about (askQa)
  * @property {'info'} [look]  drawn blue (being done already)
  * @typedef {{ phase: 'dev'|'stg'|'pr'|'prod'|'done', phases: Phase[], items: Item[], pending?: boolean }} Progress
  *   pending = GitHub not read yet: the steps are not known
@@ -161,7 +162,7 @@ export function taskProgress(t, rules, o = {}) {
   const r = statusRank(t.status, rules, !!t.finished);
   // In the staging branch (merged there, or the sheet says it is in a batch);
   // "Selected" in the sheet only means it waits for one.
-  const stgMerged = !!stagedAt || ['on', 'run', 'wait', 'fail', 'gone'].includes(cs(stgCell)) || rows.some((x) => ['batch', 'passed', 'failed'].includes(x.kind));
+  const stgMerged = !!stagedAt || ['on', 'run', 'wait', 'fail', 'gone', 'behind'].includes(cs(stgCell)) || rows.some((x) => ['batch', 'passed', 'failed'].includes(x.kind));
   const onStg = stgMerged || rows.some((x) => x.kind === 'selected');
   let phase;
   if (r === 5) phase = 'done';
@@ -189,6 +190,22 @@ export function taskProgress(t, rules, o = {}) {
     return { rounds, last, state, fails: n };
   };
   const qa = { dev: qaOf('dev'), stg: qaOf('stg'), prod: qaOf('prod') };
+  // The work branch against an environment (Deploys): every commit there?
+  const behindOf = (c) => (c && c.state === 'behind' && c.commits ? c.commits.behind : 0);
+  const behindNote = (c, name) => [{ t: `${c.commits.have} of ${c.commits.total} commits on ${name}` }];
+  const onNote = (c, name) => [{ t: `On ${name}` }, ...(c.at ? [{ at: c.at }] : []), ...(c.commits && c.commits.total > 1 && !c.commits.behind && c.commits.have === c.commits.total ? [{ t: ` · all ${c.commits.total} commits` }] : [])];
+  /**
+   * After QA's failure: where is the fix? null = no commit written since.
+   * 'behind' not merged there (all of it) · 'way' merged, not deployed yet ·
+   * 'fail' its deploy fails · 'gone' · 'on' deployed since the failure.
+   */
+  const fixOf = (c, q) => {
+    if (!c || !c.commits || !q || !(c.commits.workAt > q.last.at)) return null;
+    if (c.state === 'behind' || c.state === 'fail' || c.state === 'gone') return c.state;
+    if (c.state === 'run' || c.state === 'wait') return 'way';
+    if (c.state === 'on') return c.since > q.last.at ? 'on' : null;
+    return null;
+  };
   const failSegs = (q) => [{ t: `${q.last.result === 'failed' ? 'Failed' : q.last.result === 'blocked' ? 'Blocked' : 'Not finished'}${q.fails > 1 ? ` · round ${q.fails}` : ''} · ${q.last.by}` }, { at: q.last.at },
     ...(q.last.ai ? [{ ai: true }, { t: RESULT_WORD[q.last.result] }] : [])];
   const passSegs = (q) => [{ t: `Passed · ${q.last.by}` }, { at: q.last.at }, ...(q.last.ai ? [{ ai: true }, { t: 'passed' }] : [])];
@@ -219,7 +236,11 @@ export function taskProgress(t, rules, o = {}) {
       s3.st = merged ? 'ok' : past('dev') ? 'skip' : '';
     } else if (dc === 'on' || dc === 'master') {
       s3.st = 'ok';
-      if (devCell.at) s3.note = [{ t: `On ${N.dev}` }, { at: devCell.at }];
+      if (devCell.at) s3.note = onNote(devCell, N.dev);
+    } else if (dc === 'behind') {
+      s3.st = past('dev') ? 'ok' : 'w';
+      s3.note = behindNote(devCell, N.dev);
+      if (s3.st === 'w') s3.sub = 'New commits';
     } else if (dc === 'gone') {
       // Past DEV it only matters while "merge it again" is asked for.
       const g = (devCell.repos || []).find((x) => x.lost);
@@ -244,7 +265,7 @@ export function taskProgress(t, rules, o = {}) {
       const qa = (rules.inReview && rules.inReview[0]) || 'QA';
       s4.note = [{ t: s4.st === 'skip' ? `Skipped · moved to ${qa}` : `Moved to ${qa}` }];
       if (s3.st === 'skip' && !s3.note.length) s3.note = [{ t: 'Skipped' }];
-    } else if (phase === 'dev' && s3.st === 'ok') {
+    } else if (phase === 'dev' && (s3.st === 'ok' || dc === 'behind')) {
       s4.st = 'cur';
       s4.sub = 'Test it';
     }
@@ -268,6 +289,8 @@ export function taskProgress(t, rules, o = {}) {
           text: [{ t: `A reset of ${devCell.branch}${g && g.lost.by ? ` by ${g.lost.by}` : ''} took it out of ${N.dev}. Merge it again to test it there.` }] });
       } else if (dc === 'fail') {
         add(failItem('dev', devCell, N.dev));
+      } else if (dc === 'behind' && t.deploy && t.deploy.step) {
+        // the commits it lacks are the item (the deploys' step, below)
       } else if (s4.st === 'cur') {
         add({ phase: 'dev', src: 'own', id: 'devTest', kind: 'wait', short: [{ t: `On ${N.dev}` }, ...(devCell && devCell.at ? [{ at: devCell.at }] : []), { t: ' · test it yourself' }] });
       } else if (s3.st === 'cur') {
@@ -305,7 +328,12 @@ export function taskProgress(t, rules, o = {}) {
       s2.st = s1.st === 'ok' ? 'ok' : s1.st === 'skip' ? 'skip' : '';
     } else if (sc === 'on') {
       s2.st = 'ok';
-      if (stgCell.at) s2.note = [{ t: `On ${N.stg}` }, { at: stgCell.at }];
+      if (stgCell.at) s2.note = onNote(stgCell, N.stg);
+    } else if (sc === 'behind') {
+      // On staging, not with every commit: QA would test the old one.
+      s2.st = 'w';
+      s2.note = behindNote(stgCell, N.stg);
+      if (!past('stg')) s2.sub = 'New commits';
     } else if (sc === 'fail') {
       s2.st = past('stg') ? 'ok' : 'x';
       s2.note = failNote(stgCell);
@@ -334,7 +362,7 @@ export function taskProgress(t, rules, o = {}) {
       s3.st = s1.st === 'skip' ? 'skip' : 'ok';
       s4.st = s1.st === 'skip' ? 'skip' : 'ok';
       s4.note = [{ t: rows.some((x) => x.kind === 'passed') ? `QA Passed${tester ? ` (${tester})` : ''}` : (rules.ready && rules.ready[0]) || 'Passed' }];
-    } else if (phase === 'stg' && (s2.st === 'ok' || qa.stg)) {
+    } else if (phase === 'stg' && (s2.st === 'ok' || sc === 'behind' || qa.stg)) {
       // QA wrote a result on the ticket: it is on staging whatever the deploys say.
       if (qa.stg) {
         if (s1.st === 'cur') { s1.st = 'ok'; delete s1.sub; }
@@ -375,6 +403,8 @@ export function taskProgress(t, rules, o = {}) {
         add({ phase: 'stg', src: 'own', id: 'qaPassed', kind: 'wait', short: [{ t: `QA passed · ${qa.stg.last.by}` }, { at: qa.stg.last.at }, { t: ` · waiting for ${(rules.ready && rules.ready[0]) || 'the next status'}` }] });
       } else if (s4.st === 'x' && qa.stg && qa.stg.state === 'failed') {
         // the failure is the item (with the other QA steps, below)
+      } else if (sc === 'behind' && t.deploy && t.deploy.step) {
+        // the commits it lacks are the item (the deploys' step, below)
       } else if (s4.st === 'cur') {
         add({ phase: 'stg', src: 'own', id: 'qaTesting', kind: 'wait', short: [{ t: `On ${N.stg}` }, ...(stgCell && stgCell.at ? [{ at: stgCell.at }] : []), { t: ` · QA testing${tester ? ` (${tester})` : ''}` }] });
       } else if (s2.st === 'cur') {
@@ -525,7 +555,21 @@ export function taskProgress(t, rules, o = {}) {
   if (ds) {
     const c = cells.find((x) => x.branch === ds.branch);
     const g = c && (c.repos || []).find((x) => x.lost);
-    add({ phase: ds.branch === develop ? 'dev' : 'stg', src: 'deploy', id: ds.id, kind: 'bad', label: 'Merge again',
+    const dph = ds.branch === develop ? 'dev' : 'stg';
+    if (ds.behind) {
+      // Commits of the work branch that the environment lacks.
+      const q = qa[dph];
+      const what = `${ds.behind} new commit${ds.behind === 1 ? '' : 's'} not on ${ds.env || ds.branch}`;
+      const head = fixOf(c, q) === 'behind' ? [{ t: 'Fix pushed', b: true }, { t: ` · ${what}` }] : [{ t: what, b: true }];
+      // While Claude is still at it, more commits are coming: it can wait.
+      const busy = !!(cm && cm.fixing);
+      if (ds.id === 'mergePr') {
+        add({ phase: dph, src: 'own', id: 'mergePr', kind: 'wait', prio: 1, short: [...head, { t: ` · PR #${ds.number} is open` }], text: ds.text,
+          ...(/^https:\/\/github\.com\//.test(ds.url || '') ? { url: ds.url, label: 'Open PR' } : {}) });
+      } else {
+        add({ phase: dph, src: 'deploy', id: ds.id, kind: 'remind', ...(fixOf(c, q) === 'behind' && !busy ? { prio: 0 } : {}), label: 'Merge again', short: head, text: ds.text });
+      }
+    } else add({ phase: ds.branch === develop ? 'dev' : 'stg', src: 'deploy', id: ds.id, kind: 'bad', label: 'Merge again',
       short: [{ t: `Removed from ${ds.env || ds.branch}`, b: true }, { t: ' by a reset' }, ...(g ? [{ t: ' ·' }, { at: g.lost.at }] : [])], text: ds.text });
   }
 
@@ -544,6 +588,29 @@ export function taskProgress(t, rules, o = {}) {
           short: [...head, { t: ' · being fixed in this conversation' }, ...(l.answeredAt ? [{ t: ' · you answered' }, { at: l.answeredAt }] : [])] });
         continue;
       }
+      // The fix is written: say where it is, not "fix it" again.
+      const cell = ph === 'dev' ? devCell : ph === 'stg' ? stgCell : null;
+      const fix = fixOf(cell, q);
+      if (fix === 'way') {
+        add({ phase: ph, src: 'own', id: 'fixDeploying', kind: 'wait', prio: 0, look: 'info', text, commentId: l.id || undefined,
+          short: [{ t: 'Fix merged', b: true }, { t: cell.state === 'run' ? ` · deploying to ${env}` : ` · waiting for the ${env} deploy` }] });
+        continue;
+      }
+      if (fix === 'on') {
+        if (l.answeredAt && l.answeredAt >= cell.since) {
+          add({ phase: ph, src: 'own', id: 'fixTold', kind: 'wait', prio: 1, commentId: l.id || undefined, text,
+            short: [{ t: `Fix on ${env} · you answered` }, { at: l.answeredAt }, { t: ' · QA tests it again' }] });
+          continue;
+        }
+        const ask = o.cmd ? o.cmd('askQa', cell.env) : null;
+        const total = cell.commits.total;
+        add({ phase: ph, src: 'comments', id: 'askQa', kind: 'action', prio: 0, text, env: cell.env, link: l.url || undefined, commentId: l.id || undefined,
+          ...(ask ? { label: 'Ask QA', command: ask } : l.url ? { label: 'Open in Jira', url: l.url } : {}),
+          short: [{ t: `Fix on ${env}`, b: true }, { at: cell.since }, { t: `${total > 1 ? ` · all ${total} commits` : ''} · ask QA to test again` }] });
+        continue;
+      }
+      // (merge it again / the failed deploy: their own items say what to do)
+      if (fix === 'fail' || ((fix === 'behind' || fix === 'gone') && ds)) continue;
       const cmd = o.cmd ? o.cmd('qaFix') : null;
       add({ phase: ph, src: 'comments', id: 'qaFix', kind: 'bad', prio: l.answeredAt ? 2 : 0, text, link: l.url || undefined, commentId: l.id || undefined,
         ...(cmd ? { label: 'Fix', command: cmd } : l.url ? { label: 'Open in Jira', url: l.url } : {}),
@@ -683,7 +750,7 @@ export function attachProgress(data, settings) {
       staging: t.staging,
       deploy: t.deploy,
       comments: t.comments,
-    }, settings.rules, { ...o, cmd: (id) => buildFirstCommand(settings, { kind: 'rule', id, key: t.key }, t.key) });
+    }, settings.rules, { ...o, cmd: (id, env) => buildFirstCommand(settings, { kind: 'rule', id, key: t.key, ...(env ? { env } : {}) }, t.key) });
     if (pending) t.progress.pending = true;
   }
   data.approvalsNeeded = o.approvalsNeeded || 1;

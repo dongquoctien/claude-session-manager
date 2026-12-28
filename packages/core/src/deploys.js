@@ -27,7 +27,7 @@ import { keysIn } from './tasks.js';
 import { ghSession, runGh } from './github.js';
 
 /** Cell states, the most pressing first (a task in several repos shows the first that applies). */
-export const DEPLOY_STATES = ['fail', 'gone', 'run', 'wait', 'on', 'in', 'master', 'none'];
+export const DEPLOY_STATES = ['fail', 'gone', 'behind', 'run', 'wait', 'on', 'in', 'master', 'none'];
 const RANK = Object.fromEntries(DEPLOY_STATES.map((s, i) => [s, i]));
 /** Commits read per branch (or per deployed commit) at most: 10 pages of 100. */
 export const MAX_COMMITS = 1000;
@@ -58,7 +58,7 @@ export function worstState(states) {
  */
 export function aheadOfReset(cell, cells, rows, developBranch) {
   if (!cell || cell.release || cell.branch !== developBranch) return false;
-  const onStage = (cells || []).some((c) => !c.release && c.branch !== developBranch && ['on', 'run', 'wait', 'fail'].includes(c.state));
+  const onStage = (cells || []).some((c) => !c.release && c.branch !== developBranch && ['on', 'run', 'wait', 'fail', 'behind'].includes(c.state));
   return onStage || (rows || []).some((r) => ['batch', 'passed', 'failed'].includes(r.kind));
 }
 
@@ -68,6 +68,8 @@ export function aheadOfReset(cell, cells, rows, developBranch) {
  * @property {string} msg       its first line
  * @property {number} at        committed (ms)
  * @property {string[]} parents
+ * @property {number} [au]     written by its author (ms): kept by a rebase and a cherry-pick
+ * @property {string} [diff]   "+3-1": the size of the change
  */
 
 /** A GraphQL commit node → Commit. */
@@ -76,6 +78,8 @@ export function commitOf(n) {
     oid: String(n.oid || ''),
     msg: String(n.messageHeadline || ''),
     at: time(n.committedDate) || 0,
+    au: time(n.authoredDate) || 0,
+    diff: Number.isInteger(n.additions) && Number.isInteger(n.deletions) ? `+${n.additions}-${n.deletions}` : '',
     parents: n.parents && Array.isArray(n.parents.nodes) ? n.parents.nodes.map((p) => String(p.oid || '')).filter(Boolean) : [],
   };
 }
@@ -183,35 +187,41 @@ export function workflowsOf(runs, prefixes) {
 }
 
 /**
- * Where one repo's environment stands for one task (not the release branch).
- * @param {Object} o
- * @param {number|null} o.newest     newest commit of the task on the branch (null: not on it)
- * @param {{ at: number, by: string|null, since: number|null }|null} o.lost  taken out by a reset
- * @param {boolean} o.inMaster       its PR to the release branch (this repo) is merged
- * @param {{ name: string, ok: Run|null, runs: Run[], has: number|null }[]} o.workflows
- *        `has` = the newest commit of the task in the build of `ok` (null: none)
- * @param {boolean} o.configured     the environment has deploy workflows
- * @returns {{ state: string, at: number|null, latest: string[], older: string[], running: Run|null, failing: { n: number, since: number, last: Run }|null, stillRuns: boolean }}
+ * @typedef {Object} CellWorkflow
+ * @property {string} name
+ * @property {Run|null} ok
+ * @property {Run[]} runs
+ * @property {number|boolean|null} has  the newest commit of the task in the build of
+ *   `ok` (release branch: whether its merge is in it); null: none / not known
+ * @property {boolean} [need]  the change needs this service deployed (envCommits.js
+ *   neededWorkflows); no workflow marked = any one of them is enough
  */
-export function envCell(o) {
-  const res = { state: 'none', at: null, latest: [], older: [], running: null, failing: null, stillRuns: false };
-  const ws = o.workflows || [];
-  if (o.newest == null) {
-    // Taken out by a reset: a build from before it may still run it.
-    res.stillRuns = ws.some((w) => w.has != null);
-    if (o.inMaster) res.state = 'master';
-    else if (o.lost) res.state = 'gone';
-    return res;
-  }
-  const T = o.newest;
+
+/**
+ * The deploys of a change that is on a branch since T: which builds have it,
+ * and what is going on for the ones that must have it and don't.
+ * @param {any} res @param {CellWorkflow[]} ws @param {number} T
+ * @param {(w: CellWorkflow) => boolean} holds @param {boolean} configured
+ */
+function deployed(res, ws, T, holds, configured) {
+  const must = ws.filter((w) => w.need);
   for (const w of ws) {
-    if (w.has == null) continue;
-    (w.has >= T ? res.latest : res.older).push(w.name);
-    if (w.has >= T && w.ok && !(res.at >= w.ok.updated)) res.at = w.ok.updated;
+    if (!holds(w)) continue;
+    res.latest.push(w.name);
+    if (w.ok && !(must.length && !w.need) && !(res.at >= w.ok.updated)) res.at = w.ok.updated;
   }
-  if (res.latest.length) { res.state = 'on'; return res; }
+  const lacking = must.filter((w) => !holds(w));
+  if (must.length ? !lacking.length : res.latest.length) {
+    res.state = 'on';
+    // Since when: the first good run after it, of the last service that got it.
+    const first = (w) => Math.min(...w.runs.filter((r) => r.status === 'completed' && r.conclusion === 'success' && r.queued >= T).map((r) => r.updated), w.ok ? w.ok.updated : Infinity);
+    const times = (must.length ? must : ws.filter(holds)).map(first).filter(Number.isFinite);
+    if (times.length) res.since = must.length ? Math.max(...times) : Math.min(...times);
+    return;
+  }
+  if (must.length) { res.lacking = lacking.map((w) => w.name); res.at = null; }
   // Runs started after its newest change: running, or all of them failed.
-  for (const w of ws) {
+  for (const w of must.length ? lacking : ws) {
     const after = w.runs.filter((r) => r.created >= T);
     const run = after.find((r) => r.status !== 'completed');
     if (run && !(res.running && res.running.created >= run.created)) res.running = run;
@@ -223,7 +233,43 @@ export function envCell(o) {
       res.failing = { n, since, last };
     }
   }
-  res.state = res.running ? 'run' : res.failing ? 'fail' : o.configured && ws.length ? 'wait' : 'in';
+  res.state = res.running ? 'run' : res.failing ? 'fail' : configured && ws.length ? 'wait' : 'in';
+}
+
+const emptyCell = () => ({ state: 'none', at: null, since: null, latest: [], older: [], lacking: [], running: null, failing: null, stillRuns: false });
+
+/**
+ * Where one repo's environment stands for one task (not the release branch).
+ * @param {Object} o
+ * @param {number|null} o.newest     newest commit of the task on the branch (null: not on it)
+ * @param {{ at: number, by: string|null, since: number|null }|null} o.lost  taken out by a reset
+ * @param {boolean} o.inMaster       its PR to the release branch (this repo) is merged
+ * @param {CellWorkflow[]} o.workflows
+ * @param {boolean} o.configured     the environment has deploy workflows
+ * @param {number} [o.missing]       commits of its work branch that are not on the branch:
+ *        `behind`, with what it would be otherwise in `was`
+ * @returns {{ state: string, was?: string, at: number|null, since: number|null, latest: string[], older: string[],
+ *   lacking: string[], running: Run|null, failing: { n: number, since: number, last: Run }|null, stillRuns: boolean }}
+ *   at = the newest deploy with it, since = the first; lacking = services it needs whose build doesn't have it
+ */
+export function envCell(o) {
+  const res = emptyCell();
+  const ws = o.workflows || [];
+  if (o.newest == null) {
+    // Taken out by a reset: a build from before it may still run it.
+    res.stillRuns = ws.some((w) => w.has != null);
+    if (o.inMaster) res.state = 'master';
+    else if (o.lost) res.state = 'gone';
+    return res;
+  }
+  const T = o.newest;
+  for (const w of ws) if (w.has != null && w.has < T) res.older.push(w.name);
+  deployed(res, ws, T, (w) => w.has != null && w.has >= T, o.configured);
+  if (o.missing > 0 && !o.inMaster) {
+    res.was = res.state;
+    // Deploys that fail come first: merging more won't get it there.
+    if (res.state !== 'fail') res.state = 'behind';
+  }
   return res;
 }
 
@@ -231,29 +277,13 @@ export function envCell(o) {
  * Where the release environment stands for one repo of a task.
  * @param {Object} o
  * @param {{ number: number, sha: string|null, at: number|null, url?: string }|null} o.merged  its newest merged PR to the release branch
- * @param {{ name: string, ok: Run|null, runs: Run[], has: boolean|null }[]} o.workflows
- *        `has` = the merge commit is in the build of `ok` (null: not known)
+ * @param {CellWorkflow[]} o.workflows
  * @param {boolean} o.configured
  */
 export function prodCell(o) {
-  const res = { state: 'none', at: null, latest: [], older: [], running: null, failing: null, stillRuns: false };
+  const res = emptyCell();
   if (!o.merged) return res;
-  const ws = o.workflows || [];
-  for (const w of ws) {
-    if (w.has) { res.latest.push(w.name); if (w.ok && !(res.at >= w.ok.updated)) res.at = w.ok.updated; }
-  }
-  if (res.latest.length) { res.state = 'on'; return res; }
-  const T = o.merged.at || 0;
-  for (const w of ws) {
-    const after = w.runs.filter((r) => r.created >= T);
-    const run = after.find((r) => r.status !== 'completed');
-    if (run && !(res.running && res.running.created >= run.created)) res.running = run;
-    const done = after.filter((r) => r.status === 'completed');
-    if (done.length && !done.some((r) => r.conclusion === 'success')) {
-      res.failing = { n: (res.failing ? res.failing.n : 0) + done.length, since: Math.min(res.failing ? res.failing.since : Infinity, ...done.map((r) => r.created)), last: done[0] };
-    }
-  }
-  res.state = res.running ? 'run' : res.failing ? 'fail' : o.configured && ws.length ? 'wait' : 'in';
+  deployed(res, o.workflows || [], o.merged.at || 0, (w) => !!w.has, o.configured);
   return res;
 }
 
@@ -291,7 +321,7 @@ const COMPARE_QUERY = `query($o: String!, $n: String!, $base: String!, $head: St
   repository(owner: $o, name: $n) { ref(qualifiedName: $base) { compare(headRef: $head) {
     aheadBy status
     commits(last: 100, before: $before) { pageInfo { hasPreviousPage startCursor }
-      nodes { oid messageHeadline committedDate parents(first: 2) { nodes { oid } } } }
+      nodes { oid messageHeadline committedDate authoredDate additions deletions parents(first: 2) { nodes { oid } } } }
   } } }
 }`;
 
@@ -361,6 +391,16 @@ export async function deployReader(opts, deps = {}) {
         before = pi.startCursor;
       }
       return { commits, ahead, truncated: commits.length < ahead };
+    },
+    /**
+     * The files a branch changes against `base` (its own commits), or one
+     * commit's (`base` null): at most 300, one REST call.
+     * @returns {Promise<string[]>}
+     */
+    async files(repo, base, head) {
+      if (!REPO_RE.test(repo) || !(BRANCH_RE.test(head) || SHA_RE.test(head)) || (base && !BRANCH_RE.test(base))) return [];
+      const d = await rest(base ? `repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1` : `repos/${repo}/commits/${head}`);
+      return (d && Array.isArray(d.files) ? d.files : []).map((f) => String((f && f.filename) || '')).filter(Boolean).slice(0, 300);
     },
     /** The newest workflow runs on a branch (one REST call). @returns {Promise<Run[]>} */
     async runs(repo, branch) {

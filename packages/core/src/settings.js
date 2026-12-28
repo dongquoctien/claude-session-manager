@@ -88,6 +88,16 @@ const MAX_ROUTINES = 20;
  * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
  * @property {DeploySettings} deploys  environments: their branch and deploy workflows
  * @property {CommentSettings} comments  Jira comments on the user's tickets
+ * @property {BatchSettings} batch  several tasks at once (Select tasks)
+ */
+
+/**
+ * @typedef {Object} BatchSettings
+ * @property {string} post       command that posts several release PRs for review:
+ *           {keys}, {rebase} (`--rebase` when ticked), {where} (`--thread=<id>` |
+ *           `--room` | nothing: it asks); '' = the "ask for review" command with the keys
+ * @property {string[]} sections  headings a release PR's description must have
+ *           before it can be posted (e.g. "Test evidence")
  */
 
 /**
@@ -118,6 +128,11 @@ const MAX_ROUTINES = 20;
  * @property {DeployEnv[]} envs  in the order shown (≤ 4)
  * @property {string} remerge    command of the "merge it again" step after a reset
  *           took a ticket out of a branch ({key}, {branch}; '' = no button)
+ * @property {string} askQa      command that asks QA to test on an environment
+ *           ({key}, {env}; '' = no button)
+ * @property {{ folder: string, runs: string[] }[]} services  which deploy a changed
+ *           folder needs: words of the workflow names ("api/" → "deploy api"). None =
+ *           any deploy with the commit counts
  * @property {number} every      minutes between two reads (2–60), while the list is open
  */
 
@@ -216,8 +231,9 @@ export function defaultSettings() {
       list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
     },
     staging: { workbook: '', link: '', name: '', testers: [], every: 15 },
-    deploys: { envs: [], remerge: '', every: 5 },
+    deploys: { envs: [], remerge: '', askQa: '', services: [], every: 5 },
     comments: { on: true, claude: true, every: 0, replyHours: 4, people: [], fix: '', reply: '' },
+    batch: { post: '', sections: [] },
     auto: defaultAuto(),
   };
 }
@@ -253,6 +269,12 @@ const BRANCH_RE = /^[A-Za-z0-9._/-]{1,100}$/;
 /** Name of a deploy environment: a short word (DEV, STG, PROD, QA-2…). */
 const ENV_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,11}$/;
 const MAX_ENVS = 4;
+/** A folder of a repository, from its root. */
+const FOLDER_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+const MAX_SERVICES = 20;
+/** Tasks in one batch command, and how long that command may get. */
+export const MAX_BATCH = 12;
+export const MAX_BATCH_COMMAND = 600;
 
 /**
  * A first command: a slash command plus plain arguments. Starts with `/` (so
@@ -261,8 +283,8 @@ const MAX_ENVS = 4;
  * `{key}` is the only placeholder.
  * @param {*} v @returns {string} '' when not acceptable
  */
-export function cleanCommand(v) {
-  const s = cleanStr(v);
+export function cleanCommand(v, max = MAX_STR) {
+  const s = cleanStr(v, max);
   if (!s) return '';
   if (!/^\/[A-Za-z0-9][\w:.-]*( [\w{}:.,/#@=+-]+)*$/.test(s)) return '';
   return s;
@@ -430,6 +452,16 @@ export function normalizeSettings(raw) {
     if (out.deploys.envs.length >= MAX_ENVS) break;
   }
   out.deploys.remerge = cleanCommand(dp.remerge);
+  out.deploys.askQa = cleanCommand(dp.askQa);
+  for (const x of Array.isArray(dp.services) ? dp.services : []) {
+    if (!x || typeof x !== 'object') continue;
+    const folder = cleanStr(x.folder, 100).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const runs = cleanList(Array.isArray(x.runs) ? x.runs.map((r) => cleanStr(r, 80)) : [], () => true, 10);
+    if (!FOLDER_RE.test(folder) || folder.includes('..') || !runs.length) continue;
+    if (out.deploys.services.some((y) => y.folder.toLowerCase() === folder.toLowerCase())) continue;
+    out.deploys.services.push({ folder, runs });
+    if (out.deploys.services.length >= MAX_SERVICES) break;
+  }
   const dEvery = Number(dp.every);
   if (Number.isFinite(dEvery)) out.deploys.every = Math.min(60, Math.max(2, Math.round(dEvery)));
   const cm = r.comments && typeof r.comments === 'object' ? r.comments : {};
@@ -446,6 +478,9 @@ export function normalizeSettings(raw) {
   }
   out.comments.fix = cleanCommand(cm.fix);
   out.comments.reply = cleanCommand(cm.reply);
+  const bt = r.batch && typeof r.batch === 'object' ? r.batch : {};
+  out.batch.post = cleanCommand(bt.post);
+  out.batch.sections = cleanList(bt.sections, (x) => x.length <= 60, 5);
   out.auto = normalizeAuto(r.auto);
   return out;
 }
@@ -530,6 +565,7 @@ export function buildFirstCommand(settings, fc, taskKey) {
     if (tpl.includes('{key}') && !key) return null;
     return cleanCommand(tpl.replaceAll('{branch}', env.branch).replaceAll('{key}', key || '')) || null;
   }
+  if (fc.kind === 'rule' && fc.id === 'askQa') return buildBatchCommand(settings, { id: 'askQa', keys: key ? [key] : [], env: fc.env });
   if (fc.kind === 'rule' && Object.hasOwn(COMMENT_COMMANDS, String(fc.id))) {
     // A Jira comment's button (QA failed → Fix, QA asked → Reply).
     return settings.comments ? fill(settings.comments[COMMENT_COMMANDS[String(fc.id)]]) : null;
@@ -548,4 +584,64 @@ export function buildFirstCommand(settings, fc, taskKey) {
     return fill(tpl.includes('{key}') ? tpl : `${tpl} {key}`);
   }
   return null;
+}
+
+/**
+ * One command for several tasks (Select tasks): ask QA to test them on an
+ * environment, or post their release PRs for review. {key} and {keys} both
+ * become the keys, separated by spaces; a word whose placeholder is empty is
+ * left out. Built here, like every command: the page names keys and choices.
+ * @param {Settings} settings
+ * @param {{ id: 'askQa'|'post', keys: string[], env?: string, rebase?: boolean, room?: boolean, thread?: string|null }} o
+ * @returns {string|null}
+ */
+export function buildBatchCommand(settings, o) {
+  const keys = [...new Set((o && o.keys) || [])].filter((k) => /^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/.test(String(k)));
+  if (!keys.length || keys.length > MAX_BATCH) return null;
+  const put = { key: keys.join(' '), keys: keys.join(' ') };
+  let tpl = '';
+  if (o.id === 'askQa') {
+    const env = (settings.deploys ? settings.deploys.envs : []).find((e) => e.name === o.env);
+    if (!env) return null;
+    tpl = settings.deploys.askQa;
+    put.env = env.name.replace(/\s+/g, '-');
+  } else if (o.id === 'post') {
+    tpl = (settings.batch && settings.batch.post) || settings.rules.commands.prPost;
+    if (o.thread && !THREAD_ID_RE.test(o.thread)) return null;
+    put.rebase = o.rebase ? '--rebase' : '';
+    put.where = o.thread ? `--thread=${o.thread}` : o.room ? '--room' : '';
+    put.thread = o.thread || '';
+  }
+  if (!tpl || !/\{keys?\}/.test(tpl)) return null;
+  const words = tpl.split(' ').map((w) => {
+    const names = [...w.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+    if (names.some((n) => Object.hasOwn(put, n) && !put[n])) return '';
+    return w.replace(/\{(\w+)\}/g, (all, n) => (Object.hasOwn(put, n) ? put[n] : all));
+  }).filter(Boolean);
+  const cmd = words.join(' ');
+  return cmd.length <= MAX_BATCH_COMMAND ? cleanCommand(cmd, MAX_BATCH_COMMAND) || null : null;
+}
+
+/** A chat thread's id, as a command gets it. */
+const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{5,127}$/;
+
+/**
+ * The thread id in a pasted link: a long hex id wherever it is (some chats
+ * put a letter in front of it), else the last part of the fragment, a query
+ * value or the path. Only the id goes into the command, never the link.
+ * @param {*} v @returns {string|null}
+ */
+export function threadIdOf(v) {
+  const s = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+  if (!s) return null;
+  const hex = [...s.matchAll(/[0-9a-f]{32,128}(?![0-9a-z])/gi)].pop();
+  if (hex) return hex[0].toLowerCase();
+  let part = s;
+  if (/^https?:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      part = u.hash.length > 1 ? u.hash.slice(1) : u.pathname.replace(/\/+$/, '').split('/').pop() || '';
+    } catch { return null; }
+  }
+  return THREAD_ID_RE.test(part) ? part : null;
 }
