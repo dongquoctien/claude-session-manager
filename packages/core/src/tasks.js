@@ -286,3 +286,22 @@ export function removedOf(bucket, presentIds, trashedIds) {
     .map(([id, e]) => ({ id, ...e }))
     .sort((a, b) => b.lastAt - a.lastAt);
 }
+
+/**
+ * A task's due date: its own Jira due date, else the earliest of its
+ * unfinished sub-tasks' (the keys filed under it). Done sub-tasks no longer
+ * set a date for the task.
+ * @param {string} rk  the task's key
+ * @param {{ due?: string|null }|null|undefined} issue  the task's own issue
+ * @param {Iterable<string>} keys  every key filed under the task
+ * @param {(key: string) => ({ key: string, due?: string|null, status?: string|null }|undefined|null)} issueOf
+ * @param {(status: string|null|undefined) => boolean} isFinished
+ * @returns {{ date: string, key: string }|null}
+ */
+export function taskDue(rk, issue, keys, issueOf, isFinished) {
+  if (issue && issue.due) return { date: issue.due, key: rk };
+  const sub = [...keys].filter((k) => k !== rk).map(issueOf)
+    .filter((i) => i && i.due && !isFinished(i.status))
+    .sort((a, b) => String(a.due).localeCompare(String(b.due)))[0];
+  return sub ? { date: String(sub.due), key: sub.key } : null;
+}

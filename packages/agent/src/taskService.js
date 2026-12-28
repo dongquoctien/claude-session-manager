@@ -10,6 +10,7 @@ import {
   nextStep,
   inMaster,
   removedOf,
+  taskDue,
   recordTaskHistory,
   readState,
   updateState,
@@ -554,6 +555,8 @@ export function createTaskService(deps = {}) {
       const issue = own || (child ? { key: rk, summary: child.parent.summary, status: child.parent.status, type: child.parent.type, subtask: false, parent: null, links: [] } : null);
       const status = issue ? issue.status : null;
       const finished = isFinished(status);
+      // Its Jira due date, else the earliest of its unfinished sub-tasks'.
+      const due = taskDue(rk, issue, g.keys, (k) => jira.issues.get(k), isFinished);
       let taskPrs = prList.filter((p) => p.key && g.keys.has(p.key) && !(g.orphan && skippedPr(p)));
       if (!taskPrs.length && !g.orphan) {
         // A follow-up task done on another task's branch (its conversation
@@ -601,6 +604,7 @@ export function createTaskService(deps = {}) {
           keys: [...g.keys],
           issue,
           finished,
+          due,
           orphan: true,
           prs: taskPrs.map(({ key, ...p }) => p),
           next,
@@ -639,6 +643,7 @@ export function createTaskService(deps = {}) {
         keys: [...g.keys],
         issue,
         finished,
+        due,
         inMaster: inMaster(taskPrs, master, null),
         prs: taskPrs.map(({ key, ...p }) => p),
         hasBranch,

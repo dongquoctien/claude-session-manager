@@ -120,3 +120,18 @@ test('fetchUpdated: only the updated field, one search per 50 keys', async () =>
   assert.equal(out.size, 51);
   assert.equal(out.get('ABC-7'), '2026-12-27T10:00:00.000+0700 ABC-7');
 });
+
+test('a task\'s due date is asked for and kept only as a YYYY-MM-DD date', async () => {
+  const f = fakeFetch(() => ({ body: { issues: [
+    issue('ELS-1', { duedate: '2026-12-22' }),
+    issue('ELS-2', { duedate: '2026-12-22T10:00:00.000+0700' }),
+    issue('ELS-3', { duedate: null }),
+    issue('ELS-4'),
+  ] } }));
+  const out = await fetchIssues(cred, ['ELS-1', 'ELS-2', 'ELS-3', 'ELS-4'], { fetch: f });
+  assert.ok(new URL(f.calls[0].url).searchParams.get('fields').split(',').includes('duedate'));
+  assert.equal(out.get('ELS-1').due, '2026-12-22');
+  assert.equal(out.get('ELS-2').due, null);
+  assert.equal(out.get('ELS-3').due, null);
+  assert.equal(out.get('ELS-4').due, null);
+});

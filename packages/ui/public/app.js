@@ -364,6 +364,9 @@ for (const dd of [$statusFilter, $statusFilterPop]) dd.setOptions([{ value: '', 
 const $deployFilter = createDropdown('deploy-dd');
 const $deployFilterPop = createDropdown('deploy-dd-pop');
 for (const dd of [$deployFilter, $deployFilterPop]) dd.setOptions([{ value: '', label: 'Any deploy state' }]);
+const $dueFilter = createDropdown('due-dd');
+const $dueFilterPop = createDropdown('due-dd-pop');
+for (const dd of [$dueFilter, $dueFilterPop]) dd.setOptions([{ value: '', label: 'Any due date' }]);
 
 // --- confirm modal (replaces window.confirm) ------------------------------
 
@@ -708,7 +711,7 @@ const tasks = createTasks({
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
-  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || $deployFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
+  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || $deployFilter.value || $dueFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
   allSessions: () => lastSessions,
   skipPerms: () => $skipperms.checked,
   openNewDialog: (preset) => openNewDialog(preset),
@@ -796,7 +799,7 @@ function frontWhy(id) {
 function showAllFilters() {
   activeFilter = 'all';
   for (const c of $chips) c.setAttribute('aria-pressed', String(c.dataset.filter === 'all'));
-  for (const d of [$branchFilter, $branchFilterPop, $statusFilter, $statusFilterPop, $deployFilter, $deployFilterPop]) d.value = '';
+  for (const d of [$branchFilter, $branchFilterPop, $statusFilter, $statusFilterPop, $deployFilter, $deployFilterPop, $dueFilter, $dueFilterPop]) d.value = '';
   if (tasks.jiraFilterActive()) tasks.resetJiraFilters();
   $hideOrphans.checked = false;
   paintFilters();
@@ -814,7 +817,7 @@ for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
  * conversation here show in the plain list only (no search, no filter).
  */
 function showOrphans() {
-  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !$deployFilter.value && !tasks.jiraFilterActive();
+  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !$deployFilter.value && !$dueFilter.value && !tasks.jiraFilterActive();
 }
 
 /** Paint the list, then apply "Show on cards" (its classes, and the boxes it left empty). */
@@ -851,6 +854,10 @@ function renderList(fetched) {
   paintDeployFilter(sessions);
   const deployed = $deployFilter.value;
   if (deployed) sessions = sessions.filter((s) => tasks.matchesDeploy(s, deployed));
+  // The Due filter: the tasks' Jira due dates (from /api/tasks too).
+  paintDueFilter(sessions);
+  const dueV = $dueFilter.value;
+  if (dueV) sessions = sessions.filter((s) => tasks.matchesDue(s, dueV));
   // And the "Jira filters" multi-check (members come from /api/tasks too).
   paintJiraFilter(sessions);
   let hiddenByJira = 0;
@@ -869,6 +876,8 @@ function renderList(fetched) {
       ? 'No conversation in the Jira filters that are on.'
       : deployed
         ? `No conversation here whose task is “${tasks.deployLabel(deployed)}”.`
+      : dueV
+        ? (dueV === 'none' ? 'Every unfinished task here has a due date.' : `No unfinished task here is “${tasks.dueLabel(dueV).toLowerCase()}”.`)
       : status
         ? (tasks.statusLabel(status) === status ? `No conversation here whose task is “${status}”.` : 'Every conversation here is tied to a task.')
         : activeFilter === 'running'
@@ -1420,6 +1429,22 @@ function paintDeployFilter(sessions) {
   }
 }
 
+/** The Due filter shows while Jira is set up; its options count these conversations. */
+function paintDueFilter(sessions) {
+  const on = tasks.jiraOn();
+  for (const node of document.querySelectorAll('[data-fkey="due"]')) node.classList.toggle('fb-na', !on);
+  if (!on) {
+    if ($dueFilter.value) { $dueFilter.value = ''; $dueFilterPop.value = ''; paintFilters(); }
+    return;
+  }
+  const opts = tasks.dueOptions(sessions);
+  for (const dd of [$dueFilter, $dueFilterPop]) {
+    const cur = dd.value;
+    dd.setOptions(opts);
+    dd.value = cur;
+  }
+}
+
 function paintStatusFilter(sessions) {
   const on = tasks.jiraOn();
   for (const node of document.querySelectorAll('[data-fkey="status"]')) node.classList.toggle('fb-na', !on);
@@ -1551,6 +1576,8 @@ $branchFilterPop.onChange((v) => { $branchFilter.value = v; paintFilters(); refr
 $statusFilter.onChange((v) => { $statusFilterPop.value = v; paintFilters(); render(lastSessions); });
 $deployFilter.onChange((v) => { $deployFilterPop.value = v; paintFilters(); render(lastSessions); });
 $deployFilterPop.onChange((v) => { $deployFilter.value = v; paintFilters(); render(lastSessions); });
+$dueFilter.onChange((v) => { $dueFilterPop.value = v; paintFilters(); render(lastSessions); });
+$dueFilterPop.onChange((v) => { $dueFilter.value = v; paintFilters(); render(lastSessions); });
 $statusFilterPop.onChange((v) => { $statusFilter.value = v; paintFilters(); render(lastSessions); });
 $hideOrphans.addEventListener('change', () => { paintFilters(); refresh(); });
 // Fork always opens a new terminal, so "Switch to" labels flip back to "Open".
@@ -1573,11 +1600,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'jira', 'orphans', 'select'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'due', 'jira', 'orphans', 'select'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
 const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', master: 'In master', orphans: 'Hide missing', select: 'Multi-select', jira: 'Jira filters' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', jira: 'ticket', orphans: 'folder', select: 'check' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', due: 'calendar-clock', jira: 'ticket', orphans: 'folder', select: 'check' };
 
 function loadPinned() {
   try {
@@ -1605,6 +1632,7 @@ function isFilterOn(k) {
   if (k === 'branch') return !!$branchFilter.value;
   if (k === 'status') return !!$statusFilter.value;
   if (k === 'deploy') return !!$deployFilter.value;
+  if (k === 'due') return !!$dueFilter.value;
   if (k === 'jira') return tasks.jiraFilterActive();
   if (k === 'orphans') return $hideOrphans.checked;
   if (k === 'select') return selectMode;
@@ -1625,6 +1653,11 @@ function turnFilterOff(k) {
   } else if (k === 'deploy') {
     $deployFilter.value = '';
     $deployFilterPop.value = '';
+    paintFilters();
+    render(lastSessions);
+  } else if (k === 'due') {
+    $dueFilter.value = '';
+    $dueFilterPop.value = '';
     paintFilters();
     render(lastSessions);
   } else if (k === 'jira') {
@@ -1651,10 +1684,10 @@ function paintFilters() {
     b.type = 'button';
     if (k === 'running') b.appendChild(el('span', 'live-dot'));
     else b.appendChild(icon(FILTER_ICONS[k]));
-    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'deploy' ? tasks.deployLabel($deployFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
+    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'deploy' ? tasks.deployLabel($deployFilter.value) : k === 'due' ? tasks.dueLabel($dueFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
     b.appendChild(el('span', null, value || FILTER_NAMES[k]));
     b.appendChild(icon('x', 'x'));
-    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'deploy' ? `Deployed: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
+    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'deploy' ? `Deployed: ${value}` : k === 'due' ? `Due date: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
     b.title = `${what} — on, not pinned to the bar. Click to turn it off`;
     b.setAttribute('aria-label', `Turn off ${what}`);
     b.addEventListener('click', () => turnFilterOff(k));
