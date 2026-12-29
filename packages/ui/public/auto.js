@@ -50,7 +50,8 @@ export function sayOf(t, info, now = Date.now()) {
       if (t.next) return { dot: 'soon', text: `${t.next === 'qa' ? 'QA fix' : t.next === 'review' ? 'Review answers' : 'Code and DEV'} · ${dev ? `after ${dev}` : 'starts next'}` };
       return { dot: 'soon', text: 'Waiting for its turn to be prepared' };
     case 'planned': return { dot: 'ready', text: `Prepared · ${!info.on ? 'waits until you continue' : dev ? `DEV after ${dev}` : 'goes to DEV next'}` };
-    case 'working': return { dot: 'run', text: `${WORK[t.step] || 'Working'}${(t.step === 'qa' || t.step === 'review') && t.rounds ? ` (round ${t.rounds})` : ''}${sent}` };
+    case 'working': if (t.background) return { dot: 'run', text: `${WORK[t.step] || 'Working'} · waits for its own background command (a deploy, a test run)` };
+      return { dot: 'run', text: `${WORK[t.step] || 'Working'}${(t.step === 'qa' || t.step === 'review') && t.rounds ? ` (round ${t.rounds})` : ''}${sent}` };
     case 'waiting': {
       const what = t.live && t.live.waitingFor === 'permission prompt' ? 'asks if it may run something'
         : t.step === 'qa' || t.step === 'review' ? `round ${t.rounds || 1} to approve` : 'it has a question';
@@ -394,7 +395,7 @@ export function createAuto(ctx) {
       for (const { t, w } of here) {
         const limit = t.note === 'loop limit';
         const right = w.ready ? el('span', 'au-pill ok', 'Ready to release') : t.rounds ? el('span', 'au-pill', `fix ${t.rounds} of ${info.maxRounds}`) : null;
-        box.append(line(t, { dot: w.ready ? 'ok' : limit ? 'stop' : 'ready', text: limit ? `${info.maxRounds} fix rounds done · over to you · ${w.text}` : w.text }, right));
+        box.append(line(t, { dot: w.ready ? 'ok' : limit ? 'stop' : 'ready', text: limit ? `${info.maxRounds} fix rounds done · over to you · ${w.text}` : t.result && t.result.outcome === 'waiting' && t.result.note ? `${w.text} · left open: ${t.result.note}` : w.text }, right));
       }
     }
     return box;
@@ -902,9 +903,9 @@ export function createAuto(ctx) {
     dom.placeholder = 'example.com';
     dom.spellcheck = false;
     dom.addEventListener('input', () => { a.domains = dom.value.split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean); });
-    sec.append(dl, dom, el('p', 'hint', 'Always allowed: the Jira site, github.com and the staging sheet’s host. A comment or PR text with a link anywhere else is refused by the guard.'));
+    sec.append(dl, dom, el('p', 'hint', 'Always allowed: the Jira site, github.com and the staging sheet’s host. A comment or PR text with a link anywhere else is refused by the guard. Add your company’s domain and a step may also call its DEV / STG hosts.'));
     const never = el('div', 'au-never');
-    never.append(el('b', null, 'Never, whatever is ticked: '), document.createTextNode('push or merge into the release branch · release deploys · force-push · deleting a Jira issue · creating one without asking · another ticket’s Jira issue, branch or PR · links outside the allowed domains · claude.ai connectors · writes to tools named after the release environment · changing csm’s own files.'));
+    never.append(el('b', null, 'Never, whatever is ticked: '), document.createTextNode('push or merge into the release branch · release deploys · force-push anywhere but the ticket’s own branch · deleting a Jira issue · creating one without asking · another ticket’s Jira issue, branch or PR · links outside the allowed domains · claude.ai connectors · writes to tools named after the release environment · changing csm’s own files. The branches and deploys before the release (DEV, STG) are not held here.'));
     sec.append(never);
     const sec2 = el('div', 'secure');
     sec2.append(icon('shield-check'), el('span', null, 'Kept in ~/.claude/csm-settings.json. Each step writes the ticket’s file (~/.claude/csm-auto/tickets) that the skills and the guard read; the skills append what they did to results.jsonl.'));

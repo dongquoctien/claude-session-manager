@@ -1638,20 +1638,44 @@ leaves out. Off by default (no tickets); a new computer starts at
 - **Nothing stays silent:** a session idle > 90s with no result line (it
   may be asking something in its tab), a session gone, a failed run, a
   result `waiting` (**Paused**: waits on something outside it; keeps the
-  DEV lane) → told once per step (`told`), Start offers that phase again.
+  DEV lane — unless `verify` is done: DEV passed, so it is watched and the
+  lane is free) → told once per step (`told`), Start offers that phase again.
+  Idle because of its own background command or sub-agent (a deploy it
+  watches: `waitsForBackground` reads the transcript's `backgroundTaskId` /
+  `isAsync` without their `<task-id>` notification, ≤ 1h) = still working.
 - **The guard** (`autoGuard.js`, copied to `csm-auto/guard-<sha12>.mjs`,
   Node built-ins only, a PreToolUse hook on Bash / PowerShell / Write /
   Edit / MultiEdit / NotebookEdit / Read / Grep / mcp__, `onFailure:
   block`) only answers **deny** or **ask**, never allow: release branch
-  push / merge / deploy, force-push, deleting, another ticket's issue /
+  push / merge / deploy, `--force`, deleting, another ticket's issue /
   branch, claude.ai connectors, links outside the allowed domains, writes
   to csm's / Claude Code's own files, reading their secrets (also through
-  the Read / Grep tools) → deny; a push during a round (the "hard lock"),
-  merging without the ticked item, creating a Jira issue, writing
+  the Read / Grep tools) → deny; a push of the work branch during a round
+  (the "hard lock"), a PR to the release branch, creating a Jira issue, writing
   `.git/config` / hooks → ask. **A hook "ask" stops a `--bg` session** at
   `waiting` / `permission prompt` (verified) — csm then opens its tab
   (`wt -w csm-auto new-tab … claude attach <id8>`, once per 15 min) and
   tells (activity kind `auto`). Needs `node` on PATH (NO_NODE otherwise).
+  - **Only the release branch is strict** (the user's call: "DEV, STG need
+    no strict rules, only master does"). Free, ticked or not: push / merge /
+    PR / deploy into the first and the staging branch, deleting the ticket's
+    own `-develop` / `-staging` copies, `--force-with-lease` on the
+    ticket's branches (a rebase before the PR needs it; it cost the user a
+    hand-typed push on both tickets of the first real day). The checklist's
+    STG items still make the *skill* ask. Moving a ticket stays a checklist
+    item.
+  - **Unreadable is not refused for good** (`redo`): a branch, workflow or
+    API path in a variable, a bare `--force` → deny with how to write it,
+    so claude rewrites it and nobody is asked. 27 of the first day's 57
+    stops were "cannot read". A variable set exactly once by a plain
+    `X=value` in the line is filled in (`sureVar`); one set twice, in a
+    loop, after `&&`, by `read` / `printf -v` or as a prefix is not.
+    `python - <<'E'` that can only read (`onlyReadsCode`, an allow list) may
+    read append-only files and transcripts. Sending to a DEV / STG host of an
+    allowed domain passes (`testHost`).
+  - Check a change to it on real calls: replay a day's transcripts through
+    the old and the new guard and look at every verdict that differs (548
+    calls: 21 stops gone, none new that was not explained).
   - **It reads the shell, not the text** (`parseShell`: quotes, `\` /
     backtick / `^` escapes, `$'…'` ANSI-C quoting, `#` comments, brace
     expansion `{a,b}`, globs, `$()`, redirections, heredocs, PowerShell
