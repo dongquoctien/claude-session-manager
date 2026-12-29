@@ -84,6 +84,18 @@ test('parseBackgrounded / folderTrusted', () => {
   assert.equal(folderTrusted('D:\\Code\\web', path.join(cfg, 'missing.json')), null);
 });
 
+test('bypass on: the session starts in bypassPermissions, with the same guard', async () => {
+  reset();
+  const h = harness({ auto: { bypass: true } });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  const { args } = h.calls.find((c) => c.args[0] === '--bg');
+  assert.deepEqual(args.slice(3, 6), ['--permission-mode', 'bypassPermissions', '--settings']);
+  const conf = JSON.parse(fs.readFileSync(args[6], 'utf8'));
+  assert.ok(guardOfConf(JSON.stringify(conf), autoDir()), 'the guard is still the only thing in it');
+  for (const t of ['Monitor', 'WebFetch', 'RemoteTrigger', 'Bash', 'mcp__x__y']) assert.match(t, new RegExp(conf.hooks.PreToolUse[0].matcher));
+});
+
 test('a day: prep lane → planned → DEV lane → watching → a QA round with its card lock', async () => {
   reset();
   const h = harness();
@@ -95,6 +107,7 @@ test('a day: prep lane → planned → DEV lane → watching → a QA round with
   assert.deepEqual(bg[0].args.slice(0, 6), ['--bg', '--name', 'ABC-1 · auto', '--permission-mode', 'auto', '--settings']);
   assert.equal(bg[0].args.at(-1), '/todo ABC-1 --auto --phase=investigate');
   assert.ok(!bg[0].args.includes('--dangerously-skip-permissions'));
+  assert.ok(!bg[0].args.includes('bypassPermissions'), 'only when the user turned it on');
   // the ticket file names the session (the guard finds it) and splits the checklist
   let doc = JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8'));
   assert.equal(doc.do.length, 14);
@@ -457,4 +470,79 @@ test('a run that ends waiting on something outside it: Paused, keeps the DEV lan
   assert.equal(info.devLane, 'ABC-1', 'its DEV work is not finished: the lane stays taken');
   assert.ok(!h.calls.some((c) => c.args.at(-1) === '/todo ABC-2 --auto --phase=implement'));
   assert.equal(events.filter((e) => e.key === 'ABC-1' && /paused: held @mention/.test(e.text)).length, 1);
+});
+
+test('an earlier session that runs again is stopped (idle, not prompted), at most twice', async () => {
+  reset();
+  const h = harness();
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  h.liveMap.set(ID(1), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'done' });
+  await h.svc.tick(); // → implement, a new session
+  assert.equal(readDay().tickets[0].sessionId, ID(2));
+  assert.deepEqual((await h.svc.info()).older, [ID(1)], 'the page folds it');
+  const stops = () => h.calls.filter((c) => c.args[0] === 'stop' && c.args[1] === ID(1).slice(0, 8)).length;
+  const n = stops();
+  h.liveMap.set(ID(1), { status: 'busy' });
+  await h.svc.tick();
+  assert.equal(stops(), n, 'a working one is left alone');
+  h.liveMap.set(ID(1), { status: 'idle', promptedAt: Date.now() + 60_000 });
+  await h.svc.tick();
+  assert.equal(stops(), n, 'one the user talks to is left alone');
+  for (let i = 0; i < 4; i++) { h.liveMap.set(ID(1), { status: 'idle' }); await h.svc.tick(); }
+  assert.equal(stops(), n + 2);
+  assert.ok(h.liveMap.has(ID(2)), 'the ticket\'s own session goes on');
+});
+
+test('the DEV lane waits for a failed ticket: skip, mark done, start again', async () => {
+  reset();
+  const h = harness({ auto: { prepAtOnce: 2 } });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }, { key: 'ABC-2' }], on: true });
+  await h.svc.tick();
+  for (const k of ['ABC-1', 'ABC-2']) {
+    h.liveMap.set(readDay().tickets.find((t) => t.key === k).sessionId, { status: 'idle' });
+    result({ key: k, phase: 'investigate', outcome: 'done' });
+  }
+  await h.svc.tick();
+  const t1 = () => readDay().tickets.find((t) => t.key === 'ABC-1');
+  h.liveMap.set(t1().sessionId, { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'implement', outcome: 'failed', note: 'deploy failed' });
+  await h.svc.tick();
+  const sent2 = () => h.calls.some((c) => c.args.at(-1) === '/todo ABC-2 --auto --phase=implement');
+  assert.ok(!sent2(), 'half of ABC-1 may be on DEV');
+  let i = await h.svc.info();
+  assert.equal(i.devLane, 'ABC-1');
+  assert.ok(i.tickets[0].devStopped);
+  assert.ok((await h.svc.skip('ABC-1')).ok);
+  await h.svc.tick();
+  assert.ok(sent2());
+  assert.ok((await h.svc.markDone('ABC-1')).ok);
+  i = await h.svc.info();
+  assert.equal(i.tickets[0].state, 'watching');
+  assert.deepEqual(i.count, { done: 1, all: 2 });
+  // stopping a watched ticket ends it; it leaves the list the next day
+  await h.svc.stop('ABC-1');
+  assert.equal((await h.svc.info()).tickets[0].lane, 'done');
+  const { normalizeDay } = await import('../../core/src/auto.js');
+  assert.deepEqual(normalizeDay(readDay(), '2099-01-01').tickets.map((t) => t.key), ['ABC-2']);
+  assert.ok(h.svc.history('ABC-1').some((e) => e.what === 'result' && e.outcome === 'failed'));
+});
+
+test('edit: order, a ticket QA failed starts with the QA command, again puts a stopped one back', async () => {
+  reset();
+  const data = { tasks: { 'ABC-3': { progress: { phase: 'stg', items: [{ id: 'qaFix', commentId: '77' }] }, prs: [] } } };
+  const h = harness({ data });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }, { key: 'ABC-3', mode: 'approve', from: 'qa' }], order: ['ABC-3', 'ABC-1'] });
+  assert.deepEqual(readDay().tickets.map((t) => t.key), ['ABC-3', 'ABC-1']);
+  await h.svc.edit({ on: true });
+  await h.svc.tick();
+  assert.ok(h.calls.some((c) => c.args.at(-1) === '/qa-verdict ABC-3 --auto'));
+  const t3 = readDay().tickets[0];
+  assert.equal(t3.rounds, 1);
+  assert.ok(t3.sigs.includes('qa:ABC-3:77'), 'the same comment starts no second round');
+  await h.svc.stop('ABC-3');
+  await h.svc.edit({ again: ['ABC-3'] });
+  assert.equal(readDay().tickets[0].step, 'queued');
+  assert.equal(readDay().tickets[0].next, 'qa');
 });

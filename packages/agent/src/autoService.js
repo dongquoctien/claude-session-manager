@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import {
   readDay, updateDay, ticketDoc, writeTicket, removeTicket, stepCommand, autoName, autoDir, readResults, lastResult,
   AUTO_MAX_TICKETS, AUTO_MODES, AUTO_MIN_VERSION, AUTO_IDS, claudeStatus, liveSessionMap, launchEnv, findWindowsTerminal, wtEscape,
-  writeLocked, removeLocked, ticketFile, hookArgs,
+  writeLocked, removeLocked, ticketFile, hookArgs, localDay, presetOf, appendLog, readLog,
 } from '@csm/core';
 
 const GUARD_SRC = fileURLToPath(new URL('../../core/src/autoGuard.js', import.meta.url));
@@ -42,7 +42,7 @@ const PHASES = ['investigate', 'implement', 'qa', 'review'];
 const OLD_GUARD_MS = 2 * 24 * 3600_000;
 const GUARD_NAME = /^guard(-[0-9a-f]{12})?\.mjs$/;
 /** Tools the guard is asked about. */
-export const GUARD_MATCHER = '^(Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Read|Grep)$|^mcp__';
+export const GUARD_MATCHER = '^(Bash|PowerShell|Monitor|WebFetch|RemoteTrigger|Write|Edit|MultiEdit|NotebookEdit|Read|Grep)$|^mcp__';
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 
 /**
@@ -298,6 +298,11 @@ export function createAutoService(deps) {
     return null;
   }
 
+  /** The ticket's log and the history (log.jsonl). Never fails what it records. */
+  function log(key, what, o = {}) {
+    appendLog([{ at: now(), key, what, ...o }]).catch(() => {});
+  }
+
   /** The ticket's scope for the guard and the skills. */
   function scopeOf(key) {
     const prs = (deps.taskService.prsOfKey ? deps.taskService.prsOfKey(key) : []) || [];
@@ -331,6 +336,7 @@ export function createAutoService(deps) {
     if (t.step === 'stopped') return { ...base, state: 'stopped' };
     if (l && l.status === 'waiting') return { ...base, state: 'waiting' };
     if (l && l.status === 'busy') return { ...base, state: 'working' };
+    if (t.marked && t.marked === t.sentAt) return { ...base, state: 'watching' }; // the user finished it
     if (res && res.outcome === 'failed') return { ...base, state: 'failed' };
     if (res && res.outcome === 'stopped') return { ...base, state: 'stopped' };
     // the run ended on something outside it (a held @mention, a reviewer, an STG build)
@@ -347,7 +353,20 @@ export function createAutoService(deps) {
   }
 
   // A paused DEV step keeps the lane: its work on the first branch is not finished.
-  const inDevLane = (t, st) => ['implement', 'qa', 'review'].includes(t.step) && ['working', 'waiting', 'idle', 'paused'].includes(st.state);
+  // So does one that failed: half of its work may be there — until it is
+  // started again, marked done or skipped.
+  const inDevLane = (t, st) => (['implement', 'qa', 'review'].includes(t.step) && ['working', 'waiting', 'idle', 'paused'].includes(st.state))
+    || devStopped(t, st);
+  const devStopped = (t, st) => t.step === 'implement' && ['failed', 'ended', 'stopped'].includes(st.state) && !(t.skipped && t.skipped === t.sentAt);
+
+  /** Where the page shows a ticket: dev | prep | queue | watch | done | stopped. */
+  function laneOf(t, st) {
+    if (st.state === 'queued' || st.state === 'planned') return 'queue';
+    if (st.state === 'watching') return 'watch';
+    if (t.step === 'stopped') return t.sessionId && !t.stoppedFrom ? 'done' : 'stopped';
+    if (t.step === 'investigate') return 'prep';
+    return inDevLane(t, st) ? 'dev' : 'stopped';
+  }
 
   /** Everything the page shows. */
   async function info() {
@@ -365,21 +384,69 @@ export function createAutoService(deps) {
         summary: issue ? issue.summary : null, status: issue ? issue.status : null,
         sessionId: t.sessionId, rounds: t.rounds, note: t.note, sentAt: t.sentAt,
         start: startPhase(t, st.state),
+        lane: laneOf(t, st),
+        next: t.next,
+        // on the list since an earlier day
+        carried: localDay(Date.parse(t.addedAt)) !== day.date,
+        devStopped: devStopped(t, st),
       };
     });
-    const devLane = tickets.find((x) => inDevLane(x, x)) || null;
+    const devLane = tickets.find((x) => x.lane === 'dev') || null;
+    // Today's count: what an earlier day finished (still watched) is not in it.
+    const todays = tickets.filter((x) => !(x.carried && ['watch', 'done'].includes(x.lane)));
     return {
       on: day.on,
       tickets,
       devLane: devLane ? devLane.key : null,
       claude: { state: cs.state, version: cs.version, auto: cs.features.auto, shim: cs.shim },
       ready: !!settings.taskCommand,
+      count: { done: todays.filter((x) => ['watch', 'done'].includes(x.lane)).length, all: todays.length },
+      // Conversations a later step went on from: every step is a new one that
+      // starts as a copy, so these are only its earlier part.
+      older: olderIds(day),
+      watching: tickets.filter((x) => x.lane === 'watch').length,
+      checklist: {
+        preset: presetOf(settings.auto.items),
+        ticked: AUTO_IDS.filter((id) => settings.auto.items[id]).length,
+        total: AUTO_IDS.length,
+      },
+      bypass: !!settings.auto.bypass,
+      maxRounds: settings.auto.maxRounds,
+      watch: !!settings.auto.watch,
+      qaCommand: !!(settings.comments && settings.comments.fix),
       error: lastError,
       max: AUTO_MAX_TICKETS,
     };
   }
 
   // -------------------------------------------------------------- actions
+
+  function olderIds(day) {
+    const cur = new Set(day.tickets.map((t) => t.sessionId));
+    const out = new Set(readLog(now()).map((e) => e.from).filter(Boolean));
+    for (const t of day.tickets) for (const id of t.sessions || []) out.add(id);
+    return [...out].filter((id) => !cur.has(id));
+  }
+
+  /** Earlier sessions stopped again, by id (at most twice each: one the user keeps opening stays). */
+  const reaped = new Map();
+  /**
+   * An earlier step's session that runs again: Claude's own agent view
+   * (`←` in a tab) starts a stopped one it shows. Two open sessions for one
+   * ticket is what this ends — only an idle one the user has not prompted.
+   */
+  async function reapOlder(day, liveMap) {
+    for (const t of day.tickets) {
+      for (const id of t.sessions || []) {
+        if (id === t.sessionId || id.length !== 36 || (reaped.get(id) || 0) >= 2) continue;
+        const l = liveMap.get(id);
+        if (!l || l.status !== 'idle') continue;
+        if (l.promptedAt && t.sentAt && Number(l.promptedAt) > Date.parse(t.sentAt)) continue;
+        reaped.set(id, (reaped.get(id) || 0) + 1);
+        await stopSession({ sessionId: id }).catch(() => {});
+      }
+    }
+  }
 
   async function needClaude() {
     const cs = await status();
@@ -390,8 +457,20 @@ export function createAutoService(deps) {
     return { bin: cs.bin };
   }
 
-  /** Add tickets / change their mode / take them off. Keys are checked by the caller. */
-  async function edit({ add = [], remove = [], mode = null, on = null }) {
+  /**
+   * Add tickets / change their mode or order / take them off. `again`: the
+   * ones that stopped, failed or ended go back in the queue with the step
+   * they stopped at. Keys are checked by the caller.
+   */
+  async function edit({ add = [], remove = [], mode = null, modes = [], order = [], again = [], on = null }) {
+    const before = readDay();
+    if (again.length) {
+      const liveMap = live();
+      const results = readResults();
+      again = before.tickets.filter((t) => again.includes(t.key)).map((t) => ({ key: t.key, st: stateOf(t, liveMap, results), t }))
+        .filter((x) => ['stopped', 'failed', 'ended'].includes(x.st.state))
+        .map((x) => ({ key: x.key, phase: startPhase(x.t, x.st.state) })).filter((x) => x.phase);
+    }
     for (const key of remove) {
       const t = readDay().tickets.find((x) => x.key === key);
       if (t && t.sessionId && liveOf(live(), t.sessionId)) await stopSession(t).catch(() => {});
@@ -401,14 +480,25 @@ export function createAutoService(deps) {
       d.tickets = d.tickets.filter((t) => !remove.includes(t.key));
       for (const a of add) {
         if (d.tickets.length >= AUTO_MAX_TICKETS || d.tickets.some((t) => t.key === a.key)) continue;
-        d.tickets.push({ key: a.key, mode: AUTO_MODES.includes(a.mode) ? a.mode : 'auto', addedAt: new Date(now()).toISOString(), step: 'queued', sessions: [], sessionId: null, cwd: null, sentAt: null, rounds: 0, tabAt: null, note: null });
+        d.tickets.push({ key: a.key, mode: AUTO_MODES.includes(a.mode) ? a.mode : 'auto', addedAt: new Date(now()).toISOString(), step: 'queued', sessions: [], sessionId: null, cwd: null, sentAt: null, rounds: 0, tabAt: null, note: null, next: a.from === 'qa' ? 'qa' : null });
       }
-      if (mode && AUTO_MODES.includes(mode.mode)) {
-        const t = d.tickets.find((x) => x.key === mode.key);
-        if (t) t.mode = mode.mode;
+      for (const m of [...(mode ? [mode] : []), ...modes]) {
+        const t = AUTO_MODES.includes(m.mode) && d.tickets.find((x) => x.key === m.key);
+        if (t) t.mode = m.mode;
+      }
+      for (const a of again) {
+        const t = d.tickets.find((x) => x.key === a.key);
+        if (t) Object.assign(t, { step: 'queued', next: a.phase === 'investigate' ? null : a.phase, stoppedFrom: null, note: null });
+      }
+      if (order.length) {
+        const at = (k) => { const i = order.indexOf(k); return i < 0 ? order.length : i; };
+        d.tickets = d.tickets.map((t, i) => ({ t, i })).sort((x, y) => at(x.t.key) - at(y.t.key) || x.i - y.i).map((x) => x.t);
       }
       if (typeof on === 'boolean') d.on = on;
     });
+    for (const t of d.tickets) if (!before.tickets.some((x) => x.key === t.key)) log(t.key, 'added', { text: t.next === 'qa' ? 'QA failed it' : null });
+    for (const t of before.tickets) if (!d.tickets.some((x) => x.key === t.key)) log(t.key, 'removed');
+    if (before.on !== d.on) log('', d.on ? 'on' : 'off');
     if (d.on) arm();
     return d;
   }
@@ -475,7 +565,7 @@ export function createAutoService(deps) {
       // Until claude says the new id, the guard takes this ticket for a new session in this folder.
       await writeDoc(t, settings, phase, o.round, { at: new Date(now()).toISOString(), cwd });
       if (l) await stopSession(t);
-      const args = ['--bg', '--name', autoName(key), '--permission-mode', 'auto', '--settings', file,
+      const args = ['--bg', '--name', autoName(key), '--permission-mode', settings.auto.bypass ? 'bypassPermissions' : 'auto', '--settings', file,
         ...(resumeId ? ['--resume', resumeId] : []), command];
       const r = await run(need.bin, args, { cwd, timeoutMs: 90_000 });
       const id8 = parseBackgrounded(`${r.stdout}\n${r.stderr}`);
@@ -493,7 +583,7 @@ export function createAutoService(deps) {
       await updateDay((d) => {
         const x = d.tickets.find((y) => y.key === key);
         if (!x) return;
-        Object.assign(x, { step: phase, sessionId: id, sessions, cwd, sentAt, note: null, stoppedFrom: null });
+        Object.assign(x, { step: phase, sessionId: id, sessions, cwd, sentAt, note: null, stoppedFrom: null, next: null, marked: null });
         if (o.round) {
           x.rounds = (x.rounds || 0) + 1;
           const sigs = [...(o.round.sigs || []), ...(o.round.sig ? [o.round.sig] : [])];
@@ -502,6 +592,7 @@ export function createAutoService(deps) {
       });
       await writeDoc({ ...t, sessions }, settings, phase, o.round);
       lastError = null;
+      log(key, 'sent', { phase, round: o.round ? o.round.n : null, ...(resumeId ? { from: resumeId } : {}) });
       if (settings.auto.showTab) await tab(key, { quiet: true });
       return { ok: true, key, phase, sessionId: id, command };
     } finally {
@@ -512,12 +603,60 @@ export function createAutoService(deps) {
   async function stop(key) {
     const t = readDay().tickets.find((x) => x.key === key);
     if (!t) return { error: `${key} is not in today's Auto list.` };
+    // Watching has no step to go back to: stopping it ends the ticket here.
+    const watched = stateOf(t, live(), readResults()).state === 'watching';
     await stopSession(t).catch(() => {});
     await updateDay((d) => {
       const x = d.tickets.find((y) => y.key === key);
-      if (x) { if (x.step !== 'stopped' && x.step !== 'queued') x.stoppedFrom = x.step; x.step = 'stopped'; x.note = 'stopped by you'; }
+      if (!x) return;
+      if (watched) x.stoppedFrom = null;
+      else if (x.step === 'queued') x.stoppedFrom = x.next || 'investigate';
+      else if (x.step !== 'stopped') x.stoppedFrom = x.step;
+      x.step = 'stopped';
+      x.note = watched ? 'you stopped watching it' : 'stopped by you';
     });
+    log(key, 'stopped', { text: watched ? 'you stopped watching it' : 'by you' });
     return { ok: true };
+  }
+
+  /** "Mark done": the user finished the step (code, DEV) — it is watched from now on. */
+  async function markDone(key) {
+    const t = readDay().tickets.find((x) => x.key === key);
+    if (!t) return { error: `${key} is not in today's Auto list.`, status: 404 };
+    const step = t.step === 'stopped' ? t.stoppedFrom : t.step;
+    if (!t.sessionId || !['implement', 'qa', 'review'].includes(step)) return { error: `${key} has no DEV step to mark done.` };
+    const l = liveOf(live(), t.sessionId);
+    if (l && ['busy', 'waiting'].includes(l.status)) return { error: `${key} is ${l.status === 'busy' ? 'working' : 'waiting for you'} — stop it first.` };
+    await updateDay((d) => {
+      const x = d.tickets.find((y) => y.key === key);
+      if (x) Object.assign(x, { step, stoppedFrom: null, note: null, marked: x.sentAt });
+    });
+    log(key, 'marked');
+    return { ok: true };
+  }
+
+  /** "Skip": a DEV step that failed lets the next ticket have the lane. */
+  async function skip(key) {
+    const t = readDay().tickets.find((x) => x.key === key);
+    if (!t) return { error: `${key} is not in today's Auto list.`, status: 404 };
+    if (!devStopped(t, stateOf(t, live(), readResults()))) return { error: `${key} does not hold the DEV lane.` };
+    await updateDay((d) => { const x = d.tickets.find((y) => y.key === key); if (x) x.skipped = x.sentAt; });
+    log(key, 'skipped');
+    return { ok: true };
+  }
+
+  /**
+   * The history: what csm did (log.jsonl) with what the skills said
+   * (results.jsonl), oldest first; of one ticket, or of all.
+   * @param {string|null} key
+   */
+  function history(key = null) {
+    const from = now() - 60 * 86_400_000;
+    const rows = [
+      ...readLog(now()),
+      ...readResults().filter((r) => r.at >= from).map((r) => ({ at: r.at, key: r.key, what: 'result', phase: r.phase, round: r.card ? r.card.round : null, outcome: r.outcome, card: r.card ? r.card.decision : null, text: r.note })),
+    ].filter((e) => !key || e.key === key).sort((a, b) => a.at - b.at);
+    return rows.slice(key ? -200 : -2000).map((e) => ({ ...e, day: localDay(e.at) }));
   }
 
   /** Open (or bring back) the ticket's tab. */
@@ -540,11 +679,12 @@ export function createAutoService(deps) {
       const x = d.tickets.find((y) => y.key === key);
       if (x) { x.step = 'stopped'; x.stoppedFrom = phase; x.note = String(why).slice(0, 200); }
     });
+    log(key, 'failed', { phase, text: String(why).slice(0, 200) });
   }
 
   /** What Start sends a ticket now: null = nothing (it is working, waiting or watching). */
   function startPhase(t, state) {
-    if (t.step === 'queued') return 'investigate';
+    if (t.step === 'queued') return t.next || 'investigate';
     if (state === 'planned') return 'implement';
     // Stopped with a session and no phase to go back to = watching ended (done).
     if (t.step === 'stopped') return t.stoppedFrom || (t.sessionId ? null : 'investigate');
@@ -564,16 +704,18 @@ export function createAutoService(deps) {
     if (!x) return { error: `${key} is not in today's Auto list.`, status: 404 };
     const phase = x.start;
     if (!phase) return { error: `${key} has nothing to start now (${x.state}).` };
-    let round;
-    if (phase === 'qa' || phase === 'review') {
-      const t = readDay().tickets.find((y) => y.key === key);
-      const data = deps.taskData ? await deps.taskData().catch(() => null) : null;
-      const task = taskOf(data, key);
-      const sigs = task ? signatures(t, task) : [];
-      const r = task ? roundFor(t, task) : null;
-      round = { n: (t.rounds || 0) + 1, from: phase, comments: r && r.comments ? r.comments : [], sig: null, sigs };
-    }
-    return send(key, phase, { by: 'user', round });
+    return send(key, phase, { by: 'user', round: await roundNow(key, phase) });
+  }
+
+  /** The round of a QA / review step the user asked for (undefined for the other steps). */
+  async function roundNow(key, phase) {
+    if (phase !== 'qa' && phase !== 'review') return undefined;
+    const t = readDay().tickets.find((y) => y.key === key);
+    const data = deps.taskData ? await deps.taskData().catch(() => null) : null;
+    const task = taskOf(data, key);
+    const sigs = task ? signatures(t, task) : [];
+    const r = task ? roundFor(t, task) : null;
+    return { n: (t.rounds || 0) + 1, from: phase, comments: r && r.comments ? r.comments : [], sig: null, sigs };
   }
 
   function tell(key, what, text) {
@@ -627,6 +769,7 @@ export function createAutoService(deps) {
         if (fresh && docs.has(t.key)) await writeDoc(fresh, settings, PHASES.includes(fresh.step) ? fresh.step : 'investigate', null).catch(() => {});
       }
       day = readDay();
+      await reapOlder(day, liveMap);
       liveMap = live();
       const results = readResults();
       const list = day.tickets.map((t) => ({ t, st: stateOf(t, liveMap, results) }));
@@ -638,6 +781,7 @@ export function createAutoService(deps) {
         const last = t.tabAt ? Date.parse(t.tabAt) : 0;
         if (now() - last > TAB_AGAIN_MS) {
           await tab(t.key, { quiet: true });
+          log(t.key, 'waiting', { text: (st.live && st.live.waitingFor) || null });
           tell(t.key, 'waiting', `${t.key} waits for you${st.live && st.live.waitingFor ? ` (${st.live.waitingFor})` : ''}`);
         }
       }
@@ -651,6 +795,7 @@ export function createAutoService(deps) {
         const mark = `${what}:${t.sentAt}`;
         if ((t.told || []).includes(mark)) continue;
         await updateDay((d) => { const x = d.tickets.find((y) => y.key === t.key); if (x) x.told = [...(x.told || []), mark].slice(-10); });
+        log(t.key, what, { phase: PHASES.includes(t.step) ? t.step : null, text: (st.result && st.result.note) || null });
         if (what === 'idle') {
           await tab(t.key, { quiet: true });
           tell(t.key, 'waiting', `${t.key} stopped without saying it is done — it may be asking you something in its tab`);
@@ -666,12 +811,14 @@ export function createAutoService(deps) {
       // DEV lane: one at a time.
       const devBusy = list.some(({ t, st }) => inDevLane(t, st));
       if (!devBusy) {
-        const next = list.find(({ st }) => st.state === 'planned' && !used(st));
+        // Planned, or put in the queue with a later step (QA failed it, started again after a stop).
+        const next = list.find(({ t, st }) => (st.state === 'planned' || (t.step === 'queued' && t.next)) && !used(st));
         if (next) {
-          const r = await send(next.t.key, 'implement', { by: 'csm' });
+          const phase = next.st.state === 'planned' ? 'implement' : next.t.next;
+          const r = await send(next.t.key, phase, { by: 'csm', round: await roundNow(next.t.key, phase) });
           if (r.error) {
-            await park(next.t.key, 'implement', r.error);
-            tell(next.t.key, 'failed', `${next.t.key}: the DEV step could not start: ${r.error}`);
+            await park(next.t.key, phase, r.error);
+            tell(next.t.key, 'failed', `${next.t.key}: ${phase === 'implement' ? 'the DEV step' : phase === 'qa' ? 'the QA round' : 'the review round'} could not start: ${r.error}`);
           }
         } else if (settings.auto.watch) {
           const data = deps.taskData ? await deps.taskData().catch(() => null) : null;
@@ -682,12 +829,14 @@ export function createAutoService(deps) {
             if (!r) continue;
             if (r.finished) {
               await updateDay((d) => { const x = d.tickets.find((y) => y.key === t.key); if (x) { x.step = 'stopped'; x.stoppedFrom = null; x.note = r.finished; } });
+              log(t.key, 'finished', { text: r.finished });
               tell(t.key, 'done', `${t.key}: ${r.finished} — Auto stopped watching`);
               continue;
             }
             if ((t.rounds || 0) >= settings.auto.maxRounds) {
               if (t.note !== 'loop limit') {
                 await updateDay((d) => { const x = d.tickets.find((y) => y.key === t.key); if (x) x.note = 'loop limit'; });
+                log(t.key, 'limit', { text: `${settings.auto.maxRounds} fix rounds done` });
                 tell(t.key, 'limit', `${t.key}: ${settings.auto.maxRounds} fix rounds done — over to you`);
               }
               continue;
@@ -708,7 +857,7 @@ export function createAutoService(deps) {
       let room = Math.max(0, settings.auto.prepAtOnce - preparing);
       for (const { t } of list) {
         if (room <= 0) break;
-        if (t.step !== 'queued') continue;
+        if (t.step !== 'queued' || t.next) continue;
         const r = await send(t.key, 'investigate', { by: 'csm' });
         if (r.error) {
           // Parked (Start tries again): trying every 15s would repeat the same error.
@@ -811,7 +960,7 @@ export function createAutoService(deps) {
   if (readDay().on) arm();
 
   return {
-    info, edit, send, start, stop, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
+    info, edit, send, start, stop, markDone, skip, history, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
     close() { if (timer) clearInterval(timer); timer = null; },
   };
 }

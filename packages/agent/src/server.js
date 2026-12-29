@@ -206,18 +206,26 @@ export function createServer(opts = {}) {
    */
   async function handleAuto(req, res, url) {
     if (req.method === 'GET' && url.pathname === '/api/auto') return send(res, 200, await auto.info());
+    if (req.method === 'GET' && url.pathname === '/api/auto/log') {
+      const k = url.searchParams.get('key');
+      const key = k ? parseTaskInput(k, readSettings().projectKeys) : null;
+      if (k && !key) return send(res, 400, { error: 'Not a task key' });
+      return send(res, 200, { events: auto.history(key) });
+    }
     if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
     const body = (await readJson(req)) || {};
     const settings = readSettings();
     const keyOf = (v) => (typeof v === 'string' ? parseTaskInput(v, settings.projectKeys) : null);
     if (url.pathname === '/api/auto/edit') {
-      const add = (Array.isArray(body.add) ? body.add : []).slice(0, 12).map((a) => ({ key: keyOf(a && a.key), mode: a && AUTO_MODES.includes(a.mode) ? a.mode : 'auto' })).filter((a) => a.key);
+      const add = (Array.isArray(body.add) ? body.add : []).slice(0, 12).map((a) => ({ key: keyOf(a && a.key), mode: a && AUTO_MODES.includes(a.mode) ? a.mode : 'auto', from: a && a.from === 'qa' ? 'qa' : null })).filter((a) => a.key);
+      const keys = (v) => (Array.isArray(v) ? v : []).slice(0, 24).map(keyOf).filter(Boolean);
       const remove = (Array.isArray(body.remove) ? body.remove : []).map(keyOf).filter(Boolean);
       const mode = body.mode && keyOf(body.mode.key) && AUTO_MODES.includes(body.mode.mode) ? { key: keyOf(body.mode.key), mode: body.mode.mode } : null;
+      const modes = (Array.isArray(body.modes) ? body.modes : []).slice(0, 24).map((m) => ({ key: keyOf(m && m.key), mode: m && m.mode })).filter((m) => m.key && AUTO_MODES.includes(m.mode));
       const on = typeof body.on === 'boolean' ? body.on : null;
       if (on === true && !settings.taskCommand) return send(res, 400, { error: 'Set the task command in Task settings › Tasks first.' });
-      await auto.edit({ add, remove, mode, on });
-      if (on === true) auto.tick().catch(() => {});
+      await auto.edit({ add, remove, mode, modes, order: keys(body.order), again: keys(body.again), on });
+      if (on === true || (add.length && on !== false)) auto.tick().catch(() => {});
       return send(res, 200, await auto.info());
     }
     const key = keyOf(body.key);
@@ -231,6 +239,11 @@ export function createServer(opts = {}) {
     if (url.pathname === '/api/auto/stop') {
       const r = await auto.stop(key);
       return send(res, r.error ? 409 : 200, r);
+    }
+    if (url.pathname === '/api/auto/done' || url.pathname === '/api/auto/skip') {
+      const r = await (url.pathname.endsWith('done') ? auto.markDone(key) : auto.skip(key));
+      if (!r.error) auto.tick().catch(() => {});
+      return send(res, r.error ? (r.status || 409) : 200, r);
     }
     if (url.pathname === '/api/auto/tab') {
       const r = await auto.tab(key);

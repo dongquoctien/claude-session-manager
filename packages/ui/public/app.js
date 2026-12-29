@@ -96,9 +96,9 @@ if (isWidget) {
   // The theme button is hidden in the widget; the button's menu switches it.
   if (desktop.widget.onTheme) desktop.widget.onTheme(() => document.getElementById('theme-toggle').click());
   // The button's menu: Today's plan…
-  if (desktop.widget.onPlan) desktop.widget.onPlan(() => { skipStartup(); plan.open(); });
+  if (desktop.widget.onPlan) desktop.widget.onPlan(() => { skipStartup(); plan.openPlan(); });
   // The button's menu: Auto…
-  if (desktop.widget.onAuto) desktop.widget.onAuto(() => { skipStartup(); auto.open(); });
+  if (desktop.widget.onAuto) desktop.widget.onAuto(() => { skipStartup(); plan.openAuto(); });
   // A GitHub notification was clicked: the bell's popup, at that item.
   // Or its menu: GitHub activity… / Notify me › Notification settings…
   if (desktop.widget.onActivity) desktop.widget.onActivity((d) => {
@@ -705,7 +705,10 @@ function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
 
 // Jira tasks: layout, chips, Link dialog, Task settings (tasks.js).
 const taskHooks = {}; // Task settings › Today's plan (plan.js fills it)
+/** auto.js, made further down (plan.js and tasks.js show parts of it). */
+let autoUi = null;
 const tasks = createTasks({
+  auto: () => autoUi,
   hooks: taskHooks,
   cardView, // Task settings › Cards
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
@@ -725,6 +728,7 @@ const tasks = createTasks({
 
 // Today's plan: the Today button, its popup, the "Today's plan" filter (plan.js).
 const plan = createPlan({
+  auto: () => autoUi,
   shortTitle,
   api, el, icon, toast, tasks, placement, placedWhere, doneOpening,
   skipPerms: () => $skipperms.checked,
@@ -745,7 +749,15 @@ const comments = createComments({ api, el, icon });
 // Claude Code missing / signed out: a strip and how to install it (claude.js).
 claudeUi = createClaude({ api, el, icon, toast });
 // Auto: today's tickets in background Claude sessions (auto.js).
-const auto = createAuto({ api, el, icon, toast, claude: claudeUi, openSettings: (tab) => tasks.openSettings(tab) });
+const auto = createAuto({
+  api, el, icon, toast, tasks, confirmModal, claude: claudeUi,
+  plan: () => plan,
+  sessions: () => lastSessions,
+  openSettings: (tab) => tasks.openSettings(tab),
+  // The list with the cards' AUTO chips and the strips (not while it is being used).
+  rerender: () => { if (viewMode === 'tasks' && selected.size === 0 && !tasks.menuOpen()) render(lastSessions); },
+});
+autoUi = auto;
 // Set up csm + setup pack (setup.js).
 const setup = createSetup({
   api, el, icon, toast, claude: claudeUi,
@@ -763,7 +775,7 @@ front = createFront({
     : (document.visibilityState === 'visible' || !!pipWin) && !$views.sessions.hidden),
   // Using the list: a menu, popup or dialog is open, or the search box has the focus.
   busy: () => tasks.menuOpen() || plan.menuOpen() || activity.isOpen() || !$filtersPop.hidden
-    || !$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen()
+    || !$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen() || auto.dialogOpen()
     // (the search keeps the focus inside a window the user has left: only typing counts)
     || ($search.ownerDocument.hasFocus() && $search.ownerDocument.activeElement === $search) || selected.size > 0,
   titleOf: (id) => shortTitle(seenTitles.get(id) || 'a conversation not in this list'),
@@ -5069,7 +5081,7 @@ async function pinSessions() {
   pipMove($toast, doc.body);
   pipMove($modalOverlay, doc.body);
   pipMove($newOverlay, doc.body);
-  for (const o of [...tasks.overlays, ...plan.overlays]) pipMove(o, doc.body);
+  for (const o of [...tasks.overlays, ...plan.overlays, ...auto.overlays]) pipMove(o, doc.body);
 
   pipPlaceholder = buildPipPlaceholder();
   pipMoved.find((m) => m.node === $views.sessions).mark.after(pipPlaceholder);

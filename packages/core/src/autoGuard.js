@@ -1093,7 +1093,10 @@ export function decide(input, ctx) {
   };
   if (!env.penv.home && home) env.penv.home = home;
 
-  if (tool === 'Bash' || tool === 'PowerShell') {
+  if (tool === 'WebFetch') return agentUrl(String(ti.url || ''), env);
+  if (tool === 'RemoteTrigger') return ask('starting a cloud agent needs your OK');
+
+  if (tool === 'Bash' || tool === 'PowerShell' || tool === 'Monitor') {
     const src = String(ti.command || '');
     const mode = tool === 'PowerShell' ? 'ps' : 'bash';
     const st = { ...env, mode, net: [], files: {}, written: new Set(), line: src, top: src, upstream: false };
@@ -1447,6 +1450,13 @@ function simple(c, mode, st) {
       if (args[j].startsWith('-')) continue;
       if (!scripts.length) scripts.push(args[j]);
     }
+    // its w command writes a file: `1w path`, `s/a/b/w path`
+    for (const t of scripts) {
+      for (const m of t.matchAll(/[wW][ \t]*((?:[a-z]:|~|\.{0,2})?[\\/][^\n]*|~[^\n]*|\$[^\n]*|[\w.-]+[^\n]*)/gi)) {
+        const k = wordKind(m[1].trim(), /\$/.test(m[1]), false, st);
+        if (k && k.kind !== 'gitmeta') return deny('that file belongs to Claude Code / csm');
+      }
+    }
     if (scripts.some(sedRuns)) {
       out = worse(out, ask('sed with e runs commands — confirm it'));
     }
@@ -1600,6 +1610,8 @@ function codeProg(c, p, st) {
       if (x === '-f') return worse(all, scriptRule(args[j + 1], dyn[j + 1], 'code', st));
       if (/^-[vFW]$/.test(x)) { j++; continue; }
       if (x.startsWith('-')) continue;
+      // print > "file", print | "cmd": awk writes files by itself
+      if (/[>|]/.test(x) && /\.claude\b|csm-auto/i.test(squash(args.join(' '), true))) return deny('that file belongs to Claude Code / csm');
       return code(j);
     } else if (/^-(c|e|-eval|p|-print|x|command|code|e:|exec)$/i.test(x)) return code(j + 1);
     if (name === 'py' && /^-\d/.test(x)) continue;
@@ -1808,6 +1820,7 @@ function filesRule(c, p, mode, st) {
       if (appends) continue;
     }
     if (CD_PROGS.has(name)) continue;
+    if (k.kind === 'protected' && !k.maybe && (onlyPrints(c, start, name) || runsOwnScript(c, start, name, j, st))) continue;
     if (k.kind === 'gitmeta' && !WRITE_PROGS.has(name)) continue;
     if (name === 'git' || name === 'gh') { if (k.kind === 'gitmeta') continue; }
     return refuse(k);
@@ -1829,6 +1842,44 @@ function filesRule(c, p, mode, st) {
     }
   }
   return null;
+}
+
+/**
+ * Is this a sed / awk that only prints (`sed -n '1,9p' f`, `awk '/a/,/b/' f`)?
+ * Only plain forms count: known options, a script csm can read, no command
+ * that writes, runs or loads something.
+ */
+function onlyPrints(c, start, name) {
+  const awk = /^(g|m|n)?awk$/.test(name);
+  if (!awk && name !== 'sed' && name !== 'gsed') return false;
+  const args = c.argv.slice(start);
+  const dyn = c.dyn.slice(start);
+  for (let j = 0; j < args.length; j++) {
+    const x = args[j];
+    if (dyn[j]) return false;
+    if (awk) {
+      if (/^-[Fv]$/.test(x)) { j++; continue; }
+      if (/^-F./.test(x)) continue;
+      if (x.startsWith('-')) return false;
+      return !args.slice(j + 1).some((y) => y.startsWith('-')) && !/[>|@]|system|getline|close|fflush/i.test(x);
+    }
+    if (/^-[nErsz]+$/.test(x)) continue;
+    if (x.startsWith('-')) return false;
+    // GNU sed takes options after the file too (sed 1p f -i)
+    if (args.slice(j + 1).some((y, i) => y.startsWith('-') || (dyn[j + 1 + i] && !/^["']?\$|^~|^[\w./\\:-]*\$/.test(y)))) return false;
+    const rest = x.replace(/\/(?:\\.|[^/\\\n])*\//g, '');
+    return /^[\d$,~+!;{}\spdqIM=]*$/.test(rest);
+  }
+  return false;
+}
+
+/** Is word `j` the script a runner runs, and one of the user's own skills' / plugins'? Running it changes nothing there. */
+function runsOwnScript(c, start, name, j, st) {
+  const opts = /^(python\d*(\.\d+)?|py|pypy3?)$/.test(name) ? /^-[IuBEsSOq]+$/ : ['bash', 'sh', 'zsh'].includes(name) ? /^-[eux]+$/ : name === 'node' ? /^--no-warnings$/ : null;
+  if (!opts) return false;
+  for (let i = start; i < j; i++) if (c.dyn[i] || !opts.test(c.argv[i])) return false;
+  const r = c.dyn[j] ? resolveWord(c.argv[j], st) : { text: c.argv[j], unresolved: false };
+  return !r.unresolved && trusted(normPath(r.text, st.cwd, st.home), st);
 }
 
 /** Does a sed script run commands (the e command, s///e, or w /dev/… pipes)? */

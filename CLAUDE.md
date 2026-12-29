@@ -60,7 +60,8 @@ packages/
                          startup.js = the desktop app's start screen;
                          comments.js = Task settings › Notify ›
                          Jira comments (people, roles, commands);
-                         auto.js = the Auto button, popup, Task settings › Auto;
+                         auto.js = Auto: the tab of Today's plan, the strips on the
+                         Tasks layout, card chip + line, log, history, Task settings › Auto;
                          claude.js = "Claude Code is not installed" strip + dialog;
                          setup.js = Set up csm dialog + Export setup pack
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
@@ -475,12 +476,12 @@ button opens only `https://<host>/browse/<KEY>[?focusedCommentId=<n>]`
 id: 'qaFix' | 'qaReply', key}`) built from `settings.comments`.
 `/api/claude` takes nothing (`?fresh=1` only re-checks): state, version,
 plan; never the e-mail or org of `claude auth status`.
-Auto: `/api/auto/*` take ticket **keys** only (checked against the
+Auto: `/api/auto/*` (`edit`, `start`, `stop`, `done`, `skip`, `tab`, `log`) take ticket **keys** only (checked against the
 project keys), a mode (`auto` | `approve`) and the day switch; the
 command is always built from the settings (`stepCommand`: the task /
 Fix / PR feedback command + ` --auto [--phase=…]`). claude runs as
 `claude --bg --permission-mode auto --settings <csm-auto/auto.json>`
-(never `--dangerously-skip-permissions`), spawned without a shell. A tab
+(or `bypassPermissions` when the user turned `auto.bypass` on), spawned without a shell. A tab
 only ever runs `claude attach <id8>` of a session csm started. Any local
 process can read the token from `/` (index.html), so an Auto session must
 not reach this agent at all: its guard denies URLs to the agent's port
@@ -1579,6 +1580,49 @@ leaves out. Off by default (no tickets); a new computer starts at
 - **Background sessions are in `~/.claude/sessions`** (`kind: "bg"`,
   `nameSource: "peer"`, plus a `<pid>.<hash>.key` file — never read
   those). Waiting = registry `status: waiting`.
+- **Bypass permissions** (`auto.bypass`, off by default, never in a setup
+  pack): `--permission-mode bypassPermissions`, so Claude Code itself asks
+  nothing. Verified on 2.1.358: the guard's **deny still blocks and its ask
+  still stops the session** at `permission prompt` under bypass. What the
+  checklist leaves unticked is still asked, by the skill (AskUserQuestion) or
+  the guard. The auto-mode classifier is gone then, so the guard also looks
+  at `Monitor` (a shell command), `WebFetch` (csm's agent) and
+  `RemoteTrigger` (ask).
+- **A skill's own files:** the guard refused `sed -n … SKILL.md` and
+  `python ~/.claude/skills/x/a.py` as "changing" them, in every real run.
+  Now a `sed` / `awk` that only prints (`onlyPrints`) and running a skill's
+  own script (`runsOwnScript`) pass; writing there stays denied.
+- **What the user sees** (`ui/public/auto.js`; v0.11–0.12.0 had its own
+  header button and a flat popup of state names, nothing like the mockup
+  agreed on, and nobody could use it — keep it like this):
+  - **No header button.** Auto is a tab of Today's plan (`Plan | Auto`):
+    sections (`sectionsOf`: continue from yesterday, in Auto now, QA failed,
+    today's list, each Jira filter, other active tasks; a ticket is in the
+    first it fits), a tick + Approve | Auto per ticket, one **Start auto
+    (N)**. Nothing changes until that button (`changes` → one
+    `/api/auto/edit`). What can't be ticked says why (open in a working
+    terminal, past DEV, watched). The Today button shows `2/4` + a dot.
+  - **"Auto today"** and **"Watching after DEV"** strips on top of the Tasks
+    layout: one plain sentence a ticket (`sayOf`, never a state name) and
+    the one button it needs (Go / Watch / Review / Start again). The strip's
+    nodes are only replaced when their HTML changed.
+  - **Cards:** AUTO chip, and while its session works or waits its sentence
+    replaces the task's own line.
+  - **Log** (`csm-auto/log.jsonl`, `/api/auto/log`): what csm did, merged
+    with results.jsonl; a key click = one ticket's, History = days (60).
+- **A failed DEV step keeps the lane** (failed / ended / stopped by its
+  skill: half of it may be on the first branch) until Start again, **Skip**
+  (`skipped` = that step's `sentAt`) or **Mark done** (`marked` → watched).
+- **`next`** on a queued ticket = the step it starts with: `qa` for one QA
+  failed before Auto had it (always Approve), the step it stopped at after
+  "Start again". Those wait for the DEV lane, not for the preparing one.
+- **Every step is a new conversation** (a fork that starts with all of the
+  one before), so a ticket had two rows with the same name. The page folds
+  the earlier ones (`info.older`: the day's `sessions` + `from` in the log).
+  Seen for real: the earlier session **ran again** 0.1s after `claude stop`
+  (`spawned … (fleet)` in ~/.claude/daemon.log, so Claude's agent view, `←`
+  in a tab; a plain `claude attach` tab just ends, tested). `reapOlder`
+  stops such a one again: idle, not prompted since, at most twice.
 - **Lanes:** preparing = up to `prepAtOnce` (2) investigations at once;
   the DEV lane = one implement or round at a time. Watching (after the DEV
   result): a `qaFix` progress item with a new comment id → QA round; a

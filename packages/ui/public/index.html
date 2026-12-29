@@ -235,10 +235,7 @@
       <!-- Today's plan (Task settings): the day's list checked against the
            conversations; the number = tickets not started today. -->
       <button type="button" id="plan-btn" class="plan-btn" hidden title="Today's plan">
-        <svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg><span class="lbl">Today</span><span class="n" id="plan-btn-n">0</span>
-      </button>
-      <button type="button" id="auto-btn" class="plan-btn auto-btn" hidden title="Auto: today's tickets in background Claude sessions">
-        <svg class="icon" viewBox="0 0 24 24"><use href="#i-bot"/></svg><span class="lbl">Auto</span><span class="n" id="auto-btn-n" hidden>0</span>
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-check"/></svg><span class="lbl">Today</span><span class="n" id="plan-btn-n">0</span><span class="run-dot" aria-hidden="true"></span>
       </button>
       <!-- Tasks: when Jira statuses were last read (P2), and Task settings. -->
       <span class="task-tools">
@@ -713,9 +710,9 @@
   <!-- Link a conversation to a Jira task (saved only in csm-state.json). -->
   <!-- Today's plan (plan.js): the popup, and its "Done in another
        conversation" picker. Filled by plan.js. -->
-  <!-- Auto (auto.js): today's tickets in background Claude sessions. -->
+  <!-- Auto (auto.js): a ticket's log, and the history. Its list is a tab of Today's plan. -->
   <div id="auto-overlay" class="modal-overlay pl-overlay" hidden>
-    <div class="modal modal-auto" role="dialog" aria-modal="true" aria-label="Auto"></div>
+    <div class="modal modal-auto" role="dialog" aria-modal="true" aria-label="Auto log"></div>
   </div>
   <!-- Claude Code missing / signed out (claude.js). -->
   <div id="claude-overlay" class="modal-overlay" hidden>

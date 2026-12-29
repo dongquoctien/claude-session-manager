@@ -50,6 +50,9 @@ export function createPlan(ctx) {
   let timer = null;
   let doc = null;
   let openMenu = null;
+  /** 'plan' | 'auto' (auto.js fills that one). */
+  let tab = 'plan';
+  const autoUi = () => (ctx.auto ? ctx.auto() : null);
 
   const $btn = $('plan-btn');
   const $btnN = $('plan-btn-n');
@@ -77,8 +80,13 @@ export function createPlan(ctx) {
   const top = (it) => it.parent || it.key;
 
   function paintButton() {
-    const show = !!(data && data.showButton && (data.configured || data.source));
-    $btn.hidden = !show;
+    const a = autoUi();
+    const planOn = !!(data && data.showButton && (data.configured || data.source));
+    $btn.hidden = !(planOn || (a && a.available()));
+    const run = a && a.badge();
+    $btn.classList.toggle('auto-on', !!run);
+    $btn.classList.toggle('auto-need', !!(run && run.needs));
+    $btnN.hidden = !(data && planOn);
     if (data) {
       const c = data.counts;
       $btnN.textContent = String(c.notStarted);
@@ -86,6 +94,13 @@ export function createPlan(ctx) {
       $btn.title = !data.source ? "Today's plan: no list for today yet"
         : `Today's plan: ${c.notStarted} of ${c.all} ticket${c.all === 1 ? '' : 's'} not started today${c.noSession ? ` (${c.noSession} with no conversation at all)` : ''}`;
       if ($fpN) $fpN.textContent = data.source ? `${items().length} ticket${items().length === 1 ? '' : 's'}` : 'no list';
+    }
+    if (run) {
+      // Auto is running: the button says how far it is.
+      $btnN.hidden = !run.text;
+      $btnN.textContent = run.text || '';
+      $btnN.classList.remove('zero');
+      $btn.title = `Auto is running${run.text ? `: ${run.text.replace('/', ' of ')} done` : ''}${run.needs ? ` · ${run.needs} need${run.needs === 1 ? 's' : ''} you` : ''}\n${data ? $btn.title : ''}`.trim();
     }
   }
 
@@ -749,6 +764,38 @@ export function createPlan(ctx) {
   function head() {
     const h = el('div', 'pl-head');
     h.append(icon('calendar-check', 'modal-icon'), el('h2', null, "Today's plan"));
+    const a = autoUi();
+    const both = !!(a && a.available());
+    if (both) {
+      const tabs = el('span', 'pl-tabs');
+      tabs.setAttribute('role', 'tablist');
+      for (const [id, label] of [['plan', 'Plan'], ['auto', 'Auto']]) {
+        const b = el('button', id === tab ? 'on' : '');
+        b.type = 'button';
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', String(id === tab));
+        if (id === 'auto') b.append(icon('bot'));
+        b.append(el('span', null, label));
+        b.addEventListener('click', () => { tab = id; paint(); });
+        tabs.append(b);
+      }
+      h.append(tabs);
+    }
+    if (tab === 'auto' && both) {
+      const hist = el('button', 'btn btn-link btn-sm');
+      hist.type = 'button';
+      hist.append(icon('history'), el('span', null, 'History'));
+      hist.addEventListener('click', () => a.openHistory());
+      const x = el('button', 'icon-btn');
+      x.type = 'button';
+      x.title = 'Close (Esc)';
+      x.setAttribute('aria-label', x.title);
+      x.append(icon('x'));
+      x.addEventListener('click', close);
+      h.append(el('span', 'grow'), hist, x);
+      return h;
+    }
+    h.classList.toggle('with-tabs', both);
     if (data) {
       const [y, m, d] = data.date.split('-').map(Number);
       h.append(el('span', 'pl-date', new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })));
@@ -798,6 +845,7 @@ export function createPlan(ctx) {
 
   function paint() {
     closeMenu();
+    if (tab === 'auto' && autoUi() && autoUi().available()) { paintAuto(); return; }
     $modal.replaceChildren(head());
     if (!data) {
       $modal.append(el('div', 'pl-empty', 'Reading…'));
@@ -907,7 +955,33 @@ export function createPlan(ctx) {
     $modal.append(foot);
   }
 
+  /** The Auto tab: painted again every few seconds, so what is typed, focused and scrolled to stays. */
+  function paintAuto() {
+    const list = $modal.querySelector('.au-tab');
+    const inp = $modal.querySelector('.au-form input');
+    const kept = { top: list ? list.scrollTop : 0, text: inp ? inp.value : '', focus: !!inp && inp.ownerDocument.activeElement === inp };
+    $modal.replaceChildren(head(), ...autoUi().tabBody());
+    const list2 = $modal.querySelector('.au-tab');
+    if (list2) list2.scrollTop = kept.top;
+    const now = $modal.querySelector('.au-form input');
+    if (now && kept.text) now.value = kept.text;
+    if (now && kept.focus) now.focus({ preventScroll: true });
+  }
+
+  /** Auto changed (auto.js polls it): the button, and its tab when shown. */
+  function autoChanged() {
+    paintButton();
+    if (!$overlay.hidden && tab === 'auto' && !$modal.querySelector('.au-tab .dragging')) paint();
+  }
+
+  function openAuto() {
+    tab = 'auto';
+    if ($overlay.hidden) open(); else paint();
+  }
+
   function onKey(e) {
+    const a = autoUi();
+    if (a && a.dialogOpen()) return; // its log is on top
     if (e.key === 'Escape' && $pickOverlay.hidden && !openMenu) { e.preventDefault(); e.stopPropagation(); close(); }
   }
 
@@ -927,6 +1001,7 @@ export function createPlan(ctx) {
     closeMenu();
     if ($overlay.hidden) return;
     $overlay.hidden = true;
+    if (autoUi()) autoUi().resetPick();
     clearInterval(timer);
     timer = null;
     if (doc) doc.removeEventListener('keydown', onKey, true);
@@ -940,7 +1015,13 @@ export function createPlan(ctx) {
   }
   function refreshSoon() { refreshNow().catch(() => {}); }
 
-  $btn.addEventListener('click', () => ($overlay.hidden ? open() : close()));
+  $btn.addEventListener('click', () => {
+    if (!$overlay.hidden) { close(); return; }
+    // Auto running, or no list set up: its tab. Else the plan.
+    const a = autoUi();
+    tab = a && a.available() && (a.badge() || !(data && (data.configured || data.source))) ? 'auto' : 'plan';
+    open();
+  });
   $overlay.addEventListener('click', (e) => { if (e.target === $overlay) close(); });
 
   // ------------------------------------------------- list filter helpers
@@ -1127,6 +1208,13 @@ export function createPlan(ctx) {
     strip,
     hooks,
     menuOpen: () => !!openMenu,
+    openAuto,
+    openPlan: () => { tab = 'plan'; if ($overlay.hidden) open(); else paint(); },
+    autoChanged,
+    /** The Auto tab asks to be painted again (something was ticked). */
+    repaint: () => { if (!$overlay.hidden) paint(); },
+    root: () => $modal,
+    items,
     dialogOpen: () => !$overlay.hidden || !$pickOverlay.hidden,
     overlays: [$overlay, $pickOverlay],
   };
