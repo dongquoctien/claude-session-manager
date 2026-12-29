@@ -5,9 +5,10 @@
  * How a ticket runs (verified on Claude Code 2.1.358):
  *  - `claude --bg --name "<KEY> · auto" --permission-mode auto --settings
  *    <csm-auto/auto.json> "<task command> --auto --phase=investigate"` in the
- *    ticket's folder. Never `--dangerously-skip-permissions`: auto mode's
- *    classifier still runs, and csm's guard (autoGuard.js, a PreToolUse hook
- *    from auto.json) keeps the session to its ticket.
+ *    ticket's folder. With `auto.bypass` the mode is `bypassPermissions`:
+ *    Claude Code asks nothing by itself. Either way csm's guard (autoGuard.js,
+ *    a PreToolUse hook from auto.json) keeps the session to its ticket: its
+ *    "deny" and "ask" both still work under bypass.
  *  - A background session is in `~/.claude/sessions` like any other
  *    (`kind: "bg"`): the live list sees it, `status` busy / idle / waiting.
  *  - It takes no new prompt while it runs, even idle ("That session is
@@ -39,39 +40,39 @@ import { configDir } from './paths.js';
  */
 export const AUTO_GROUPS = [
   { id: 'understand', label: 'Understand the ticket', src: 'Task command · first step', items: [
-    { id: 'skipConfirm', label: 'Skip “Is my understanding right?”', on: false },
-    { id: 'planComment', label: 'Comment that work started, with the plan', on: true },
+    { id: 'skipConfirm', label: 'Skip “Is my understanding right?”', hint: 'off: you confirm how it read the ticket', on: false },
+    { id: 'planComment', label: 'Comment that work started, with the plan', hint: 'one comment, no @mention', on: true },
     { id: 'toProgress', label: 'Move the ticket to In Progress', on: true },
-    { id: 'schedule', label: 'Fill the schedule fields', on: false },
+    { id: 'schedule', label: 'Fill the schedule fields', hint: 'off: asked while it prepares', on: false },
   ] },
   { id: 'dev', label: 'Code and DEV', src: 'Task command · one ticket at a time', items: [
-    { id: 'worktree', label: 'Work in a worktree', on: true },
+    { id: 'worktree', label: 'Work in a worktree', hint: 'your checkout stays as it is', on: true },
     { id: 'push', label: 'Commit and push the ticket branch', on: true },
-    { id: 'devDeploy', label: 'PR to the first branch, merge, run its deploy', on: true },
-    { id: 'testData', label: 'Create test data on DEV', on: false },
-    { id: 'devComment', label: 'Comment the DEV result (cases, values, screenshots)', on: true },
+    { id: 'devDeploy', label: 'PR to the first branch, merge, run its deploy', hint: 'one ticket at a time', on: true },
+    { id: 'testData', label: 'Create test data on DEV', hint: 'off: asked when it needs some', on: false },
+    { id: 'devComment', label: 'Comment the DEV result (cases, values, screenshots)', hint: 'one comment', on: true },
     { id: 'toReview', label: 'Move the ticket to In Review', on: true },
     { id: 'report', label: 'Write the local report', on: true },
   ] },
   { id: 'sheet', label: 'Staging queue', src: 'csm', items: [
-    { id: 'sheet', label: 'Staging sheet: add the row, back to In Batch after a fix', on: true },
+    { id: 'sheet', label: 'Staging sheet: add the row, back to In Batch after a fix', hint: 'QA sees the batch', on: true },
   ] },
   { id: 'stg', label: 'Onto STG directly', src: 'Task command', items: [
     { id: 'stgPr', label: 'PR to the staging branch', on: false },
     { id: 'stgMerge', label: 'Merge into the staging branch', on: false },
-    { id: 'stgDeploy', label: 'Run the STG deploy', on: false },
-    { id: 'askQa', label: 'Ask QA to verify, once STG holds the build', on: false },
+    { id: 'stgDeploy', label: 'Run the STG deploy', hint: 'replaces what QA is testing now', on: false },
+    { id: 'askQa', label: 'Ask QA to verify, once STG holds the build', hint: 'working hours only', on: false },
   ] },
   { id: 'qa', label: 'QA rounds', src: 'Fix command (Jira comments)', card: true, items: [
     { id: 'qaJudge', label: 'Read and judge QA’s comments and bug tickets', on: true },
-    { id: 'qaFix', label: 'Fix a real bug of this ticket on this computer (no push)', on: true },
+    { id: 'qaFix', label: 'Fix a real bug of this ticket on this computer (no push)', hint: 'then one card', on: true },
     { id: 'qaDraft', label: 'Draft the replies', on: true },
   ] },
   { id: 'pr', label: 'PR and review', src: 'Open PR · PR feedback commands', card: true, items: [
-    { id: 'prOpen', label: 'Open the PR to the release branch (draft)', on: false },
-    { id: 'prFix', label: 'Fix real defects reviewers found, on this computer (no push)', on: true },
+    { id: 'prOpen', label: 'Open the PR to the release branch (draft)', hint: 'off: asked at the end', on: false },
+    { id: 'prFix', label: 'Fix real defects reviewers found, on this computer (no push)', hint: 'real defects of this PR only', on: true },
     { id: 'prDraft', label: 'Draft replies to review comments', on: true },
-    { id: 'prReady', label: 'At Ready: take the draft off and ask for review', on: false },
+    { id: 'prReady', label: 'At Ready: take the draft off and ask for review', hint: 'only when the ticket is ready to release', on: false },
   ] },
 ];
 
@@ -112,6 +113,7 @@ export function defaultAuto() {
     maxRounds: 3,
     showTab: true,
     waitWhileUsed: true,
+    bypass: false,
     prepAtOnce: 2,
     domains: [],
   };
@@ -127,7 +129,7 @@ export function normalizeAuto(raw) {
     out.items = itemsOf(AUTO_PRESETS[r.preset]);
   }
   if (r.items && typeof r.items === 'object') for (const id of AUTO_IDS) if (typeof r.items[id] === 'boolean') out.items[id] = r.items[id];
-  for (const k of ['watch', 'mentionHours', 'showTab', 'waitWhileUsed']) if (typeof r[k] === 'boolean') out[k] = r[k];
+  for (const k of ['watch', 'mentionHours', 'showTab', 'waitWhileUsed', 'bypass']) if (typeof r[k] === 'boolean') out[k] = r[k];
   const mr = Number(r.maxRounds);
   if (Number.isFinite(mr)) out.maxRounds = Math.min(9, Math.max(1, Math.round(mr)));
   const pa = Number(r.prepAtOnce);
@@ -144,6 +146,10 @@ export function autoDir() {
 }
 export function ticketFile(key) {
   return path.join(autoDir(), 'tickets', `${key}.json`);
+}
+/** What csm did with each ticket (sent, stopped, told…): the ticket's log and the history. */
+export function autoLogFile() {
+  return path.join(autoDir(), 'log.jsonl');
 }
 export function resultsFile() {
   return path.join(autoDir(), 'results.jsonl');
@@ -178,6 +184,9 @@ export function localDay(ms = Date.now()) {
  * @property {string[]} [sigs]           rounds already started (a QA comment, a review's newest comment)
  * @property {string[]} [told]           events already sent for a step
  * @property {string|null} [note]
+ * @property {string|null} [next]        queued: the step it starts with (null = investigate)
+ * @property {string|null} [marked]      "Mark done": the `sentAt` of the step the user finished
+ * @property {string|null} [skipped]     "Skip": the `sentAt` of the failed step that no longer holds the DEV lane
  */
 
 /** @param {*} raw @returns {{ date: string, on: boolean, tickets: AutoTicket[] }} */
@@ -186,9 +195,12 @@ export function normalizeDay(raw, today = localDay()) {
   // Yesterday's list is kept: tickets go on until they are done or removed.
   // The switch is not: Auto never starts anything on a day it was not turned on
   // (a computer started the next morning must not pick up where it left off).
+  const newDay = r.date !== today;
   const out = { date: today, on: r.on === true && r.date === today, tickets: /** @type {AutoTicket[]} */ ([]) };
   for (const t of Array.isArray(r.tickets) ? r.tickets : []) {
     if (!t || !KEY_RE.test(t.key) || out.tickets.some((x) => x.key === t.key)) continue;
+    // Finished on an earlier day (released, approved, taken off watching): off the list.
+    if (newDay && t.step === 'stopped' && t.sessionId && !t.stoppedFrom) continue;
     // a full id, or the 8-char one claude prints before it lists the session
     const idOk = (s) => typeof s === 'string' && (/^[0-9a-f-]{36}$/i.test(s) || /^[0-9a-f]{8}$/i.test(s));
     const ids = (Array.isArray(t.sessions) ? t.sessions : []).filter(idOk).slice(-20);
@@ -206,6 +218,9 @@ export function normalizeDay(raw, today = localDay()) {
       sigs: (Array.isArray(t.sigs) ? t.sigs : []).filter((x) => typeof x === 'string' && x.length <= 120).slice(-20),
       note: typeof t.note === 'string' ? t.note.slice(0, 200) : null,
       stoppedFrom: ['investigate', 'implement', 'qa', 'review'].includes(t.stoppedFrom) ? t.stoppedFrom : null,
+      next: ['implement', 'qa', 'review'].includes(t.next) ? t.next : null,
+      marked: typeof t.marked === 'string' ? t.marked : null,
+      skipped: typeof t.skipped === 'string' ? t.skipped : null,
       // what was already told about a step (`<what>:<sentAt>`), so it is told once
       told: (Array.isArray(t.told) ? t.told : []).filter((x) => typeof x === 'string' && x.length <= 80).slice(-10),
     });
@@ -371,6 +386,46 @@ export function lastResult(list, key, sinceMs = 0, phases = null) {
     if (!best || r.at >= best.at) best = r;
   }
   return best;
+}
+
+const LOG_DAYS = 60;
+const LOG_MAX = 1024 * 1024;
+const LOG_WHAT = ['added', 'removed', 'sent', 'stopped', 'waiting', 'idle', 'paused', 'failed', 'ended', 'limit', 'finished', 'marked', 'skipped', 'on', 'off'];
+
+/** One line of log.jsonl, checked. @param {string} line */
+export function parseLog(line) {
+  let j;
+  try { j = JSON.parse(line); } catch { return null; }
+  if (!j || !(j.key === '' || KEY_RE.test(j.key)) || !LOG_WHAT.includes(j.what) || !Number.isFinite(j.at)) return null;
+  return {
+    at: j.at, key: j.key, what: j.what,
+    phase: PHASES.includes(j.phase) ? j.phase : null,
+    round: Number.isInteger(j.round) ? j.round : null,
+    text: typeof j.text === 'string' ? j.text.slice(0, 200) : null,
+    // 'sent': the conversation the step went on from (its transcript is all in the new one)
+    ...(typeof j.from === 'string' && /^[0-9a-f-]{36}$/i.test(j.from) ? { from: j.from } : {}),
+  };
+}
+
+/** Add lines to log.jsonl; past 1 MB only the last 60 days are kept. */
+export async function appendLog(entries) {
+  const file = autoLogFile();
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  await fsp.appendFile(file, entries.map((e) => `${JSON.stringify(e)}\n`).join(''), 'utf8');
+  const st = await fsp.stat(file);
+  if (st.size <= LOG_MAX) return;
+  const text = readLog().slice(-4000).map((e) => `${JSON.stringify(e)}\n`).join('');
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fsp.writeFile(tmp, text, 'utf8');
+  await fsp.rename(tmp, file);
+}
+
+/** log.jsonl of the last 60 days, oldest first. */
+export function readLog(now = Date.now()) {
+  let text;
+  try { text = fs.readFileSync(autoLogFile(), 'utf8'); } catch { return []; }
+  const from = now - LOG_DAYS * 86_400_000;
+  return text.split(/\r?\n/).map(parseLog).filter((e) => e && e.at >= from);
 }
 
 /** Inside Mon–Fri 09:00–18:00, local. */

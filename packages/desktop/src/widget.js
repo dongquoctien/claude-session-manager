@@ -582,10 +582,16 @@ export function createWidget(opts) {
     // Auto: today's tickets in background sessions, and how many need the user.
     const autoTickets = autoInfo && Array.isArray(autoInfo.tickets) ? autoInfo.tickets : [];
     const autoWait = autoTickets.filter((t) => ['waiting', 'idle', 'ended', 'failed', 'paused'].includes(t.state)).length;
-    const autoItem = autoTickets.length ? {
-      label: `Auto (${autoTickets.length} ticket${autoTickets.length === 1 ? '' : 's'}${autoWait ? ` · ${autoWait} need${autoWait === 1 ? 's' : ''} you` : ''}${autoInfo.on ? '' : ' · off'})…`,
-      click: openAuto,
-    } : null;
+    const autoCount = (autoInfo && autoInfo.count) || { done: 0, all: 0 };
+    const autoItems = autoTickets.length || (autoInfo && autoInfo.ready) ? [
+      {
+        label: !autoCount.all ? 'Auto today…'
+          : `Auto today (${autoCount.done} of ${autoCount.all}${autoWait ? ` · ${autoWait} need${autoWait === 1 ? 's' : ''} you` : ''}${autoInfo.on ? '' : ' · stopped'})…`,
+        click: openAuto,
+      },
+      ...(autoInfo.watching ? [{ label: `Watching (${autoInfo.watching})…`, click: openPanel }] : []),
+      ...(autoInfo.on ? [{ label: 'Stop auto', click: () => { agent('/api/auto/edit', { method: 'POST', body: JSON.stringify({ on: false }) }).catch(() => {}); } }] : []),
+    ] : [];
 
     const notifyOk = Notification.isSupported();
     // GitHub activity: what other people did on the user's PRs / the PRs they reviewed.
@@ -625,7 +631,7 @@ export function createWidget(opts) {
         submenu: fromJira.length ? fromJira : [{ label: 'Nothing new', enabled: false }],
       }] : []),
       ...(planItem ? [planItem] : []),
-      ...(autoItem ? [autoItem] : []),
+      ...autoItems,
       { label: 'New session…', click: () => newSession() },
       { type: 'separator' },
       {

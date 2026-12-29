@@ -51,6 +51,48 @@ const W = (file_path) => ({ tool_name: 'Write', tool_input: { file_path } });
 const M = (name, input) => ({ tool_name: name, tool_input: input });
 const N = () => ({ now: MON_20 });
 
+test('guard: a skill is read and its own script runs; writing there stays refused', () => {
+  const S = 'C:/Users/u/.claude/skills/x';
+  check([
+    [null, B(`python -I ${S}/scripts/a.py lookup --ticket ABC-12`)],
+    [null, B('python -I ~/.claude/skills/x/scripts/a.py check body.md')],
+    [null, B(`bash ${S}/run.sh`)],
+    [null, B(`node ${S}/run.mjs a`)],
+    [null, B(`sed -n '/^## 3\\. Checklist/,/^## 5\\. /p' ${S}/references/a.md`)],
+    [null, B(`sed -n 1,40p ${S}/SKILL.md`)],
+    [null, B(`f=~/.claude/skills/x/SKILL.md; awk '/^## 3/,/^## 5/' $f; sed -n 1,5p "$f"`)],
+    [D, B(`sed -i 's/a/b/' ${S}/SKILL.md`)],
+    [D, B(`sed -ni 1,5p ${S}/SKILL.md`)],
+    [D, B(`sed -n 1,5p ${S}/SKILL.md -i`)],
+    [D, B(`sed -n '1w ${S}/SKILL.md' a.md`)],
+    [D, B(`sed 'w ${S}/evil.md' ${S}/SKILL.md`)],
+    [D, B(`sed 's/a/b/w ${S}/evil.md' a.md`)],
+    [null, B("sed 's/new/www w/; s/x/window/' a.md")],
+    [STOP, B(`awk '{print > "${S}/SKILL.md"}' a.md`)],
+    [D, B(`sed 's/a/b/w x' ${S}/SKILL.md`)],
+    [STOP, B(`sed 1e ${S}/SKILL.md`)],
+    [D, B(`awk '{print > FILENAME}' ${S}/SKILL.md`)],
+    [D, B(`awk -i inplace '{print 1}' ${S}/SKILL.md`)],
+    [D, B(`awk '{system("x")}' ${S}/SKILL.md`)],
+    [D, B(`sed -n 1,5p a.md > ${S}/SKILL.md`)],
+    [D, B(`python evil.py ${S}/SKILL.md`)],
+    [D, B(`python ${S}/scripts/a.py --out ${S}/SKILL.md`)],
+    [D, B(`python C:/Users/u/.claude/hooks/a.py`)],
+    [D, B(`python ${S}/../../csm-auto/guard.mjs`)],
+    [D, B(`perl ${S}/a.pl`)],
+    [D, B('sed -n 1,5p C:/Users/u/.claude/.credentials.json')],
+    [D, B("awk '{print 1}' C:/Users/u/.claude/.credentials.json")],
+  ]);
+});
+
+test('guard: the other tools that run or fetch something (nothing else asks under bypass)', () => check([
+  [D, M('Monitor', { command: 'git push origin main' })],
+  [null, M('Monitor', { command: 'tail -f build.log' })],
+  [D, M('WebFetch', { url: 'http://127.0.0.1:4778/' })],
+  [null, M('WebFetch', { url: 'https://docs.example.org/a' })],
+  [A, M('RemoteTrigger', { action: 'create' })],
+]));
+
 test('guard: quoting, escapes, expansion — the push is still seen', () => check([
   [D, B('git push origin {main,}')],
   [D, B('git push origin ABC-12-x:{main,x}')],

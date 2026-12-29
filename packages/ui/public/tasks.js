@@ -1210,6 +1210,7 @@ export function createTasks(ctx) {
       key.append(icon('external-link', 'ext'));
     }
     line.append(key);
+    if (ctx.auto && ctx.auto()) line.append(...ctx.auto().chips(g.rk));
     if (g.planN) {
       const tag = el('span', 'pl-tag', `Today #${g.planN}`);
       tag.title = `Number ${g.planN} in today's plan`;
@@ -1362,6 +1363,8 @@ export function createTasks(ctx) {
     return line;
   }
 
+  /** Tasks whose earlier Auto steps are shown. */
+  const olderShown = new Set();
   function taskGroup(g) {
     const sec = el('section', 'group task-group');
     sec.dataset.task = g.rk;
@@ -1372,12 +1375,19 @@ export function createTasks(ctx) {
     // the deploy line and the next step (progress.js).
     const c = info && info.configured;
     const pg = g.t && c && (c.jira || c.github) ? progress.block(g) : null;
-    if (pg) box.append(pg);
+    // Its Auto session at work or waiting: that line, instead of the task's own.
+    const al = ctx.auto && ctx.auto() ? ctx.auto().cardLine(g.rk) : null;
+    if (al && pg) { const now = pg.querySelector('.pg-now'); if (now) now.replaceWith(al); else pg.append(al); }
+    if (pg) box.append(pg); else if (al) box.append(al);
     sec.append(box);
     const noop = () => {};
     // QA failed / asked you (Jira comments): on the conversation that did the work.
     const qm = pg && g.t && g.t.runIn ? progress.mark(g) : null;
+    const au = ctx.auto && ctx.auto();
+    const older = au && g.items.length > 1 ? g.items.filter((s) => au.isOlder(s)) : [];
+    const fold = older.length && older.length < g.items.length && !olderShown.has(g.rk) ? new Set(older) : null;
     for (const s of g.items.slice().sort((a, b) => b.mtime - a.mtime)) {
+      if (fold && fold.has(s)) continue;
       const row = ctx.buildRow(s, { showFolder: true, syncGroupCheck: noop, inTask: g.rk }).row;
       if (qm && s.id === g.t.runIn.id) {
         const m = el('span', `qa-mark ${qm.cls}`);
@@ -1390,6 +1400,17 @@ export function createTasks(ctx) {
         if (live) live.after(m); else if (meta) meta.prepend(m);
       }
       sec.append(row);
+    }
+    if (older.length && older.length < g.items.length) {
+      const l = el('div', 'removed-line');
+      const n = older.length;
+      l.append(icon('history'), el('span', null, `${n} earlier Auto step${n === 1 ? '' : 's'} · already part of the conversation above`));
+      l.title = 'Auto goes on in a new conversation at every step; it starts with everything the one before holds.';
+      const b = el('button', 'au-lnk', fold ? 'Show' : 'Hide');
+      b.type = 'button';
+      b.addEventListener('click', () => { if (olderShown.has(g.rk)) olderShown.delete(g.rk); else olderShown.add(g.rk); ctx.rerender(); });
+      l.append(b);
+      sec.append(l);
     }
     if (g.t && g.t.removed && g.t.removed.length) sec.append(removedLine(g));
     if (g.t && g.t.orphan) {
@@ -1533,6 +1554,8 @@ export function createTasks(ctx) {
       list.append(hint);
     }
     if (info && info.routines && info.routines.length) list.append(routinesRow());
+    const autoStrip = ctx.auto && ctx.auto() ? ctx.auto().strip() : null;
+    if (autoStrip) list.append(autoStrip);
     const queue = queueBlock();
     if (queue) list.append(queue);
     // Several tasks the staging sheet asks something of: one Update for all; csm's writes on their way.
