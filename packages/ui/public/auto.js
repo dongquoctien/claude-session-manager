@@ -795,7 +795,7 @@ export function createAuto(ctx) {
       else if (t && ['working', 'waiting', 'idle', 'paused'].includes(t.state)) foot.append(btn('btn-ghost', 'ban', 'Stop it', 'Stop its session; the conversation is kept', () => again(() => post('/api/auto/stop', { key }, key))));
       else if (t && t.start && ['stopped', 'failed', 'ended'].includes(t.state)) foot.append(btn('btn-primary', 'play', 'Start again', `Run ${STEP_NAME[t.start]} again`, () => again(() => startAgain(t))));
     } else {
-      foot.append(btn('btn-ghost', 'file-text', 'Copy today', 'Today’s tickets and how they ended, one line each', async () => {
+      foot.append(btn('btn-ghost', 'copy', 'Copy today', 'Today’s tickets and how they ended, one line each', async () => {
         const d = daysOf(events || []).find((y) => dayName(y.day).startsWith('Today'));
         if (!d) { toast('Nothing in Auto today.', 'warn'); return; }
         try { await navigator.clipboard.writeText(d.items.map((i) => `${i.key} - ${logText(i.last).text}`).join('\n')); toast('Copied.', 'ok'); } catch { toast('The clipboard refused.', 'err'); }

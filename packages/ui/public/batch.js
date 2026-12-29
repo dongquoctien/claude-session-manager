@@ -170,7 +170,7 @@ export function createBatch(h) {
       b.addEventListener('click', (e) => { e.stopPropagation(); h.closeMenu(); run(); });
       m.append(b);
     };
-    item('file-text', 'Copy status', 'Status, commits and deploys, PRs: a line each, to paste', copyStatus);
+    item('copy', 'Copy status', 'Status, commits and deploys, PRs: a line each, to paste', copyStatus);
     const ready = readyNames()[0];
     if (ready) {
       const all = chosen().every((g) => g.t.watched);

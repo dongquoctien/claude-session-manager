@@ -830,7 +830,8 @@ export function createPlan(ctx) {
     if (data && data.source && tasks.deploysOn()) {
       const c = el('button', 'btn btn-ghost pl-copy');
       c.type = 'button';
-      c.append(icon('file-text'), el('span', null, 'Copy status'));
+      c.append(icon('copy'), el('span', null, 'Copy status'));
+      c.setAttribute('aria-label', 'Copy status');
       c.title = 'Copy where each ticket of the list is deployed (DEV / STG / PROD), one line each, for a report';
       c.addEventListener('click', copyStatus);
       h.append(c);

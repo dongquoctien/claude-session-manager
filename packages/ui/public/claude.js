@@ -56,7 +56,7 @@ export function createClaude(ctx) {
     row.append(el('code', null, cmd));
     const b = el('button', 'btn btn-ghost btn-sm');
     b.type = 'button';
-    b.append(icon('file-text'), el('span', null, 'Copy'));
+    b.append(icon('copy'), el('span', null, 'Copy'));
     b.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(cmd); toast('Copied — paste it in a terminal'); } catch { toast('Could not copy: select the text instead', 'warn'); }
     });

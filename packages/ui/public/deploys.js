@@ -292,7 +292,7 @@ export function createDeploys(h) {
     const foot = el('div', 'ev-foot');
     const copy = el('button', 'lnk-btn');
     copy.type = 'button';
-    copy.append(icon('file-text'), el('span', null, 'Copy status'));
+    copy.append(icon('copy'), el('span', null, 'Copy status'));
     copy.title = 'Copy one line for a report: where this task is deployed';
     copy.addEventListener('click', async (e) => {
       e.stopPropagation();

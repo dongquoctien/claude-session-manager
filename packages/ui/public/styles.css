@@ -3404,9 +3404,21 @@ body.widget .topbar .gh-pop, body.pip .topbar .gh-pop { left: 8px; right: 8px; w
 .env-line.mini .x { gap: 1px; }
 .env-line.mini .x b { font-size: 9.5px; line-height: 15px; padding: 0 4px; }
 .env-line.mini .x .icon { width: 10px; height: 10px; }
-.pl-head .pl-copy { padding: 3px 10px; font-size: 12px; }
-.pl-head .pl-copy .icon { width: 12px; height: 12px; }
-@container plan (max-width: 640px) { .pl-head .pl-copy span { display: none; } }
+/* As high as the icon buttons beside it; in a narrow window it is one of them. */
+.pl-head .pl-copy { flex: none; height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 7px; background: var(--bg-elev); }
+.pl-head .pl-copy:hover { background: var(--bg-row-hover); }
+@container plan (max-width: 640px) {
+  .pl-head .pl-copy { width: 30px; padding: 0; justify-content: center; color: var(--text-dim); }
+  .pl-head .pl-copy:hover { color: var(--text); }
+  .pl-head .pl-copy .icon { width: 16px; height: 16px; }
+  .pl-head .pl-copy span { display: none; }
+}
+/* The close button always fits: tighter, then the title shortens. */
+@container plan (max-width: 480px) {
+  .pl-head { gap: 5px; padding-left: 12px; }
+  .pl-head > * { flex-shrink: 0; }
+  .pl-head h2 { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
 
 /* ------------------------------------------------------------ Show on cards
    cardView.js: classes on the list (and on the sample card of Task settings ›
@@ -3718,7 +3730,7 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
 .au-grip .icon { width: 14px; height: 14px; pointer-events: none; }
 .au-l2 { grid-column: 3 / 5; display: flex; align-items: center; gap: 4px 7px; flex-wrap: wrap; font-size: 12px; color: var(--dim-2); }
 .au-form { display: flex; gap: 6px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--border); margin-top: 8px; }
-.au-form .field-input { flex: 0 1 230px; min-width: 0; height: 28px; padding: 3px 9px; font-size: 13px; }
+.au-form .field-input { flex: 1 1 auto; min-width: 0; height: 28px; padding: 3px 9px; font-size: 13px; }
 .au-foot { font-size: 12.5px; }
 .au-foot .btn { flex: none; font-size: 14px; }
 .au-over { color: var(--err-fg); }
