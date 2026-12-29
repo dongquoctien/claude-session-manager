@@ -1453,7 +1453,9 @@ export function createTasks(ctx) {
     const show = el('button', 'btn btn-ghost', showFinished ? 'Hide' : 'Show');
     show.type = 'button';
     show.addEventListener('click', () => { showFinished = !showFinished; ctx.rerender(); });
-    line.append(show);
+    const acts = el('div', 'tf-acts');
+    acts.append(show);
+    line.append(acts);
     const clean = done.find((g) => g.t.next && g.t.next.id === 'cleanWorktree' && g.t.next.command);
     if (clean) {
       const mains = [...new Set(done.flatMap((g) => g.t.cleanupIn || []))];
@@ -1463,12 +1465,12 @@ export function createTasks(ctx) {
         b.append(icon('play'), el('span', null, mains.length > 1 ? `Clean up worktrees (${folderBase(main)})` : 'Clean up worktrees'));
         b.title = `Start a new claude session in ${main} that runs ${clean.t.next.command}`;
         b.addEventListener('click', () => startNew({ cwd: main, firstCommand: { kind: 'rule', id: 'cleanWorktree' } }, b, clean.t.next.command));
-        line.append(b);
+        acts.append(b);
       }
     }
     const trash = el('button', 'btn btn-ghost');
     trash.type = 'button';
-    trash.append(icon('archive'), el('span', null, 'Move their sessions to trash…'));
+    trash.append(icon('trash'), el('span', null, 'Move their sessions to trash…'));
     trash.addEventListener('click', async () => {
       const items = done.flatMap((g) => g.items);
       const ok = await ctx.confirmModal({
@@ -1484,7 +1486,7 @@ export function createTasks(ctx) {
         toast(`Couldn't move them: ${err.message}`, 'err');
       }
     });
-    line.append(trash);
+    acts.append(trash);
     return line;
   }
 

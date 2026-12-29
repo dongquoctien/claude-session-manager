@@ -1888,6 +1888,13 @@ preset leaves it on).
 - Full-page scroll: `body { min-height: 100% }` (NOT `height: 100%`, which
   clamps body to the viewport and breaks sticky bars on scroll).
 - No emoji in the UI — inline Lucide SVG sprite + `icon(name)` helper.
+- **Two button sizes only** (`.btn`, styles.css): 38px in dialogs and form
+  rows (= a `.field-input`), 28px (`padding: 3px 10px; font-size: 12px`, or
+  `.btn-sm`) in lists, cards, strips and settings sections. ~10 different
+  paddings had grown, so a button beside an input was 4px shorter than it.
+  A button beside an input is as high as the input. Every checkbox is csm's
+  own (one `input:where([type="checkbox"])` rule, 16px); moving to trash has
+  the trash icon.
 - **Back to top** (`toTop.js`): a round button at the bottom right, inside
   `#view-sessions` — so it moves into the pinned window with the list and is
   gone on Monitor / Office and behind the start screen. Shown past
