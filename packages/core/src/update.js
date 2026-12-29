@@ -153,7 +153,8 @@ export async function downloadInstaller(installer, deps = {}) {
   } catch (err) {
     clearTimeout(timer);
     // Close the file before deleting its folder (Windows refuses to delete an open file).
-    if (out) { const w = out; w.destroy(); if (!w.closed) await new Promise((r) => w.once('close', r)); }
+    // A write still on its way then fails with ERR_STREAM_DESTROYED: expected, not a crash.
+    if (out) { const w = out; w.on('error', () => {}); w.destroy(); if (!w.closed) await new Promise((r) => w.once('close', r)); }
     if (dir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
     if (why === 'cancelled') return { ok: false, cancelled: true, error: 'Cancelled.' };
     if (why === 'stalled') return { ok: false, error: `The download stopped: no data for ${Math.round(stallMs / 1000)} s. Check the connection and try again.` };
