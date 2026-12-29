@@ -472,6 +472,52 @@ test('a run that ends waiting on something outside it: Paused, keeps the DEV lan
   assert.equal(events.filter((e) => e.key === 'ABC-1' && /paused: held @mention/.test(e.text)).length, 1);
 });
 
+test('DEV passed, the rest waits (STG, QA): the lane is free and the ticket is watched', async () => {
+  reset();
+  const events = [];
+  const h = harness({ events });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }, { key: 'ABC-2' }], on: true });
+  await h.svc.tick();
+  const idOf = (k) => readDay().tickets.find((t) => t.key === k).sessionId;
+  h.liveMap.set(idOf('ABC-1'), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'done' });
+  await h.svc.tick();
+  h.liveMap.set(idOf('ABC-1'), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'verify', outcome: 'done' });
+  result({ key: 'ABC-1', phase: 'implement', outcome: 'waiting', note: 'STG merge waits' });
+  h.liveMap.set(idOf('ABC-2'), { status: 'idle' });
+  result({ key: 'ABC-2', phase: 'investigate', outcome: 'done' });
+  await h.svc.tick();
+  await h.svc.tick();
+  const a = (await h.svc.info()).tickets.find((t) => t.key === 'ABC-1');
+  assert.equal(a.state, 'watching');
+  assert.equal(a.lane, 'watch');
+  assert.ok(h.calls.some((c) => c.args.at(-1) === '/todo ABC-2 --auto --phase=implement'), 'the next ticket goes on');
+  assert.equal(events.filter((e) => e.key === 'ABC-1' && /passed on DEV; the rest waits: STG merge waits/.test(e.text)).length, 1);
+});
+
+test('a turn that ended on its own background command is still working, not silent', async () => {
+  reset();
+  const h = harness();
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  const id = readDay().tickets[0].sessionId;
+  h.liveMap.set(id, { status: 'idle' });
+  const dir = path.join(cfg, 'projects', 'D--repo');
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, `${id}.jsonl`);
+  const line = (o) => fs.appendFileSync(f, JSON.stringify({ timestamp: new Date().toISOString(), ...o }) + '\n');
+  const state = async () => { const t = (await h.svc.info()).tickets[0]; return `${t.state} ${t.background}`; };
+  assert.notEqual(await state(), 'working true');
+  line({ type: 'user', toolUseResult: { backgroundTaskId: 'b100' } });
+  assert.equal(await state(), 'working true');
+  line({ type: 'user', message: { content: '<task-notification><task-id>b100</task-id></task-notification>' } });
+  assert.notEqual(await state(), 'working true', 'it was told: the next turn is its own');
+  line({ type: 'user', timestamp: new Date(Date.now() - 3600e3 * 2).toISOString(), toolUseResult: { isAsync: true, agentId: 'a1' } });
+  assert.notEqual(await state(), 'working true', 'from before this step');
+  fs.rmSync(path.join(cfg, 'projects'), { recursive: true });
+});
+
 test('an earlier session that runs again is stopped (idle, not prompted), at most twice', async () => {
   reset();
   const h = harness();

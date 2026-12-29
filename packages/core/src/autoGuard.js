@@ -504,7 +504,8 @@ export function parseShell(src, mode = 'bash') {
     if (mode !== 'cmd' && c === '$' && n === '(') {
       const end = closeParen(s, i + 1, mode);
       nested.push(s.slice(i + 2, end));
-      add(s.slice(i, end + 1), false); word.dyn = true; i = end;
+      // bash expands no braces inside $( ): awk '{printf "%d",$2}' split the word in two
+      add(s.slice(i, end + 1), bash); word.dyn = true; i = end;
       continue;
     }
     if (bash && c === '`') {
@@ -617,7 +618,7 @@ const READ_PROGS = new Set(['cat', 'type', 'gc', 'get-content', 'head', 'tail', 
 /** Programs that only print their arguments (no file is read). */
 const ECHO_PROGS = new Set(['echo', 'printf', 'write-output', 'write-host', 'write-information', 'write-verbose', 'write-debug', 'write-warning', ':', 'true', 'false']);
 /** Programs that list names, not contents. */
-const NAME_PROGS = new Set(['ls', 'dir', 'gci', 'get-childitem', 'tree', 'stat', 'test-path', 'get-item', 'gi', 'realpath', 'dirname', 'basename', 'resolve-path', 'file']);
+const NAME_PROGS = new Set(['ls', 'dir', 'gci', 'get-childitem', 'tree', 'stat', 'test-path', 'get-item', 'gi', 'realpath', 'dirname', 'basename', 'resolve-path', 'file', 'cygpath']);
 const WRITE_PROGS = new Set(['set-content', 'sc', 'out-file', 'add-content', 'ac', 'new-item', 'ni', 'remove-item', 'ri', 'rm', 'rmdir', 'del', 'erase', 'rd', 'mv', 'move', 'move-item', 'mi', 'cp', 'copy', 'copy-item', 'cpi', 'ren', 'rename', 'rename-item', 'rni', 'tee', 'tee-object', 'truncate', 'sed', 'perl', 'attrib', 'icacls', 'chmod', 'chown', 'clear-content', 'clc', 'set-itemproperty', 'sp', 'dd', 'install', 'ln', 'mklink', 'touch', 'unlink', 'shred']);
 const CODE_PROGS = new Set(['python', 'python3', 'pythonw', 'py', 'pypy', 'pypy3', 'node', 'deno', 'bun', 'tsx', 'ts-node', 'perl', 'ruby', 'php', 'osascript', 'lua', 'luajit', 'awk', 'gawk', 'mawk', 'nawk', 'tclsh', 'wish', 'expect', 'cscript', 'wscript', 'mshta', 'groovy', 'jshell', 'julia', 'rscript', 'r', 'kotlin', 'scala', 'dotnet-script', 'csi', 'jrunscript', 'jjs', 'qjs', 'racket', 'guile', 'sbcl', 'clisp', 'erl', 'escript', 'elixir', 'iex', 'swift', 'raku', 'pwsh-preview']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'git-bash']);
@@ -639,7 +640,7 @@ const APPENDABLE = ['csm-review-log.jsonl'];
 const KIND_RANK = { gitmeta: 1, appendable: 2, results: 2, protected: 3, auto: 4, secret: 5 };
 const worseKind = (a, b) => (!a ? b : !b ? a : KIND_RANK[a] >= KIND_RANK[b] ? a : b);
 
-const GIT_KNOWN = new Set('add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout cherry cherry-pick citool clean clone commit commit-graph commit-tree config count-objects describe diff diff-files diff-index diff-tree difftool fetch fetch-pack filter-branch fmt-merge-msg for-each-ref format-patch fsck gc get-tar-commit-id grep gui hash-object help index-pack init interpret-trailers log ls-files ls-remote ls-tree mailinfo maintenance merge merge-base merge-file merge-tree mergetool mktag mktree mv name-rev notes pack-objects prune pull push range-diff read-tree rebase reflog remote repack replace rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-ref sparse-checkout stash status stripspace submodule switch symbolic-ref tag unpack-objects update-index update-ref var verify-commit verify-pack verify-tag version whatchanged worktree write-tree lfs'.split(' '));
+const GIT_KNOWN = new Set('add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout cherry cherry-pick citool clean clone commit commit-graph commit-tree config count-objects describe diff diff-files diff-index diff-tree difftool fetch fetch-pack filter-branch fmt-merge-msg for-each-ref format-patch fsck gc get-tar-commit-id grep gui hash-object help index-pack init interpret-trailers log ls-files ls-remote ls-tree patch-id mailinfo maintenance merge merge-base merge-file merge-tree mergetool mktag mktree mv name-rev notes pack-objects prune pull push range-diff read-tree rebase reflog remote repack replace rerere reset restore rev-list rev-parse revert rm shortlog show show-branch show-ref sparse-checkout stash status stripspace submodule switch symbolic-ref tag unpack-objects update-index update-ref var verify-commit verify-pack verify-tag version whatchanged worktree write-tree lfs'.split(' '));
 const GH_KNOWN = new Set('agent-task alias api attestation auth browse cache co codespace completion config copilot extension ext gist gpg-key help issue label org pr preview project release repo ruleset run search secret ssh-key status variable version workflow'.split(' '));
 const PUSH_DANGER = ['force', 'force-with-lease', 'force-if-includes', 'delete', 'mirror', 'all', 'branches', 'tags', 'follow-tags', 'prune'];
 /** Programs a git config key or GIT_* variable may name that run nothing harmful. */
@@ -853,6 +854,43 @@ function resolveWord(w, st) {
   if (out.includes('\u0001')) unresolved = true;
   return { text: out, unresolved };
 }
+
+/**
+ * Is a variable's value certain here? Set once in the whole line, by a plain
+ * `NAME=value` of its own (not `NAME=x prog`, not in a loop, not read in).
+ * Used where the value decides where something goes.
+ */
+function sureVar(name, st) {
+  const k = lc(name);
+  if (!st.sure || !st.sure.has(k)) return false;
+  const top = lc(st.top || '');
+  if (/(^|[^.\w-])(eval|source|declare|typeset|local|mapfile|readarray|getopts|read|unset|let)\b(?!\()|\bprintf\s+-v\b/.test(top)) return false;
+  const n = esc(k);
+  if (new RegExp(`\\b(for|select)\\s+${n}\\b|\\(\\(\\s*${n}\\b|\\b${n}(\\+=|\\+\\+|\\[)`).test(top)) return false;
+  return (top.match(new RegExp(`(^|[\\s;&|({"'\`])${n}=`, 'g')) || []).length === 1;
+}
+
+/** Words whose variables are all certain, filled in (`gh api repos/$R/…`); the others stay as they are. */
+function fillSure(args, dyn, st) {
+  const a = args.slice();
+  const d = dyn.slice();
+  const filled = args.map(() => false);
+  if (st.mode !== 'bash') return { a, d, filled };
+  for (let j = 0; j < a.length; j++) {
+    if (!d[j] || /[`]|\$\(/.test(a[j])) continue;
+    const names = [...a[j].matchAll(/\$\{(\w+)\}|\$(\w+)/g)].map((m) => m[1] || m[2]);
+    const rest = a[j].replace(/\$\{\w+\}|\$[A-Za-z_]\w*/g, '');
+    if (!names.length || rest.includes('$') || !names.every((x) => sureVar(x, st))) continue;
+    const v = resolveWord(a[j], st);
+    // a value that would split into more words, or be a pattern, is not one word
+    if (v.unresolved || !v.text || /[\s*?[\]{}]/.test(v.text)) continue;
+    a[j] = v.text; d[j] = false; filled[j] = true;
+  }
+  return { a, d, filled };
+}
+
+/** Refused with the way to write it that csm can read: Claude tries again, nobody is asked. */
+const redo = (what, how) => deny(`not a refusal, only unreadable: ${what} — ${how}, then run it again`);
 
 /** A path made absolute (when it can be) and normalised, / separators. */
 function normPath(p, cwd, homeDir = HOME) {
@@ -1099,7 +1137,7 @@ export function decide(input, ctx) {
   if (tool === 'Bash' || tool === 'PowerShell' || tool === 'Monitor') {
     const src = String(ti.command || '');
     const mode = tool === 'PowerShell' ? 'ps' : 'bash';
-    const st = { ...env, mode, net: [], files: {}, written: new Set(), line: src, top: src, upstream: false };
+    const st = { ...env, mode, net: [], files: {}, written: new Set(), line: src, top: src, upstream: false, sure: new Set() };
     let out = shellLine(src, mode, st);
     if (!out || out.decision !== 'deny') out = worse(out, netRule(st));
     return out;
@@ -1206,6 +1244,11 @@ function agentUrl(text, st) {
   return null;
 }
 
+/** A host named as a test environment (dev-api.example.com, stg.example.com). */
+function testHost(h) {
+  return /(^|[.-])(dev|develop|development|test|qa|uat|stg|stage|staging|sandbox)\d*([.-]|$)/.test(lc(h).replace(/:\d+$/, '').replace(/^.*@/, ''));
+}
+
 /** What hosts data goes to: elsewhere → deny, this computer only → fine, else asked. */
 function hostsVerdict(hosts, st, what) {
   let local = 0;
@@ -1214,6 +1257,7 @@ function hostsVerdict(hosts, st, what) {
     if (k === 'agent') return deny('csm\'s own agent is not called from an Auto session');
     if (k) { local++; continue; }
     if (!hostAllowed(h, st.cfg.domains)) return deny('sending data to a host outside the allowed domains');
+    if (testHost(h)) local++; // DEV / STG of an allowed domain
   }
   if (hosts.length && local === hosts.length) return null;
   return ask(`${what} needs your OK`);
@@ -1283,7 +1327,10 @@ function progOf(c, mode, st = null) {
     i++;
     assigned = true;
   }
-  if (assigned && i >= a.length) return { none: 'assign' };
+  if (assigned && i >= a.length) {
+    if (st && mode === 'bash' && st.sure && st.depth === 0) for (const x of a) st.sure.add(lc(x.slice(0, x.indexOf('='))));
+    return { none: 'assign' };
+  }
   // PowerShell: $x = …  /  $env:X = …
   if (mode === 'ps' && i < a.length && /^\$(env:)?\w+$/i.test(a[i]) && a[i + 1] === '=') {
     if (st) {
@@ -1303,6 +1350,14 @@ function progOf(c, mode, st = null) {
   for (let guard = 0; guard < 24 && i < a.length; guard++) {
     const w = lc(a[i]);
     if (KEYWORDS.has(w) || w === '{' || w === '}') { i++; continue; }
+    // `do t=$(…)`, `then n=1`: an assignment after a keyword (never a certain one)
+    if (mode === 'bash' && i > 0 && /^[A-Za-z_]\w*=/.test(a[i]) && (KEYWORDS.has(lc(a[i - 1])) || a[i - 1] === '{')) {
+      const k = a[i].indexOf('=');
+      setVar(a[i].slice(0, k), c.dyn[i] && st ? resolveWord(a[i].slice(k + 1), st).text : a[i].slice(k + 1));
+      i++;
+      if (i >= a.length) return { none: 'assign' };
+      continue;
+    }
     // PowerShell: `. cmd` / `& cmd` call it
     if (mode === 'ps' && (w === '.' || w === '&') && !c.quoted[i]) { i++; continue; }
     // In PowerShell a quoted first word or a $variable is a value, unless called with & / .
@@ -1392,11 +1447,13 @@ function simple(c, mode, st) {
 
   // Where later commands run.
   if (CD_PROGS.has(name)) { cdRule(c, p, args, argDyn, argGlob, mode, st); return out; }
-  if (name === 'git') return worse(out, gitRule(args, argDyn, argGlob, st));
+  if (name === 'git' || name === 'gh') {
+    const f = fillSure(args, argDyn, st);
+    return worse(out, name === 'git' ? gitRule(f.a, f.d, argGlob, st, f.filled) : ghRule(f.a, f.d, c, st, f.filled, c.quoted.slice(p.i + 1)));
+  }
   if (/^git-[a-z][a-z-]*$/.test(name) && !/^git-(bash|cmd|gui|credential-\w+|lfs)$/.test(name)) {
     return worse(out, gitRule([name.slice(4), ...args], [false, ...argDyn], [false, ...argGlob], st));
   }
-  if (name === 'gh') return worse(out, ghRule(args, argDyn, c, st));
   if (HTTP_PROGS.has(name)) return worse(out, httpRule(name, args, st));
 
   // Wrappers that run another command line.
@@ -1468,7 +1525,8 @@ function simple(c, mode, st) {
     toNet(p.i + 1);
     return worse(out, r);
   }
-  if (!READ_PROGS.has(name) && !ECHO_PROGS.has(name)) toNet(p.i);
+  // `[ "$(gh run list …)" = 0 ]` runs nothing itself; what is in its $( ) is checked on its own
+  if (!READ_PROGS.has(name) && !ECHO_PROGS.has(name) && !/^(\[|\[\[|test)$/.test(name)) toNet(p.i);
   return out;
 }
 
@@ -1616,7 +1674,7 @@ function codeProg(c, p, st) {
     } else if (/^-(c|e|-eval|p|-print|x|command|code|e:|exec)$/i.test(x)) return code(j + 1);
     if (name === 'py' && /^-\d/.test(x)) continue;
     if (x === 'run' && ['deno', 'bun'].includes(name) && j === 0) continue;
-    if (valued.test(x)) { j++; continue; }
+    if (!py && valued.test(x)) { j++; continue; } // python's -I takes no value
     if (x === '-') return worse(all, stdinRule(c, 'code', st));
     if (x.startsWith('-')) continue;
     return worse(all, scriptRule(x, dyn[j], 'code', st));
@@ -1681,7 +1739,10 @@ function dynCode(text, kind, st, isDyn = true) {
   if (r.unresolved) {
     // inside a script read from disk (gradlew's `eval set -- $JAVA_OPTS …`), the unknown parts are
     // the environment's; asked when that code or the command line that ran it reads as risky
-    if (st.inScript && plainSubs(text)) return riskyLoose(`${r.text} ${st.top || ''}`, 'a script runs code built at run time');
+    if (st.inScript && plainSubs(text)) {
+      const set = [...(st.setVars || [])].map((k) => st.vars[k]).join(' ');
+      return riskyLoose(`${r.text} ${st.by || ''} ${set}`, 'a script runs code built at run time');
+    }
     return ask('code built at run time cannot be checked — confirm it');
   }
   return kind === 'code' ? codeRule(r.text, st) : sub(r.text, kind, st);
@@ -1725,7 +1786,7 @@ function scriptRule(word, dyn, kind, st) {
     else return null;
   }
   const fromDisk = !(st.files && st.files[lc(p)] != null);
-  return k === 'code' ? codeRule(text, st, fromDisk) : sub(text, k, { ...st, inScript: true });
+  return k === 'code' ? codeRule(text, st, fromDisk) : sub(text, k, { ...st, inScript: true, by: st.by || (st.cur ? st.cur.argv.join(' ') : st.top) });
 }
 
 /** xargs / find -exec / watch / parallel / forfiles: the command they run. */
@@ -1820,6 +1881,7 @@ function filesRule(c, p, mode, st) {
       if (appends) continue;
     }
     if (CD_PROGS.has(name)) continue;
+    if (['protected', 'results', 'appendable'].includes(k.kind) && !k.maybe && onlyReadsCode(c, start, name)) continue;
     if (k.kind === 'protected' && !k.maybe && (onlyPrints(c, start, name) || runsOwnScript(c, start, name, j, st))) continue;
     if (k.kind === 'gitmeta' && !WRITE_PROGS.has(name)) continue;
     if (name === 'git' || name === 'gh') { if (k.kind === 'gitmeta') continue; }
@@ -1842,6 +1904,35 @@ function filesRule(c, p, mode, st) {
     }
   }
   return null;
+}
+
+/**
+ * Is this `python - <args> <<'E'` whose code can only read? Judged by what it
+ * may use, not by what it must not: a few harmless modules, `open` in read
+ * mode, no writing method, nothing that runs or looks up code by name.
+ */
+function onlyReadsCode(c, start, name) {
+  if (!/^(python\d*(\.\d+)?|py)$/.test(name) || typeof c.heredoc !== 'string' || c.redirs.some((r) => r.op.startsWith('<') && r.op !== '<<')) return false;
+  const args = c.argv.slice(start);
+  const dash = args.indexOf('-');
+  // only options before the `-`: -I, -u, -X utf8 (else it is not the heredoc that runs)
+  if (dash < 0 || !/^((-[IBuEs]+|-X utf8|-\d[\d.]*) )*$/.test(args.slice(0, dash).map((x) => `${x} `).join('')) || c.dyn.slice(start, start + dash + 1).some(Boolean)) return false;
+  const code = c.heredoc;
+  if (/[$`\\]\r?$/m.test(code) || /\$\(|`/.test(code)) return false; // an unquoted heredoc is filled in by the shell
+  const OK = /^(json|re|sys|os|os\.path|datetime|collections|itertools|math|html|textwrap|csv|time)$/;
+  for (const m of code.matchAll(/\b(import|from)\b([^\n;#]*)/g)) {
+    if (m[1] === 'from') {
+      const f = /^\s+(datetime|collections|itertools|math|html|textwrap)\s+import\s+[\w, ]+$/.exec(m[2].trimEnd());
+      if (!f) return false;
+    } else if (!/^\s+[\w., ]+$/.test(m[2].trimEnd()) || !(m[2].split(',').every((x) => OK.test(x.trim())) || /\bfrom\s+\w+\s+$/.test(code.slice(0, m.index)))) return false;
+  }
+  if (/__|(?<!\bre\.)\bcompile\b|\b(exec|eval|getattr|setattr|vars|globals|locals|breakpoint|input|codecs|modules|settrace|setprofile|fdopen|opener|field_size_limit)\b/.test(code)) return false;
+  if (/\.\s*(write|writelines|writer|DictWriter|dump|truncate|unlink|touch|mkdir|rename|write_text|write_bytes)\b/.test(code.replace(/\bsys\.std(out|err)\.write\(/g, ''))) return false;
+  if (/\bos\b(?!\s*(\.\s*(path\.(exists|join|basename|dirname|getsize|getmtime|isfile|isdir)|listdir|environ|sep|linesep)\b))/.test(code.replace(/^\s*import [\w., ]+$/gm, ''))) return false;
+  // every `open` is a plain call that reads: open(x), open(x, 'r', encoding='utf-8')
+  const opens = (code.match(/\bopen\b/g) || []).length;
+  const reads = (code.match(/(?<![\w.])open\([^(),]*(,\s*(mode\s*=\s*)?(['"])rb?\3)?(,\s*(encoding|errors|newline)\s*=\s*(['"])[\w-]*\6)*\s*\)/g) || []).length;
+  return opens === reads;
 }
 
 /**
@@ -2042,7 +2133,7 @@ function gitEnvRisk(st, push) {
   return null;
 }
 
-function gitRule(args, dyn, glob, st) {
+function gitRule(args, dyn, glob, st, filled = []) {
   let dir = st.cwd;
   let otherRepo = false;
   const places = [];
@@ -2086,7 +2177,7 @@ function gitRule(args, dyn, glob, st) {
   const rest = args.slice(i + 1);
   const rdyn = dyn.slice(i + 1);
   const rglob = glob.slice(i + 1);
-  if (verb === 'push') return gitPush(rest, rdyn, rglob, dir, st);
+  if (verb === 'push') return gitPush(rest, rdyn, rglob, dir, st, filled.slice(i + 1).some(Boolean));
   if (verb === 'diff' && rest.includes('--no-index') && rest.some((x) => !x.startsWith('-') && rootLike(normPath(x, dir, st.home), st))) {
     return deny('that reads all of Claude Code\'s folder, its secrets too — name the files you need');
   }
@@ -2179,10 +2270,25 @@ function remoteHost(x) {
   return {};
 }
 
-function gitPush(rest, dyn, glob, dir, st) {
+/** A branch of the ticket: its key in the name, or listed in its scope. */
+function ticketBranch(b, st) {
+  const { t, cfg } = st;
+  if (!t || [cfg.release, cfg.first, cfg.stgBranch].some((x) => x && lc(x) === lc(b))) return false;
+  const scope = t.scope || {};
+  return [t.key, ...(scope.related || [])].some((k) => keyIn(b, k)) || (scope.branches || []).includes(b);
+}
+/** The copy of a ticket's branch made to merge into the first / STG branch (`ABC-1-x-staging`). */
+function sideCopy(b, st) {
+  const { cfg } = st;
+  return ticketBranch(b, st) && [cfg.first, cfg.stgBranch].some((x) => x && lc(b).endsWith(`-${lc(x)}`));
+}
+
+function gitPush(rest, dyn, glob, dir, st, filled = false) {
   const { t, cfg, has: hasItem } = st;
   if (!t) return deny('this session is not one of today\'s Auto tickets');
   const pos = [];
+  let force = null; // 'lease' | 'bare'
+  let del = false;
   let repoOpt = null;
   for (let j = 0; j < rest.length; j++) {
     const x = rest[j];
@@ -2198,7 +2304,10 @@ function gitPush(rest, dyn, glob, dir, st) {
     if (x.startsWith('--')) {
       const name = lc(x.slice(2).split('=')[0]);
       // git takes any unambiguous start of a long option: --forc, --m (= --mirror), --d
-      if (name && PUSH_DANGER.some((d) => d.startsWith(name) || name.startsWith(d))) return deny('no force-push, delete, mirror or tags push in Auto');
+      if (name === 'force-with-lease' || name === 'force-if-includes') { force = force || 'lease'; continue; }
+      if (name === 'force') { force = 'bare'; continue; }
+      if (name === 'delete') { del = true; continue; }
+      if (name && PUSH_DANGER.some((d) => d.startsWith(name) || name.startsWith(d))) return deny('no mirror, all-branches or tags push in Auto (options written in full)');
       if (name.length >= 2 && ['receive-pack', 'exec'].some((d) => d.startsWith(name))) return ask('a push with its own receive-pack — confirm it');
       if (name.length >= 3 && !x.includes('=') && ['repo', 'push-option', 'recurse-submodules', 'server-option'].some((d) => d.startsWith(name))) j++;
       continue;
@@ -2207,7 +2316,8 @@ function gitPush(rest, dyn, glob, dir, st) {
       // short options, maybe clustered: -fu, -oVALUE, -o VALUE (o takes the rest as its value)
       const s = x.slice(1);
       for (let k = 0; k < s.length; k++) {
-        if (s[k] === 'f' || s[k] === 'd') return deny('no force-push or delete in Auto');
+        if (s[k] === 'f') force = 'bare';
+        if (s[k] === 'd') del = true;
         if (s[k] === 'o') { if (k === s.length - 1) j++; break; }
       }
       continue;
@@ -2224,6 +2334,8 @@ function gitPush(rest, dyn, glob, dir, st) {
     if (r.host && !hostAllowed(r.host, ['github.com'])) return deny(`pushing to ${r.host} (outside GitHub) is never done in Auto`);
   }
   const dsts = [];
+  const gone = [];
+  if (del && !refs.length) return deny('which branch to delete is not named');
   if (!refs.length) {
     if (st.upstream) return ask('this line changes a branch\'s upstream before pushing — confirm the push');
     const b = pushTarget(dir, st);
@@ -2231,10 +2343,10 @@ function gitPush(rest, dyn, glob, dir, st) {
     dsts.push(b);
   }
   for (const r of refs) {
-    if (r.dyn) return ask('cannot read which branch this pushes to — confirm it');
-    const x = r.x;
-    if (x.startsWith('+')) return deny('no force-push in Auto (+refspec)');
-    if (x.startsWith(':')) return deny('no deleting a remote branch in Auto');
+    if (r.dyn) return redo('cannot read which branch this pushes to', 'write the branch name itself instead of a variable');
+    let x = r.x;
+    if (x.startsWith('+')) { force = 'bare'; x = x.slice(1); }
+    if (del || x.startsWith(':')) { gone.push(x.replace(/^:/, '').replace(/^refs\/heads\//, '')); continue; }
     const parts = x.split(':');
     let dst = parts.length > 1 ? parts[parts.length - 1] : parts[0];
     if (!dst) dst = parts[0];
@@ -2246,16 +2358,25 @@ function gitPush(rest, dyn, glob, dir, st) {
     else if (dst.startsWith('refs/')) return ask(`pushing ${dst} needs your OK`);
     dsts.push(dst);
   }
-  for (const b of dsts) {
-    if (lc(b) === lc(cfg.release)) return deny(`never push to ${cfg.release}`);
-    if (cfg.stgBranch && lc(b) === lc(cfg.stgBranch) && !hasItem('stgMerge')) return deny(`pushing to ${cfg.stgBranch} is not ticked in the Auto checklist`);
-    if (lc(b) === lc(cfg.first) && !hasItem('devDeploy')) return ask(`pushing to ${cfg.first} is not ticked in the Auto checklist`);
-    const keys = [t.key, ...((t.scope && t.scope.related) || [])];
-    const ours = lc(b) === lc(cfg.first) || (cfg.stgBranch && lc(b) === lc(cfg.stgBranch)) || keys.some((k) => keyIn(b, k)) || ((t.scope && t.scope.branches) || []).includes(b);
-    if (!ours) return deny(`${b} is not a branch of ${t.key}`);
+  // $B may have been left empty: the push then goes where the checked-out branch goes
+  if (filled) { const b = pushTarget(dir, st); if (b && lc(b) === lc(cfg.release)) return redo(`a push from ${cfg.release} with its branch in a variable`, 'write the branch name itself'); }
+  for (const b of [...dsts, ...gone]) if (lc(b) === lc(cfg.release)) return deny(`never push to ${cfg.release}`);
+  let out = null;
+  for (const b of gone) {
+    if (!b || !ticketBranch(b, st)) return deny(`${b || 'that'} is not a branch of ${t.key}: not deleted in Auto`);
+    if (!sideCopy(b, st)) out = worse(out, ask(`deleting ${b}, the ticket's work branch, needs your OK`));
   }
-  if (t.round) return ask(`round ${t.round.n}: confirm this push (it starts what the round card approved)`);
-  return null;
+  // The first and the STG branch are free (they are rebuilt all the time); what counts is the release branch.
+  for (const b of dsts) {
+    const shared = lc(b) === lc(cfg.first) || (cfg.stgBranch && lc(b) === lc(cfg.stgBranch));
+    if (!shared && !ticketBranch(b, st)) return deny(`${b} is not a branch of ${t.key}`);
+    if (force && shared) out = worse(out, ask(`rewriting ${b} drops what others merged there — confirm it`));
+    else if (force === 'bare') return redo('a bare --force can drop somebody\'s commit', 'use --force-with-lease');
+    else if (force && !sideCopy(b, st) && !hasItem('push')) out = worse(out, ask('pushing the ticket branch is not ticked in the Auto checklist'));
+    // the user's lock on rounds: a push to the work branch reaches its PR to the release branch
+    if (t.round && !shared && !sideCopy(b, st)) out = worse(out, ask(`round ${t.round.n}: confirm this push (it starts what the round card approved)`));
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ gh
@@ -2306,7 +2427,7 @@ function ghBody(words, verbSub, c, st) {
   return { text, unknown };
 }
 
-function ghRule(args, dyn, c, st) {
+function ghRule(args, dyn, c, st, filled = [], quoted = []) {
   const { t, cfg, has: hasItem, now } = st;
   const words = [];
   let repo = null;
@@ -2315,7 +2436,7 @@ function ghRule(args, dyn, c, st) {
     if (x === '-R' || x === '--repo') { repo = args[j + 1] || null; j++; continue; }
     if (x.startsWith('--repo=')) { repo = x.slice(7); continue; }
     if (/^-R./.test(x)) { repo = x.slice(2); continue; }
-    words.push({ x, dyn: dyn[j] });
+    words.push({ x, dyn: dyn[j], filled: !!filled[j], quoted: !!quoted[j] });
   }
   if (!words.length || words[0].x.startsWith('-')) return null;
   if (words[0].dyn) return ask('cannot read this gh command — confirm it');
@@ -2346,12 +2467,11 @@ function ghRule(args, dyn, c, st) {
     if (verb !== 'run') return null;
     if (!t) return deny('this session is not one of today\'s Auto tickets');
     const nameW = words[2];
-    if (!nameW || nameW.dyn) return ask('cannot read which workflow this runs — confirm it');
+    if (!nameW || nameW.dyn) return redo('cannot read which workflow this runs', 'write the workflow file name itself instead of a variable');
     const name = nameW.x;
     const m = (list) => (list || []).some((p) => lc(name).startsWith(lc(p)));
     if (m(cfg.workflows.release)) return deny('release deploys are never run in Auto');
-    if (m(cfg.workflows.stg)) return hasItem('stgDeploy') ? null : deny('the STG deploy is not ticked in the Auto checklist');
-    if (m(cfg.workflows.dev)) return hasItem('devDeploy') ? null : ask('the DEV deploy is not ticked in the Auto checklist');
+    if (m(cfg.workflows.stg) || m(cfg.workflows.dev)) return null;
     return ask(`${name} is not a deploy workflow csm knows`);
   }
   let out = null;
@@ -2370,10 +2490,12 @@ function ghRule(args, dyn, c, st) {
       ? words.some((o) => /^(-f|-F|--field|--raw-field|--input)$/.test(o.x) || /^(-f|-F)./.test(o.x) || /^--(field|raw-field)=/.test(o.x) || /^(-X|--method)/.test(o.x))
       : ['create', 'new', 'edit', 'comment', 'review', 'merge', 'close'].includes(verb);
     if (!posts) return out;
+    // a merge with no text of its own posts nothing
+    if (verb === 'merge' && verbSub === 'pr' && !w.some((x) => /^(-[tbF]|--(subject|body|body-file)(=|$))/.test(x))) return out;
     const body = ghBody(words, verbSub, c, st);
     const hosts = outsideHosts(body.text, [...cfg.domains, 'github.com', 'api.github.com']);
     if (hosts.length) return deny(`links to ${hosts.join(', ')} (outside the allowed domains)`);
-    if (body.unknown) return worse(out, ask('cannot read this text to check its links and @mentions — confirm it'));
+    if (body.unknown && !(verbSub === 'pr' && (verb === 'create' || verb === 'new') && toFreeBase(words, st))) return worse(out, ask('cannot read this text to check its links and @mentions — confirm it'));
     if (t && hasMention(body.text) && outsideHours(t.mentionHours, now)) return deny('@mentions only Mon–Fri 09:00–18:00 — post it in the morning');
   }
   return out;
@@ -2381,17 +2503,17 @@ function ghRule(args, dyn, c, st) {
 
 /** `gh pr merge [<pr>]`: by the PR's base, which gh is asked for. */
 function prMerge(words, repo, st) {
-  const { t, cfg, has: hasItem } = st;
+  const { t, cfg } = st;
   if (!t) return deny('this session is not one of today\'s Auto tickets');
   const w = words.map((o) => o.x);
   if (w.includes('--admin')) return deny('no admin merge');
-  if (w.some((x) => /^(-d|--delete-branch)(=|$)/.test(x) && x !== '--delete-branch=false')) return deny('no deleting branches in Auto (gh pr merge --delete-branch)');
+  const dropsHead = w.some((x) => /^(-d|--delete-branch)(=|$)/.test(x) && x !== '--delete-branch=false');
   let sel = null;
   for (let j = 0; j < words.length; j++) {
     const x = words[j].x;
     if (/^(-t|--subject|-b|--body|-F|--body-file|-A|--author-email|--match-head-commit)$/.test(x)) { j++; continue; }
     if (x.startsWith('-')) continue;
-    if (words[j].dyn) return ask('cannot read which PR this merges — confirm it');
+    if (words[j].dyn || (words[j].filled && !repo)) return redo('cannot read which PR this merges', 'write the PR number itself instead of a variable');
     sel = x;
     break;
   }
@@ -2399,29 +2521,35 @@ function prMerge(words, repo, st) {
   const base = r.ok ? r.out.trim() : '';
   if (!base || /\s/.test(base)) return ask('cannot tell which branch this PR merges into — confirm it');
   if (lc(base) === lc(cfg.release)) return deny(`merging into ${cfg.release} is never done in Auto`);
-  if (cfg.stgBranch && lc(base) === lc(cfg.stgBranch)) {
-    if (!hasItem('stgMerge')) return deny(`merging into ${cfg.stgBranch} is not ticked in the Auto checklist`);
-  } else if (lc(base) === lc(cfg.first)) {
-    if (!hasItem('devDeploy')) return ask(`merging into ${cfg.first} is not ticked in the Auto checklist`);
-  } else return ask(`merging into ${base} needs your OK`);
-  if (t.round) return ask(`round ${t.round.n}: confirm this merge`);
+  if (lc(base) !== lc(cfg.first) && !(cfg.stgBranch && lc(base) === lc(cfg.stgBranch))) return ask(`merging into ${base} needs your OK`);
+  if (dropsHead) {
+    const h = st.gh(st.cwd, ['pr', 'view', ...(sel ? [sel] : []), ...(repo ? ['-R', repo] : []), '--json', 'headRefName', '--jq', '.headRefName']);
+    if (!h.ok || !sideCopy(h.out.trim(), st)) return redo('--delete-branch would delete the ticket\'s work branch', 'leave it out');
+  }
   return null;
 }
 
-/** A PR base: the release / STG branch needs its checklist item. */
+/** `gh pr create --base <first / STG branch>`: nothing there needs the release branch's care. */
+function toFreeBase(words, st) {
+  const j = words.findIndex((o) => o.x === '--base' || o.x === '-B');
+  const at = words.find((o) => o.x.startsWith('--base='));
+  const b = j >= 0 && words[j + 1] && !words[j + 1].dyn ? words[j + 1].x : at && !at.dyn ? at.x.slice(7) : null;
+  return !!b && [st.cfg.first, st.cfg.stgBranch].some((x) => x && lc(x) === lc(b));
+}
+
+/** A PR base: the release branch needs its checklist item. */
 function baseRule(b, st) {
   const { cfg, has: hasItem } = st;
   if (lc(b) === lc(cfg.release) && !hasItem('prOpen')) return ask(`a PR to ${cfg.release} is not ticked in the Auto checklist`);
-  if (cfg.stgBranch && lc(b) === lc(cfg.stgBranch) && !hasItem('stgPr')) return ask(`a PR to ${cfg.stgBranch} is not ticked in the Auto checklist`);
   return null;
 }
 
-/** `gh pr create` / `edit`: a PR to the release / STG branch needs its item. */
+/** `gh pr create` / `edit`: a PR to the release branch needs its item. */
 function prBase(words, verb, st) {
   let base = null;
   for (let j = 0; j < words.length; j++) {
     const x = words[j].x;
-    if (x === '--base' || x === '-B') { if (words[j + 1] && words[j + 1].dyn) return ask('cannot read the PR\'s base — confirm it'); base = (words[j + 1] && words[j + 1].x) || null; j++; continue; }
+    if (x === '--base' || x === '-B') { if (words[j + 1] && words[j + 1].dyn) return redo('cannot read the PR\'s base', 'write the base branch itself'); base = (words[j + 1] && words[j + 1].x) || null; j++; continue; }
     if (x.startsWith('--base=')) base = x.slice(7);
     else if (/^-B./.test(x)) base = x.slice(2);
   }
@@ -2526,10 +2654,15 @@ function apiRule(words, st) {
     if (x === '--input') { input = true; j++; continue; }
     if (/^(-H|--header|-q|--jq|-t|--template|--hostname|-p|--preview|--cache)$/.test(x)) { j++; continue; }
     if (x.startsWith('-')) continue;
-    if (!pathW) pathW = { x, dyn };
+    if (!pathW) pathW = { x, dyn, quoted: words[j].quoted };
   }
   if (!pathW) return null;
-  if (pathW.dyn) return ask('cannot read which API this calls — confirm it');
+  if (pathW.dyn) {
+    // a read changes nothing, wherever it goes; unquoted, the unknown part could add options
+    const reads = (!method || method === 'get' || method === 'head') && !fields.length && !input;
+    if (reads && /^\/?(repos|user|users|orgs|search|rate_limit)\b/.test(pathW.x)) return pathW.quoted ? null : redo('cannot read which API this calls', 'put its path in double quotes');
+    return redo('cannot read which API this changes', 'write its path out instead of variables');
+  }
   const p = lc(pathW.x).replace(/^https?:\/\/[^/]+/, '').replace(/^\/+/, '/').replace(/^(?!\/)/, '/').split('?')[0];
   if (!method) method = fields.length || input ? 'post' : 'get';
   if (p === '/graphql') {
@@ -2594,7 +2727,7 @@ function httpRule1(name, args, st) {
       continue;
     }
     if (/^(-K|--config)(=|$)/.test(x) || /^-K./.test(x)) return ask('a curl config file can send anything — confirm it');
-    if (/^(-d|--data|--data-\w+|--json|-F|--form|--form-string|-T|--upload-file|--post-data|--post-file|--body-data|--body-file)(=|$)/i.test(x) || /^-[dFT]./.test(x)) sends = true;
+    if (/^(-d|--data|--data-\w+|--json|-F|--form|--form-string|-T|--upload-file|--post-data|--post-file|--body-data|--body-file)(=|$)/.test(x) || /^-[dFT]./.test(x)) sends = true;
     if (/^(-X|--request|--method)$/i.test(x) && !/^(get|head|options)$/i.test(args[i + 1] || '')) sends = true;
     if (/^-X./.test(x) && !/^-X=?(get|head|options)$/i.test(x)) sends = true;
     if (/^--(request|method)=/i.test(x) && !/=(get|head|options)$/i.test(x)) sends = true;

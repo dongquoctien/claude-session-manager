@@ -32,7 +32,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { configDir } from './paths.js';
+import { configDir, projectsDir } from './paths.js';
 
 /**
  * The checklist, in the order of the work. `on` = ticked in Recommended.
@@ -386,6 +386,57 @@ export function lastResult(list, key, sinceMs = 0, phases = null) {
     if (!best || r.at >= best.at) best = r;
   }
   return best;
+}
+
+const BG_TAIL = 8 * 1024 * 1024;
+const BG_MAX_MS = 60 * 60_000;
+/** @type {Map<string, { stamp: string, ids: Map<string, number> }>} */
+const bgCache = new Map();
+
+/**
+ * The background work a transcript started and has not heard back from: id →
+ * when it started. A turn that ends on one (a deploy watched, a sub-agent) is
+ * not over: Claude Code wakes the session when it finishes.
+ * @param {string} text  JSONL
+ */
+export function backgroundOf(text) {
+  const open = new Map();
+  for (const l of String(text).split('\n')) {
+    if (l.includes('"backgroundTaskId"') || l.includes('"isAsync"')) {
+      let j = null;
+      try { j = JSON.parse(l); } catch { /* cut off by the tail */ }
+      const r = j && j.type === 'user' ? j.toolUseResult : null;
+      const id = r && typeof r === 'object' ? r.backgroundTaskId || (r.isAsync === true ? r.agentId : null) : null;
+      const at = j ? Date.parse(j.timestamp) : NaN;
+      if (typeof id === 'string' && Number.isFinite(at)) { open.set(id, at); continue; }
+    }
+    if (open.size && l.includes('<task-id>')) for (const m of l.matchAll(/<task-id>([\w-]+)<\/task-id>/g)) open.delete(m[1]);
+  }
+  return open;
+}
+
+/** Is a session waiting for background work of its own, started after `sinceMs` and at most an hour ago? */
+export function waitsForBackground(sessionId, sinceMs, now = Date.now()) {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId || '')) return false;
+  let fd = null;
+  try {
+    const root = projectsDir();
+    const file = fs.readdirSync(root).map((d) => path.join(root, d, `${sessionId}.jsonl`)).find((f) => fs.existsSync(f));
+    if (!file) return false;
+    const s = fs.statSync(file);
+    const stamp = `${file}|${s.size}|${s.mtimeMs}`;
+    let c = bgCache.get(sessionId);
+    if (!c || c.stamp !== stamp) {
+      const len = Math.min(s.size, BG_TAIL);
+      const buf = Buffer.alloc(len);
+      fd = fs.openSync(file, 'r');
+      fs.readSync(fd, buf, 0, len, s.size - len);
+      c = { stamp, ids: backgroundOf(buf.toString('utf8')) };
+      if (bgCache.size > 50) bgCache.clear();
+      bgCache.set(sessionId, c);
+    }
+    return [...c.ids.values()].some((at) => at >= sinceMs && now - at < BG_MAX_MS);
+  } catch { return false; } finally { if (fd != null) try { fs.closeSync(fd); } catch { /* closed */ } }
 }
 
 const LOG_DAYS = 60;

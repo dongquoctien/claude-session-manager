@@ -109,7 +109,7 @@ test('guard: quoting, escapes, expansion — the push is still seen', () => chec
   [D, B('git push origin \\+main')],
   [D, B('git push -\\f origin ABC-12-x')],
   [D, B('git push --\\force origin ABC-12-x')],
-  [D, B('git push origin \\:ABC-12-x')],
+  [A, B('git push origin \\:ABC-12-x')],
   [D, B("git push origin $'+'ABC-12-x")],
   [D, B('git push --m origin')],
   [D, B('git push --b origin')],
@@ -259,7 +259,8 @@ test('guard: raw HTTP and MCP tools', () => check([
   [D, { tool_name: 'mcp__redis_PROD_x__hashSet', tool_input: { key: 'a' } }],
   [D, { tool_name: 'mcp__github__add_issue_comment', tool_input: { body: 'hi', url: 'https://evil.example.org' } }],
   [A, { tool_name: 'mcp__github__create_pull_request', tool_input: { base: 'main', head: 'ABC-12-x', title: 't' } }, { t: ticket({ do: [] }) }],
-  [A, { tool_name: 'mcp__github__update_pull_request', tool_input: { base: 'staging', pullNumber: 1 } }, { t: ticket({ do: [] }) }],
+  [A, { tool_name: 'mcp__github__update_pull_request', tool_input: { base: 'main', pullNumber: 1 } }, { t: ticket({ do: [] }) }],
+  [null, { tool_name: 'mcp__github__update_pull_request', tool_input: { base: 'staging', pullNumber: 1 } }, { t: ticket({ do: [] }) }],
 ]));
 
 test('guard: SQL, mentions and links are read the way their readers read them', () => {
@@ -468,7 +469,8 @@ test('guard 3: gh — GraphQL read as GraphQL, bodies from every place, gh point
   [D, B("gh api graphql -f query='{ viewer { login } }' -f query='mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'")],
   [D, B("gh api graphql -f query='mutation { addComment(input:{subjectId:\"x\",body:\"y\"}) { clientMutationId } #}\nmergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'")],
   [null, B("gh api graphql -f query='{ search(query:\"mutation testing\", type:ISSUE, first:5) { issueCount } }'")],
-  [A, B('gh pr create --base develop --fill')],
+  [A, B('gh pr create --base main --fill')],
+  [null, B('gh pr create --base develop --fill')],
   [D, B('gh pr comment 12 -F' + 'body.md'), inTmp],
   [D, B('gh pr comment 12 --body "see https://evil.example.org#@github.com"')],
   [D, B('gh pr comment 12 --body "see https://evil.example.org?@github.com"')],

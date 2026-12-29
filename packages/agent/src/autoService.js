@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import {
   readDay, updateDay, ticketDoc, writeTicket, removeTicket, stepCommand, autoName, autoDir, readResults, lastResult,
   AUTO_MAX_TICKETS, AUTO_MODES, AUTO_MIN_VERSION, AUTO_IDS, claudeStatus, liveSessionMap, launchEnv, findWindowsTerminal, wtEscape,
-  writeLocked, removeLocked, ticketFile, hookArgs, localDay, presetOf, appendLog, readLog,
+  writeLocked, removeLocked, ticketFile, hookArgs, localDay, presetOf, appendLog, readLog, waitsForBackground,
 } from '@csm/core';
 
 const GUARD_SRC = fileURLToPath(new URL('../../core/src/autoGuard.js', import.meta.url));
@@ -340,7 +340,13 @@ export function createAutoService(deps) {
     if (res && res.outcome === 'failed') return { ...base, state: 'failed' };
     if (res && res.outcome === 'stopped') return { ...base, state: 'stopped' };
     // the run ended on something outside it (a held @mention, a reviewer, an STG build)
-    if (res && res.outcome === 'waiting') return { ...base, state: 'paused' };
+    // — but once DEV has passed, the first branch is free: what is left (STG, QA,
+    // a review) is what watching is for. Paused, it held the lane all day and no
+    // ticket got its QA / review rounds.
+    if (res && res.outcome === 'waiting') {
+      const dev = t.step === 'implement' ? lastResult(results, t.key, since, ['verify']) : null;
+      return { ...base, state: dev && dev.outcome === 'done' ? 'watching' : 'paused' };
+    }
     // The turn is over (not busy, not waiting) and the last line says done.
     if (res && res.outcome === 'done') {
       if (t.step === 'investigate') return { ...base, state: 'planned' };
@@ -349,6 +355,8 @@ export function createAutoService(deps) {
     }
     // No result yet: still starting, or the turn ended on a question typed as text.
     if (!l && t.sentAt && now() - Date.parse(t.sentAt) < 60_000) return { ...base, state: 'working' };
+    // Its turn ended on work of its own still running (a deploy it watches): it goes on by itself.
+    if (l && waitsForBackground(t.sessionId, since, now())) return { ...base, state: 'working', background: true };
     return { ...base, state: l ? 'idle' : 'ended' };
   }
 
@@ -379,7 +387,7 @@ export function createAutoService(deps) {
       const st = stateOf(t, liveMap, results);
       const issue = deps.taskService.issueOf ? deps.taskService.issueOf(t.key) : null;
       return {
-        key: t.key, mode: t.mode, step: t.step, state: st.state, live: st.live,
+        key: t.key, mode: t.mode, step: t.step, state: st.state, background: !!st.background, live: st.live,
         result: st.result ? { phase: st.result.phase, outcome: st.result.outcome, at: st.result.at, note: st.result.note } : null,
         summary: issue ? issue.summary : null, status: issue ? issue.status : null,
         sessionId: t.sessionId, rounds: t.rounds, note: t.note, sentAt: t.sentAt,
@@ -790,7 +798,7 @@ export function createAutoService(deps) {
       for (const { t, st } of list) {
         const since = st.live && st.live.since ? Number(st.live.since) : (t.sentAt ? Date.parse(t.sentAt) : 0);
         const what = st.state === 'idle' && now() - since > IDLE_TELL_MS ? 'idle'
-          : st.state === 'ended' ? 'ended' : st.state === 'failed' ? 'failed' : st.state === 'paused' ? 'paused' : null;
+          : st.state === 'ended' ? 'ended' : st.state === 'failed' ? 'failed' : st.state === 'paused' || (st.state === 'watching' && st.result && st.result.outcome === 'waiting') ? 'paused' : null;
         if (!what || !t.sentAt) continue;
         const mark = `${what}:${t.sentAt}`;
         if ((t.told || []).includes(mark)) continue;
@@ -800,7 +808,7 @@ export function createAutoService(deps) {
           await tab(t.key, { quiet: true });
           tell(t.key, 'waiting', `${t.key} stopped without saying it is done — it may be asking you something in its tab`);
         } else if (what === 'paused') {
-          tell(t.key, 'waiting', `${t.key} paused: ${(st.result && st.result.note) || 'it waits for something outside it'}`);
+          tell(t.key, 'waiting', `${t.key} ${st.state === 'watching' ? 'passed on DEV; the rest waits' : 'paused'}: ${(st.result && st.result.note) || 'it waits for something outside it'}`);
         } else if (what === 'ended') {
           tell(t.key, 'failed', `${t.key}: its session ended without a result — Start sends that step again`);
         } else {
