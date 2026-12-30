@@ -28,6 +28,8 @@ packages/
                          read without Excel: xlsx.js),
                          deploys per environment (deploys.js, envCommits.js),
                          can a PR be posted (prGates.js),
+                         review posts in the team chat (teamChat.js),
+                         which conversation sent one (chatSends.js),
                          "From Jira" queue
                          (queue.js), Today's plan (plan.js),
                          terminal colours (terminalTheme.js),
@@ -50,6 +52,8 @@ packages/
                          staging.js = staging sheet chip, popup, dialogs;
                          deploys.js = deploy details popup, filter;
                          batch.js = Select tasks: post PRs, ask QA, merge;
+                         posts.js = review posts in a PR's details, the
+                         Review post filter;
                          progress.js = a task's progress bar, the line
                          under it, its popup;
                          cardView.js = Task settings › Cards (parts of a card shown);
@@ -474,10 +478,16 @@ built here (`commentUrl`: saved site + checked key + digits) and a toast
 button opens only `https://<host>/browse/<KEY>[?focusedCommentId=<n>]`
 (`isJiraUrl`). Fix / Reply are command **references** (`{kind: 'rule',
 id: 'qaFix' | 'qaReply', key}`) built from `settings.comments`.
+Team chat: `chatGet` sends only `read` and `thread`, only to the **saved**
+https origin, no redirects; its token is read from the chat tool's own file
+each time and never reaches the page, a log, an error, an export or a file
+of csm's. `/api/chat/test` takes room names only (≤ 5); a settings file or
+pack never changes the chat address.
 `/api/claude` takes nothing (`?fresh=1` only re-checks): state, version,
 plan; never the e-mail or org of `claude auth status`.
 Auto: `/api/auto/*` (`edit`, `start`, `stop`, `done`, `skip`, `tab`, `log`) take ticket **keys** only (checked against the
-project keys), a mode (`auto` | `approve`) and the day switch; the
+project keys), a mode (`auto` | `approve`) and the day switch; `answer` also
+takes option numbers or the user's own words, kept as data; the
 command is always built from the settings (`stepCommand`: the task /
 Fix / PR feedback command + ` --auto [--phase=…]`). claude runs as
 `claude --bg --permission-mode auto --settings <csm-auto/auto.json>`
@@ -1302,6 +1312,39 @@ for all the ticked tasks**, not one conversation each:
   (`buildBatchCommand`). Runs in a new conversation, or the one the last
   batch of that kind ran in (`batchRun`).
 
+## Review posts in the team chat (`core/teamChat.js`, `core/chatSends.js`, `agent/src/chatService.js`, `ui/public/posts.js`)
+
+Was a release PR posted for review, in which thread, by which conversation?
+The review log only knew what the post command wrote. Task settings › GitHub
+› Team chat: an address + up to 5 rooms; either empty = off, and everything
+is as before. Read only. Verified on 24 real posts of ten days:
+- **API:** the chat's own CLI talks to `POST <site>/open-api/cli`
+  `{command, payload}`, Bearer token; `{code: 200, response}`. `read` = the
+  last ≤ 200 messages of a room, `thread` = one thread; neither marks as
+  read. The token = the CLI's own file (`TC_CLI_TOKEN_FILE`, else
+  `~/.config/<tool>/token` starting with `tcpat_`).
+- **A post** = a message of the user's (`mine`) with GitHub PR links. Threads
+  read: those in the last 200 messages with replies + known ones posted in
+  within 14 days. What a read covers replaces what was kept (a deleted post
+  goes); what it can't see stays (90 days). First read 5.8s, then 1.3s.
+- **Kept** in `csm-chat-posts.json`: PR, keys, time, message ids, the
+  thread's first line; no other text of other people.
+- **Who sent it:** the CLI prints no usable message id, so by time: the
+  transcript's send command (tool_use → tool_result) that was running when
+  the post was made; two at once → the one naming the ticket, then the
+  nearest. 24 of 24 found. Transcripts are searched as bytes (one is > 512MB)
+  and only from where the last pass stopped. Not in branchHistory's cache.
+- **`asks`** of a PR = its posts + the log's lines with no post within 10 min
+  (`mergeAsks`). A failed read keeps the last posts, and "not posted" is only
+  said after a read that worked (`chat.ok`); else the old wording.
+- **`t.post`** (`postState`): over the open release PRs without a
+  `skipPrLabels` label (those are left out of all of this, the user's call).
+  One PR out of draft not posted → `none` ("1 of 2 PRs posted").
+- **Shown:** the card's line ("Posted in Deploy 31/12 · …", "Not posted in X
+  yet" + **Post PR**), a row per post in the PR details (Open thread, the
+  conversation), Filters › **Review post** (per thread too; counts tasks).
+- Tests fake it (`chatDeps`: get, loadToken, readSends).
+
 ## Terminal colours (`core/terminalTheme.js`)
 
 - **CSM Dark / CSM Light** (csm's palette) go to Windows Terminal as a
@@ -1588,6 +1631,39 @@ leaves out. Off by default (no tickets); a new computer starts at
   the guard. The auto-mode classifier is gone then, so the guard also looks
   at `Monitor` (a shell command), `WebFetch` (csm's agent) and
   `RemoteTrigger` (ask).
+- **The checklist: Do it / Ask me / Skip** (`AUTO_GROUPS`, 21 things; `noSkip` /
+  `noDo` where a choice makes no sense). One thing may stand for several ids of
+  the ticket file (`gives`): the skills and the guard keep reading the old ids,
+  `do` / `ask` / `skip` lists (`splitItems`). The ticks of ≤ 0.12 are read
+  (`normalizeItems`); that version's staging sheet tick did nothing, so it comes
+  back as Ask me. Presets: Careful, Up to DEV, Hands-off (all but `PEOPLE`:
+  a comment naming somebody, a login, STG deploy, asking QA, draft off, sending
+  a round). `auto.command` = a command of its own for the first two steps.
+- **Set aside** (`auto.unsure: 'aside'`): a skill's question is a result line
+  (`outcome: 'question'`, `questions: [{q, item?, options: [{label, note?,
+  go?}]}]`), not a stopped terminal. State `asks`, lane `aside`: it holds neither
+  lane. The popup (`openAnswers`) shows all tickets' questions, first option
+  picked; `/api/auto/answer` takes option numbers or ≤ 500 characters of the
+  user's own words, checked against the line last read (`at`). Answers go into
+  the ticket file (`answers`), **never into a command**; the same phase is sent
+  again, before the others (`answered`), a round as the same round. An option
+  with `go` puts its `item` into `do` for that phase only (`grants`), so the
+  guard does not ask a second time. A login is still asked in the terminal: the
+  browser closes when its session is stopped.
+- `chosen` / `left` of a result line = what Claude decided by itself and what was
+  left out, on top of the ticket's log.
+- **Staging sheet: Do it** (`sheetStep`): after the DEV result csm does what the
+  sheet's own step asks, through the same checks as the dialogs. A row QA failed
+  goes back to In Batch only after a round that was sent while it said failed
+  (`round.failed`) is done; each once per step sent; a refusal is told.
+- **"It still asks me"** (30/12, two real tickets): every stop was the
+  *skill's* question, none a permission prompt: "understood right?"
+  (`skipConfirm` unticked) and scope / fix choices that already had a
+  recommended option. Now `decide` = take the recommended choice and write
+  it in the plan, the **Hands-off** preset (`full`) = everything but what
+  reaches other people (STG deploy, ask QA, draft off) + bypass, and the tab
+  names what **still asks**. A question is told 20s after it stands (it took
+  up to 15 min: the tab opened with the step counted as told).
 - **A skill's own files:** the guard refused `sed -n … SKILL.md` and
   `python ~/.claude/skills/x/a.py` as "changing" them, in every real run.
   Now a `sed` / `awk` that only prints (`onlyPrints`) and running a skill's
@@ -1656,6 +1732,9 @@ leaves out. Off by default (no tickets); a new computer starts at
   `waiting` / `permission prompt` (verified) — csm then opens its tab
   (`wt -w csm-auto new-tab … claude attach <id8>`, once per 15 min) and
   tells (activity kind `auto`). Needs `node` on PATH (NO_NODE otherwise).
+  - Something set to **Skip** is refused, not asked (`notDo`). A post that
+    @mentions somebody asks unless `mention` / `askQa` is in `do` or it is a
+    round (`mentionRule`); `roundSend` in `do` lifts the push lock of rounds.
   - **Only the release branch is strict** (the user's call: "DEV, STG need
     no strict rules, only master does"). Free, ticked or not: push / merge /
     PR / deploy into the first and the staging branch, deleting the ticket's
@@ -1664,7 +1743,8 @@ leaves out. Off by default (no tickets); a new computer starts at
     hand-typed push on both tickets of the first real day). The checklist's
     STG items still make the *skill* ask. Moving a ticket stays a checklist
     item.
-  - **Unreadable is not refused for good** (`redo`): a branch, workflow or
+  - **Unreadable is not refused for good** (`redo`; also a detached HEAD, a
+    script the same line writes, a text it can't check): a branch, workflow or
     API path in a variable, a bare `--force` → deny with how to write it,
     so claude rewrites it and nobody is asked. 27 of the first day's 57
     stops were "cannot read". A variable set exactly once by a plain

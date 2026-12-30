@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import {
   readDay, updateDay, ticketDoc, writeTicket, removeTicket, stepCommand, autoName, autoDir, readResults, lastResult,
-  AUTO_MAX_TICKETS, AUTO_MODES, AUTO_MIN_VERSION, AUTO_IDS, claudeStatus, liveSessionMap, launchEnv, findWindowsTerminal, wtEscape,
+  AUTO_MAX_TICKETS, AUTO_MODES, AUTO_MIN_VERSION, AUTO_IDS, AUTO_ITEMS, splitItems, plainText, claudeStatus, liveSessionMap, launchEnv, findWindowsTerminal, wtEscape,
   writeLocked, removeLocked, ticketFile, hookArgs, localDay, presetOf, appendLog, readLog, waitsForBackground,
 } from '@csm/core';
 
@@ -34,6 +34,8 @@ const GUARD_SRC = fileURLToPath(new URL('../../core/src/autoGuard.js', import.me
 export const AUTO_WINDOW = 'csm-auto';
 const USED_MS = 10 * 60_000;
 const TAB_AGAIN_MS = 15 * 60_000;
+/** A question is told once it stands this long: not to somebody answering it in the tab. */
+const WAIT_TELL_MS = 20_000;
 const TICK_MS = 15_000;
 const IDLE_TELL_MS = 90_000;
 const LOCK_STALE_MS = 60_000;
@@ -292,7 +294,7 @@ export function createAutoService(deps) {
       let j = null;
       try { j = JSON.parse(fs.readFileSync(ticketFile(t.key), 'utf8')); } catch { return `tickets/${t.key}.json`; }
       // what csm wrote, or what the settings allow now (another csm may have written it)
-      const may = new Set([...(docs.get(t.key) || []), ...(t.mode === 'auto' ? AUTO_IDS.filter((id) => settings.auto.items[id]) : [])]);
+      const may = new Set([...(docs.get(t.key) || []), ...splitItems(settings.auto.items, t.mode).do]);
       if (!j || j.key !== t.key || !Array.isArray(j.do) || j.do.some((id) => !may.has(id))) return `tickets/${t.key}.json`;
     }
     return null;
@@ -315,7 +317,8 @@ export function createAutoService(deps) {
   const docs = new Map();
 
   async function writeDoc(t, settings, phase, round, launching = null) {
-    const doc = ticketDoc({ key: t.key, mode: t.mode, phase, round: round || null, auto: settings.auto, scope: scopeOf(t.key), sessions: t.sessions || [], launching });
+    const doc = ticketDoc({ key: t.key, mode: t.mode, phase, round: round || null, auto: settings.auto, scope: scopeOf(t.key), sessions: t.sessions || [], launching,
+      answers: t.answers || [], grants: (t.grants || []).filter((g) => g.phase === phase).map((g) => g.id) });
     await writeTicket(t.key, doc);
     docs.set(t.key, doc.do);
   }
@@ -337,6 +340,8 @@ export function createAutoService(deps) {
     if (l && l.status === 'waiting') return { ...base, state: 'waiting' };
     if (l && l.status === 'busy') return { ...base, state: 'working' };
     if (t.marked && t.marked === t.sentAt) return { ...base, state: 'watching' }; // the user finished it
+    // Its questions are in csm: no lane waits for them.
+    if (res && res.outcome === 'question') return { ...base, state: 'asks' };
     if (res && res.outcome === 'failed') return { ...base, state: 'failed' };
     if (res && res.outcome === 'stopped') return { ...base, state: 'stopped' };
     // the run ended on something outside it (a held @mention, a reviewer, an STG build)
@@ -367,10 +372,11 @@ export function createAutoService(deps) {
     || devStopped(t, st);
   const devStopped = (t, st) => t.step === 'implement' && ['failed', 'ended', 'stopped'].includes(st.state) && !(t.skipped && t.skipped === t.sentAt);
 
-  /** Where the page shows a ticket: dev | prep | queue | watch | done | stopped. */
+  /** Where the page shows a ticket: dev | prep | queue | aside | watch | done | stopped. */
   function laneOf(t, st) {
     if (st.state === 'queued' || st.state === 'planned') return 'queue';
     if (st.state === 'watching') return 'watch';
+    if (st.state === 'asks') return 'aside';
     if (t.step === 'stopped') return t.sessionId && !t.stoppedFrom ? 'done' : 'stopped';
     if (t.step === 'investigate') return 'prep';
     return inDevLane(t, st) ? 'dev' : 'stopped';
@@ -392,6 +398,8 @@ export function createAutoService(deps) {
         summary: issue ? issue.summary : null, status: issue ? issue.status : null,
         sessionId: t.sessionId, rounds: t.rounds, note: t.note, sentAt: t.sentAt,
         start: startPhase(t, st.state),
+        questions: st.state === 'asks' ? st.result.questions : [],
+        chosen: (st.result && st.result.chosen.length) || 0,
         lane: laneOf(t, st),
         next: t.next,
         // on the list since an earlier day
@@ -407,7 +415,7 @@ export function createAutoService(deps) {
       tickets,
       devLane: devLane ? devLane.key : null,
       claude: { state: cs.state, version: cs.version, auto: cs.features.auto, shim: cs.shim },
-      ready: !!settings.taskCommand,
+      ready: !!(settings.auto.command || settings.taskCommand),
       count: { done: todays.filter((x) => ['watch', 'done'].includes(x.lane)).length, all: todays.length },
       // Conversations a later step went on from: every step is a new one that
       // starts as a copy, so these are only its earlier part.
@@ -415,7 +423,7 @@ export function createAutoService(deps) {
       watching: tickets.filter((x) => x.lane === 'watch').length,
       checklist: {
         preset: presetOf(settings.auto.items),
-        ticked: AUTO_IDS.filter((id) => settings.auto.items[id]).length,
+        ask: AUTO_ITEMS.filter((i) => settings.auto.items[i.id] === 'ask').map((i) => i.label),
         total: AUTO_IDS.length,
       },
       bypass: !!settings.auto.bypass,
@@ -438,6 +446,8 @@ export function createAutoService(deps) {
 
   /** Earlier sessions stopped again, by id (at most twice each: one the user keeps opening stays). */
   const reaped = new Map();
+  /** Ticket → the start of the wait that was told last. */
+  const waitTold = new Map();
   /**
    * An earlier step's session that runs again: Claude's own agent view
    * (`←` in a tab) starts a stopped one it shows. Two open sessions for one
@@ -591,8 +601,11 @@ export function createAutoService(deps) {
       await updateDay((d) => {
         const x = d.tickets.find((y) => y.key === key);
         if (!x) return;
-        Object.assign(x, { step: phase, sessionId: id, sessions, cwd, sentAt, note: null, stoppedFrom: null, next: null, marked: null });
-        if (o.round) {
+        Object.assign(x, { step: phase, sessionId: id, sessions, cwd, sentAt, note: null, stoppedFrom: null, next: null, marked: null, answered: false });
+        // a yes counts for the step it was given in
+        x.grants = (x.grants || []).filter((g) => g.phase === phase);
+        x.round = o.round ? { n: o.round.n, from: o.round.from, comments: o.round.comments || [], failed: !!o.round.failed } : null;
+        if (o.round && !o.round.again) {
           x.rounds = (x.rounds || 0) + 1;
           const sigs = [...(o.round.sigs || []), ...(o.round.sig ? [o.round.sig] : [])];
           if (sigs.length) x.sigs = [...new Set([...(x.sigs || []), ...sigs])].slice(-20);
@@ -662,7 +675,7 @@ export function createAutoService(deps) {
     const from = now() - 60 * 86_400_000;
     const rows = [
       ...readLog(now()),
-      ...readResults().filter((r) => r.at >= from).map((r) => ({ at: r.at, key: r.key, what: 'result', phase: r.phase, round: r.card ? r.card.round : null, outcome: r.outcome, card: r.card ? r.card.decision : null, text: r.note })),
+      ...readResults().filter((r) => r.at >= from).map((r) => ({ at: r.at, key: r.key, what: 'result', phase: r.phase, round: r.card ? r.card.round : null, outcome: r.outcome, card: r.card ? r.card.decision : null, text: r.note, chosen: r.chosen, left: r.left.map((id) => (AUTO_ITEMS.find((i) => i.id === id || (i.gives || []).includes(id)) || { label: id }).label).filter((l, i, all) => all.indexOf(l) === i) })),
     ].filter((e) => !key || e.key === key).sort((a, b) => a.at - b.at);
     return rows.slice(key ? -200 : -2000).map((e) => ({ ...e, day: localDay(e.at) }));
   }
@@ -715,6 +728,73 @@ export function createAutoService(deps) {
     return send(key, phase, { by: 'user', round: await roundNow(key, phase) });
   }
 
+  /**
+   * The user's answers to the questions tickets were set aside with. Every
+   * question of a ticket is answered, or that ticket is refused. The answers go
+   * into its ticket file (never into a command) and its step is queued again,
+   * before the tickets that wait for a first turn.
+   * @param {{ key: string, at: number, picks: { option?: number, text?: string }[] }[]} list
+   */
+  async function answer(list) {
+    const results = readResults();
+    const liveMap = live();
+    const todo = [];
+    for (const a of list) {
+      const t = readDay().tickets.find((x) => x.key === a.key);
+      const st = t ? stateOf(t, liveMap, results) : null;
+      if (!st || st.state !== 'asks' || st.result.at !== a.at) return { error: `${a.key}: its questions changed since they were shown. Look again.`, status: 409 };
+      const qs = st.result.questions;
+      const got = qs.map((q, i) => {
+        const p = (Array.isArray(a.picks) ? a.picks[i] : null) || {};
+        const text = plainText(p.text, 500);
+        if (text) return { q: q.q, a: text, item: null };
+        const o = Number.isInteger(p.option) ? q.options[p.option] : null;
+        return o ? { q: q.q, a: o.label, item: o.go ? q.item : null } : null;
+      });
+      if (got.some((x) => !x)) return { error: `${a.key}: answer all ${qs.length} of its questions.`, status: 400 };
+      todo.push({ key: a.key, phase: t.step, sentAt: t.sentAt, got });
+    }
+    if (!todo.length) return { error: 'Nothing answered.', status: 400 };
+    const at = new Date(now()).toISOString();
+    await updateDay((d) => {
+      for (const x of todo) {
+        const t = d.tickets.find((y) => y.key === x.key);
+        if (!t || t.sentAt !== x.sentAt || t.step !== x.phase) continue;
+        Object.assign(t, {
+          step: 'queued', next: x.phase === 'investigate' ? null : x.phase, answered: true, note: null,
+          answers: [...(t.answers || []), ...x.got.map((g) => ({ q: g.q, a: g.a, phase: x.phase, at }))].slice(-20),
+          grants: [...(t.grants || []), ...x.got.filter((g) => g.item).map((g) => ({ id: g.item, phase: x.phase }))],
+        });
+      }
+    });
+    for (const x of todo) log(x.key, 'answered', { phase: x.phase, text: x.got.map((g) => g.a).join(' · ').slice(0, 200) });
+    return { ok: true, keys: todo.map((x) => x.key) };
+  }
+
+  /**
+   * csm's own part of the checklist: the staging sheet. Once the DEV result is
+   * in, the rows its step asks for are added; a row QA failed goes back to In
+   * Batch only after the round for that failure was finished. Each once.
+   */
+  async function sheetStep(t, st, task) {
+    const step = task && task.staging && task.staging.step;
+    if (!step || !deps.sheet) return;
+    const add = step.id === 'stgAdd';
+    const back = step.id === 'stgFailed' && t.step === 'qa' && t.round && t.round.failed && st.result && st.result.phase === 'qa' && st.result.outcome === 'done';
+    if (!add && !back) return;
+    const mark = `sheet:${step.id}:${t.sentAt}`;
+    if ((t.told || []).includes(mark)) return;
+    await updateDay((d) => { const x = d.tickets.find((y) => y.key === t.key); if (x) x.told = [...(x.told || []), mark].slice(-10); });
+    // In the background: a write and its check take up to a minute.
+    deps.sheet(task.key, step.id).then((r) => {
+      if (r && r.what) log(t.key, 'sheet', { text: r.what });
+    }).catch((e) => {
+      const why = String((e && e.message) || e).slice(0, 160);
+      log(t.key, 'sheet', { text: `not written: ${why}` });
+      tell(t.key, 'failed', `${t.key}: the staging sheet was not changed: ${why}`);
+    });
+  }
+
   /** The round of a QA / review step the user asked for (undefined for the other steps). */
   async function roundNow(key, phase) {
     if (phase !== 'qa' && phase !== 'review') return undefined;
@@ -723,7 +803,7 @@ export function createAutoService(deps) {
     const task = taskOf(data, key);
     const sigs = task ? signatures(t, task) : [];
     const r = task ? roundFor(t, task) : null;
-    return { n: (t.rounds || 0) + 1, from: phase, comments: r && r.comments ? r.comments : [], sig: null, sigs };
+    return { n: (t.rounds || 0) + 1, from: phase, comments: r && r.comments ? r.comments : [], sig: null, sigs, failed: sheetFailed(task) };
   }
 
   function tell(key, what, text) {
@@ -787,8 +867,13 @@ export function createAutoService(deps) {
       for (const { t, st } of list) {
         if (st.state !== 'waiting') continue;
         const last = t.tabAt ? Date.parse(t.tabAt) : 0;
-        if (now() - last > TAB_AGAIN_MS) {
-          await tab(t.key, { quiet: true });
+        // A new question is told at once: the tab opened when the step began does not count as told.
+        const since = Number(st.live && st.live.since) || 0;
+        const fresh = since > last && since > (waitTold.get(t.key) || 0) && now() - since >= WAIT_TELL_MS;
+        if (fresh || now() - last > TAB_AGAIN_MS) {
+          waitTold.set(t.key, since || now());
+          // its tab was opened with this step: told only, not a second tab
+          if (!(fresh && now() - last <= TAB_AGAIN_MS)) await tab(t.key, { quiet: true });
           log(t.key, 'waiting', { text: (st.live && st.live.waitingFor) || null });
           tell(t.key, 'waiting', `${t.key} waits for you${st.live && st.live.waitingFor ? ` (${st.live.waitingFor})` : ''}`);
         }
@@ -797,14 +882,17 @@ export function createAutoService(deps) {
       // session that is gone, a step that failed: told once per step sent.
       for (const { t, st } of list) {
         const since = st.live && st.live.since ? Number(st.live.since) : (t.sentAt ? Date.parse(t.sentAt) : 0);
-        const what = st.state === 'idle' && now() - since > IDLE_TELL_MS ? 'idle'
+        const what = st.state === 'asks' ? 'asks' : st.state === 'idle' && now() - since > IDLE_TELL_MS ? 'idle'
           : st.state === 'ended' ? 'ended' : st.state === 'failed' ? 'failed' : st.state === 'paused' || (st.state === 'watching' && st.result && st.result.outcome === 'waiting') ? 'paused' : null;
         if (!what || !t.sentAt) continue;
         const mark = `${what}:${t.sentAt}`;
         if ((t.told || []).includes(mark)) continue;
         await updateDay((d) => { const x = d.tickets.find((y) => y.key === t.key); if (x) x.told = [...(x.told || []), mark].slice(-10); });
-        log(t.key, what, { phase: PHASES.includes(t.step) ? t.step : null, text: (st.result && st.result.note) || null });
-        if (what === 'idle') {
+        log(t.key, what, { phase: PHASES.includes(t.step) ? t.step : null, text: what === 'asks' ? st.result.questions.map((q) => q.q).join(' · ').slice(0, 200) : (st.result && st.result.note) || null });
+        if (what === 'asks') {
+          const n = st.result.questions.length;
+          tell(t.key, 'asks', `${t.key} is set aside: ${n} question${n === 1 ? '' : 's'} for you`);
+        } else if (what === 'idle') {
           await tab(t.key, { quiet: true });
           tell(t.key, 'waiting', `${t.key} stopped without saying it is done — it may be asking you something in its tab`);
         } else if (what === 'paused') {
@@ -816,14 +904,22 @@ export function createAutoService(deps) {
         }
       }
 
+      if (settings.auto.items.sheet === 'do' && deps.sheet && list.some(({ t, st }) => t.mode === 'auto' && st.state === 'watching')) {
+        const data = deps.taskData ? await deps.taskData().catch(() => null) : null;
+        for (const { t, st } of list) if (t.mode === 'auto' && st.state === 'watching') await sheetStep(t, st, taskOf(data, t.key));
+      }
+
       // DEV lane: one at a time.
       const devBusy = list.some(({ t, st }) => inDevLane(t, st));
       if (!devBusy) {
         // Planned, or put in the queue with a later step (QA failed it, started again after a stop).
-        const next = list.find(({ t, st }) => (st.state === 'planned' || (t.step === 'queued' && t.next)) && !used(st));
+        const ready = list.filter(({ t, st }) => (st.state === 'planned' || (t.step === 'queued' && t.next)) && !used(st));
+        const next = ready.find(({ t }) => t.answered) || ready[0];
         if (next) {
           const phase = next.st.state === 'planned' ? 'implement' : next.t.next;
-          const r = await send(next.t.key, phase, { by: 'csm', round: await roundNow(next.t.key, phase) });
+          // An answered round goes on with the same round, not a new one.
+          const round = next.t.answered && next.t.round ? { ...next.t.round, again: true } : await roundNow(next.t.key, phase);
+          const r = await send(next.t.key, phase, { by: 'csm', round });
           if (r.error) {
             await park(next.t.key, phase, r.error);
             tell(next.t.key, 'failed', `${next.t.key}: ${phase === 'implement' ? 'the DEV step' : phase === 'qa' ? 'the QA round' : 'the review round'} could not start: ${r.error}`);
@@ -849,7 +945,7 @@ export function createAutoService(deps) {
               }
               continue;
             }
-            const out = await send(t.key, r.phase, { round: { n: (t.rounds || 0) + 1, from: r.phase, comments: r.comments, sig: r.sig }, by: 'csm' });
+            const out = await send(t.key, r.phase, { round: { n: (t.rounds || 0) + 1, from: r.phase, comments: r.comments, sig: r.sig, failed: sheetFailed(task) }, by: 'csm' });
             if (out.error) {
               await park(t.key, r.phase, out.error);
               tell(t.key, 'failed', `${t.key}: the ${r.phase === 'qa' ? 'QA' : 'review'} round could not start: ${out.error}`);
@@ -863,7 +959,7 @@ export function createAutoService(deps) {
       // Preparing lane.
       const preparing = list.filter(({ t, st }) => t.step === 'investigate' && ['working', 'waiting', 'idle'].includes(st.state)).length;
       let room = Math.max(0, settings.auto.prepAtOnce - preparing);
-      for (const { t } of list) {
+      for (const { t } of [...list].sort((a, b) => Number(!!b.t.answered) - Number(!!a.t.answered))) {
         if (room <= 0) break;
         if (t.step !== 'queued' || t.next) continue;
         const r = await send(t.key, 'investigate', { by: 'csm' });
@@ -913,6 +1009,9 @@ export function createAutoService(deps) {
     }
     return last || count ? `review:${key}:${last}:${count}` : null;
   }
+
+  /** Does QA's row of it say failed now? */
+  const sheetFailed = (task) => !!(task && task.staging && task.staging.step && task.staging.step.id === 'stgFailed');
 
   /** Every round signature a task's comments give now (a round started by hand marks them handled). */
   function signatures(t, task) {
@@ -968,7 +1067,7 @@ export function createAutoService(deps) {
   if (readDay().on) arm();
 
   return {
-    info, edit, send, start, stop, markDone, skip, history, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
+    info, edit, answer, send, start, stop, markDone, skip, history, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
     close() { if (timer) clearInterval(timer); timer = null; },
   };
 }

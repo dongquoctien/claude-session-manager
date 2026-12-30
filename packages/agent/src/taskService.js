@@ -28,6 +28,8 @@ import {
   buildFirstCommand,
   parseTaskInput,
   readReviewLog,
+  mergeAsks,
+  postState,
   prRef,
 } from '@csm/core';
 
@@ -57,6 +59,8 @@ export function createTaskService(deps = {}) {
   const fetchPersonFields = deps.fetchPersonFields || coreFetchPersonFields;
   const fetchTicketFacts = deps.fetchTicketFacts || coreFetchTicketFacts;
   const now = deps.now || Date.now;
+  /** The user's review posts in the team chat (chatService.js); none in most tests. */
+  const chat = deps.chat || null;
   const cachePath = () => path.join(configDir(), 'csm-jira-cache.json');
   /** "From Jira": filter id -> { name, issues, error, at } (last good issues kept on error). */
   const queue = { results: new Map(), at: 0, running: null };
@@ -294,6 +298,10 @@ export function createTaskService(deps = {}) {
       const p = refreshQueue(settings);
       if (!queue.at || opts.force || opts.queue) waits.push(p);
     }
+    if (chat) {
+      const p = chat.maybeRead(settings, sessions, { force: opts.force, soon: !!opts.key && settings.refreshOnIdle });
+      if (p && (opts.force || opts.key || !chat.state(settings).okAt)) waits.push(p);
+    }
     if (waits.length && opts.wait !== false) {
       await Promise.race([Promise.all(waits), new Promise((r) => setTimeout(r, deps.firstWaitMs ?? 4000))]);
     }
@@ -323,7 +331,10 @@ export function createTaskService(deps = {}) {
       await filters;
       return jira.error ? { state: 'bad', at: jira.at || null, error: jira.error } : { state: 'ok', n: keys.filter((k) => jira.issues.has(k)).length };
     })();
+    // Beside GitHub, which takes longer; a chat that does not answer holds nothing up for long.
+    const posts = chat && chat.maybeRead(settings, sessions);
     const rest = Promise.all([github, tickets]).then(async ([, t]) => {
+      if (posts) await Promise.race([posts, new Promise((r) => { setTimeout(r, 2000).unref(); })]);
       if (!t || t.state !== 'ok') return;
       const more = wantedKeys(await sessions, extraKeys()).filter(unseen);
       if (more.length) await refreshJira(settings, more);
@@ -524,10 +535,19 @@ export function createTaskService(deps = {}) {
 
     // Review requests from the log (written by whatever asks for a review).
     const asks = readReviewLog();
-    const prList = prs.list.map((p) => (p.state === 'OPEN' ? { ...p, asks: asks.get(prRef(p.repo, p.number)) || [] } : p));
+    // …and the user's own posts in the team chat, with the thread and the conversation that sent them.
+    const chatState = chat ? chat.state(settings) : null;
+    const posts = chatState ? chat.postsByPr(settings) : new Map();
+    const byId = new Map(posts.size ? sessions.map((s) => [s.id, s]) : []);
+    const asksOf = (ref) => {
+      const list = asks.get(ref) || [];
+      const mine = posts.get(ref);
+      return mine ? mergeAsks(list, mine).map((a) => (a.post ? { ...a, post: chat.view(a.post, settings, byId) } : a)) : list;
+    };
+    const prList = prs.list.map((p) => (p.state === 'OPEN' ? { ...p, asks: asksOf(prRef(p.repo, p.number)) } : p));
     const skipLabels = settings.skipPrLabels.map((l) => l.toLowerCase());
     const skippedPr = (p) => (p.labels || []).some((l) => skipLabels.includes(String(l).toLowerCase()));
-    const stepOpts = { now: now(), remindDays: settings.reviewRemindDays, skipLabels: settings.skipPrLabels };
+    const stepOpts = { now: now(), remindDays: settings.reviewRemindDays, skipLabels: settings.skipPrLabels, ...(chatState && chatState.ok ? { chat: chatState.rooms.join(' / ') } : {}) };
 
     // An open PR whose task has no conversation here (started elsewhere, or
     // its conversation is filed under another key) still gets a group when
@@ -655,6 +675,11 @@ export function createTaskService(deps = {}) {
       };
     }
 
+    // Posted for review or not (the Review post filter); a finished task has nothing to post.
+    if (chatState && chatState.okAt) {
+      for (const t of Object.values(tasks)) if (!t.finished) t.post = postState(t.prs, { master: settings.rules.masterBranch, skipLabels: settings.skipPrLabels });
+    }
+
     // Keys that roll up into another task, so the page groups them the same way.
     const rollup = {};
     for (const [rk, g] of groups) for (const k of g.keys) if (k !== rk) rollup[k] = rk;
@@ -680,6 +705,7 @@ export function createTaskService(deps = {}) {
       jiraSite: settings.jiraSite || null,
       jira: { at: jira.at || null, error: jira.error, refreshing: !!jira.running },
       github: { at: prs.at || null, okAt: prs.okAt || null, error: prs.error, login: settings.githubLogin || null },
+      chat: chatState,
       tasks,
       inMaster: inMasterBy,
       rollup,
@@ -775,6 +801,7 @@ export function createTaskService(deps = {}) {
       jira.keysAt.clear();
       prs.at = 0;
       queue.at = 0;
+      if (chat) chat.reset();
     },
   };
 }

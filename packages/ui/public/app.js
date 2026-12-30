@@ -363,6 +363,10 @@ for (const dd of [$statusFilter, $statusFilterPop]) dd.setOptions([{ value: '', 
 // Deployed (Task settings › Deploys): on the page, like the status filter.
 const $deployFilter = createDropdown('deploy-dd');
 const $deployFilterPop = createDropdown('deploy-dd-pop');
+// Review post (Task settings › GitHub › Team chat): on the page too.
+const $postFilter = createDropdown('post-dd');
+const $postFilterPop = createDropdown('post-dd-pop');
+for (const dd of [$postFilter, $postFilterPop]) dd.setOptions([{ value: '', label: 'Any review post' }]);
 for (const dd of [$deployFilter, $deployFilterPop]) dd.setOptions([{ value: '', label: 'Any deploy state' }]);
 const $dueFilter = createDropdown('due-dd');
 const $dueFilterPop = createDropdown('due-dd-pop');
@@ -714,7 +718,7 @@ const tasks = createTasks({
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,
   refresh: () => refresh(),
   rerender: () => render(lastSessions),
-  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || $deployFilter.value || $dueFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
+  rerenderIfTasks: () => { if ((viewMode === 'tasks' || $statusFilter.value || $deployFilter.value || $postFilter.value || $dueFilter.value || tasks.jiraFilterActive()) && selected.size === 0) render(lastSessions); },
   allSessions: () => lastSessions,
   pickChanged: () => paintFilters(),
   skipPerms: () => $skipperms.checked,
@@ -743,6 +747,7 @@ const activity = createActivity({
   api, el, icon, toast, tasks,
   rerenderIfTasks: () => { if (viewMode === 'tasks' && selected.size === 0 && !tasks.menuOpen()) render(lastSessions); },
   showInMaster: () => setFilter('master'),
+  answerAuto: () => autoUi && autoUi.openAnswers(),
 });
 // Jira comments: Task settings › Notify › Jira comments (comments.js).
 const comments = createComments({ api, el, icon });
@@ -812,7 +817,7 @@ function frontWhy(id) {
 function showAllFilters() {
   activeFilter = 'all';
   for (const c of $chips) c.setAttribute('aria-pressed', String(c.dataset.filter === 'all'));
-  for (const d of [$branchFilter, $branchFilterPop, $statusFilter, $statusFilterPop, $deployFilter, $deployFilterPop, $dueFilter, $dueFilterPop]) d.value = '';
+  for (const d of [$branchFilter, $branchFilterPop, $statusFilter, $statusFilterPop, $deployFilter, $deployFilterPop, $postFilter, $postFilterPop, $dueFilter, $dueFilterPop]) d.value = '';
   if (tasks.jiraFilterActive()) tasks.resetJiraFilters();
   $hideOrphans.checked = false;
   paintFilters();
@@ -830,7 +835,7 @@ for (const name of ['settingsOpen', 'settingsCollect', 'settingsSaved']) {
  * conversation here show in the plain list only (no search, no filter).
  */
 function showOrphans() {
-  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !$deployFilter.value && !$dueFilter.value && !tasks.jiraFilterActive();
+  return activeFilter === 'all' && !$search.value.trim() && !$statusFilter.value && !$deployFilter.value && !$postFilter.value && !$dueFilter.value && !tasks.jiraFilterActive();
 }
 
 /** Paint the list, then apply "Show on cards" (its classes, and the boxes it left empty). */
@@ -865,8 +870,11 @@ function renderList(fetched) {
   const status = $statusFilter.value;
   if (status) sessions = sessions.filter((s) => tasks.matchesStatus(s, status));
   paintDeployFilter(sessions);
+  paintPostFilter(sessions);
   const deployed = $deployFilter.value;
   if (deployed) sessions = sessions.filter((s) => tasks.matchesDeploy(s, deployed));
+  const postV = $postFilter.value;
+  if (postV) sessions = sessions.filter((s) => tasks.matchesPost(s, postV));
   // The Due filter: the tasks' Jira due dates (from /api/tasks too).
   paintDueFilter(sessions);
   const dueV = $dueFilter.value;
@@ -889,6 +897,8 @@ function renderList(fetched) {
       ? 'No conversation in the Jira filters that are on.'
       : deployed
         ? `No conversation here whose task is “${tasks.deployLabel(deployed)}”.`
+      : postV
+        ? `No conversation here whose release PR is “${tasks.postLabel(postV)}”.`
       : dueV
         ? (dueV === 'none' ? 'Every unfinished task here has a due date.' : `No unfinished task here is “${tasks.dueLabel(dueV).toLowerCase()}”.`)
       : status
@@ -1442,6 +1452,21 @@ function paintDeployFilter(sessions) {
   }
 }
 
+/** The Review post filter shows once the team chat was read; its options count tasks. */
+function paintPostFilter(sessions) {
+  const opts = tasks.postOptions(sessions, $postFilter.value);
+  for (const node of document.querySelectorAll('[data-fkey="post"]')) node.classList.toggle('fb-na', !opts);
+  if (!opts) {
+    if ($postFilter.value) { $postFilter.value = ''; $postFilterPop.value = ''; paintFilters(); }
+    return;
+  }
+  for (const dd of [$postFilter, $postFilterPop]) {
+    const cur = dd.value;
+    dd.setOptions(opts);
+    dd.value = cur;
+  }
+}
+
 /** The Due filter shows while Jira is set up; its options count these conversations. */
 function paintDueFilter(sessions) {
   const on = tasks.jiraOn();
@@ -1591,6 +1616,8 @@ $branchFilterPop.onChange((v) => { $branchFilter.value = v; paintFilters(); refr
 $statusFilter.onChange((v) => { $statusFilterPop.value = v; paintFilters(); render(lastSessions); });
 $deployFilter.onChange((v) => { $deployFilterPop.value = v; paintFilters(); render(lastSessions); });
 $deployFilterPop.onChange((v) => { $deployFilter.value = v; paintFilters(); render(lastSessions); });
+$postFilter.onChange((v) => { $postFilterPop.value = v; paintFilters(); render(lastSessions); });
+$postFilterPop.onChange((v) => { $postFilter.value = v; paintFilters(); render(lastSessions); });
 $dueFilter.onChange((v) => { $dueFilterPop.value = v; paintFilters(); render(lastSessions); });
 $dueFilterPop.onChange((v) => { $dueFilter.value = v; paintFilters(); render(lastSessions); });
 $statusFilterPop.onChange((v) => { $statusFilter.value = v; paintFilters(); render(lastSessions); });
@@ -1615,11 +1642,11 @@ filterbarObserver.observe($filterbar);
 // in the bar. A filter that is on but not pinned shows as a chip with an x, so
 // the list is never narrowed without it being visible.
 
-const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'due', 'jira', 'orphans', 'select', 'pick'];
+const FILTER_KEYS = ['all', 'running', 'fav', 'recent', 'plan', 'master', 'branch', 'status', 'deploy', 'post', 'due', 'jira', 'orphans', 'select', 'pick'];
 const DEFAULT_PINNED = ['all', 'running', 'fav'];
 const PINNED_KEY = 'csm-filters-pinned';
 const FILTER_NAMES = { running: 'Running', fav: 'Favorites', recent: 'Last 7 days', plan: 'Today\'s plan', master: 'In master', orphans: 'Hide missing', select: 'Multi-select', pick: 'Select tasks', jira: 'Jira filters' };
-const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', due: 'calendar-clock', jira: 'ticket', orphans: 'folder', select: 'check', pick: 'check-check' };
+const FILTER_ICONS = { fav: 'star', recent: 'clock', plan: 'calendar-check', master: 'git-merge', branch: 'git-branch', status: 'ticket', deploy: 'layers', post: 'send', due: 'calendar-clock', jira: 'ticket', orphans: 'folder', select: 'check', pick: 'check-check' };
 
 function loadPinned() {
   try {
@@ -1649,6 +1676,7 @@ function isFilterOn(k) {
   if (k === 'branch') return !!$branchFilter.value;
   if (k === 'status') return !!$statusFilter.value;
   if (k === 'deploy') return !!$deployFilter.value;
+  if (k === 'post') return !!$postFilter.value;
   if (k === 'due') return !!$dueFilter.value;
   if (k === 'jira') return tasks.jiraFilterActive();
   if (k === 'orphans') return $hideOrphans.checked;
@@ -1666,6 +1694,11 @@ function turnFilterOff(k) {
   } else if (k === 'status') {
     $statusFilter.value = '';
     $statusFilterPop.value = '';
+    paintFilters();
+    render(lastSessions);
+  } else if (k === 'post') {
+    $postFilter.value = '';
+    $postFilterPop.value = '';
     paintFilters();
     render(lastSessions);
   } else if (k === 'deploy') {
@@ -1704,10 +1737,10 @@ function paintFilters() {
     b.type = 'button';
     if (k === 'running') b.appendChild(el('span', 'live-dot'));
     else b.appendChild(icon(FILTER_ICONS[k]));
-    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'deploy' ? tasks.deployLabel($deployFilter.value) : k === 'due' ? tasks.dueLabel($dueFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
+    const value = k === 'branch' ? $branchFilter.value : k === 'status' ? tasks.statusLabel($statusFilter.value) : k === 'deploy' ? tasks.deployLabel($deployFilter.value) : k === 'post' ? tasks.postLabel($postFilter.value) : k === 'due' ? tasks.dueLabel($dueFilter.value) : k === 'jira' ? `Jira filters ${tasks.jiraFilterLabel()}` : '';
     b.appendChild(el('span', null, value || FILTER_NAMES[k]));
     b.appendChild(icon('x', 'x'));
-    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'deploy' ? `Deployed: ${value}` : k === 'due' ? `Due date: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
+    const what = k === 'branch' ? `Branch: ${value}` : k === 'status' ? `Jira status: ${value}` : k === 'deploy' ? `Deployed: ${value}` : k === 'post' ? `Review post: ${value}` : k === 'due' ? `Due date: ${value}` : k === 'jira' ? value : FILTER_NAMES[k];
     b.title = `${what} — on, not pinned to the bar. Click to turn it off`;
     b.setAttribute('aria-label', `Turn off ${what}`);
     b.addEventListener('click', () => turnFilterOff(k));

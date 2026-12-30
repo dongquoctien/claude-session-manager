@@ -124,7 +124,7 @@ function statusRank(status, rules, finished) {
  * @param {any} [t.comments]           Jira comments (agent commentService.attach): { list, rounds, fixing }
  * @param {Object} rules               settings.rules (+ released)
  * @param {{ envs?: { name: string, branch: string }[], approvalsNeeded?: number, skipLabels?: string[],
- *   now?: number, cmd?: (id: string) => string|null }} [o]  cmd: the command of a comment step (qaFix / qaReply)
+ *   now?: number, chat?: boolean, cmd?: (id: string) => string|null }} [o]  chat: review posts are looked for in the team chat; cmd: the command of a comment step (qaFix / qaReply)
  * @returns {Progress}
  */
 export function taskProgress(t, rules, o = {}) {
@@ -441,7 +441,7 @@ export function taskProgress(t, rules, o = {}) {
       } else if (counted.length && !counted.every(asked)) {
         s1.note = [{ t: 'Out of draft, review not asked yet' }];
         s1.st = phase === 'pr' ? 'cur' : '';
-        if (s1.st === 'cur') s1.sub = 'Ask review';
+        if (s1.st === 'cur') s1.sub = o.chat ? 'Post PR' : 'Ask review';
       } else if (counted.length) {
         s1.st = 'ok';
         const last = Math.max(0, ...counted.flatMap((p) => (p.asks || []).map((a) => a.at)));
@@ -474,8 +474,11 @@ export function taskProgress(t, rules, o = {}) {
 
     if (phase === 'pr' && s3.st === 'cur') {
       const least = Math.min(...counted.map(approvalCount));
-      const last = Math.max(0, ...counted.flatMap((p) => (p.asks || []).map((a) => a.at)));
-      add({ phase: 'pr', src: 'own', id: 'reviewWait', kind: 'wait', short: [{ t: `Waiting for review · ${least} of ${need} approval${need === 1 ? '' : 's'}` }, ...(last ? [{ t: ' · asked' }, { at: last }] : [])] });
+      const all = counted.flatMap((p) => p.asks || []);
+      const last = Math.max(0, ...all.map((a) => a.at));
+      const post = (all.find((a) => a.at === last) || {}).post;
+      if (post) add({ phase: 'pr', src: 'own', id: 'reviewWait', kind: 'wait', short: [{ t: 'Posted in ' }, { t: post.thread ? post.thread.short : post.room, b: true }, { t: ' ·' }, { at: last }, { t: ` · ${least} of ${need} approval${need === 1 ? '' : 's'}` }] });
+      else add({ phase: 'pr', src: 'own', id: 'reviewWait', kind: 'wait', short: [{ t: `Waiting for review · ${least} of ${need} approval${need === 1 ? '' : 's'}` }, ...(last ? [{ t: ' · asked' }, { at: last }] : [])] });
     } else if (phase === 'pr' && s3.st === 'ok') {
       add({ phase: 'pr', src: 'own', id: 'approved', kind: 'wait', short: [{ t: `Approved · waiting for the merge into ${master}` }] });
     }
@@ -701,11 +704,17 @@ function nextItem(n, c) {
       const d = c.counted.filter((p) => p.isDraft);
       return { ...base, phase: 'pr', kind: 'action', label: 'Ask review', short: [{ t: d.length ? one(d) : 'The PR', b: true }, { t: d.length > 1 ? ' still drafts' : ' still a draft' }] };
     }
-    case 'askReview': return { ...base, phase: 'pr', kind: 'action', label: 'Ask review', short: [{ t: 'Out of draft · review not asked yet' }] };
+    case 'askReview': {
+      if (!n.chat) return { ...base, phase: 'pr', kind: 'action', label: 'Ask review', short: [{ t: 'Out of draft · review not asked yet' }] };
+      const ready = c.counted.filter((p) => !p.isDraft);
+      const k = ready.filter((p) => p.asks && p.asks.length).length;
+      return { ...base, phase: 'pr', kind: 'action', label: 'Post PR',
+        short: k ? [{ t: `${k} of ${ready.length}`, b: true }, { t: ' PRs posted' }] : [{ t: 'Not posted in ' }, { t: n.chat, b: true }, { t: ' yet' }] };
+    }
     case 'askAgain': {
       const w = c.counted.filter((p) => p.asks && p.asks.length && !approvedEnough(p, c.need));
       const last = Math.max(0, ...w.flatMap((p) => p.asks.map((a) => a.at)));
-      return { ...base, phase: 'pr', kind: 'remind', label: 'Ask again', short: [{ t: 'No review yet' }, ...(last ? [{ t: ' · asked' }, { at: last }] : [])] };
+      return { ...base, phase: 'pr', kind: 'remind', label: 'Ask again', short: [{ t: 'No review yet' }, ...(last ? [{ t: w.some((p) => p.asks.some((a) => a.post)) ? ' · posted' : ' · asked' }, { at: last }] : [])] };
     }
     case 'reapprove': return { ...base, phase: 'pr', kind: 'remind', label: 'Ask again', short: [{ t: 'Approval dismissed', b: true }, { t: ' by a push' }] };
     case 'openPrMaster': return { ...base, phase: 'pr', kind: 'action', label: 'Open PR', short: [{ t: 'No PR to ' }, { t: c.master, code: true }, { t: ' yet' }] };
@@ -736,7 +745,7 @@ function sheetItem(s) {
  */
 export function attachProgress(data, settings) {
   const envs = settings.deploys && Array.isArray(settings.deploys.envs) ? settings.deploys.envs : [];
-  const o = { envs, approvalsNeeded: settings.approvalsNeeded, skipLabels: settings.skipPrLabels, now: Date.now() };
+  const o = { envs, approvalsNeeded: settings.approvalsNeeded, skipLabels: settings.skipPrLabels, now: Date.now(), chat: !!(data.chat && data.chat.ok) };
   // GitHub is set up but was not read yet (just started): the PRs are not
   // known, so no step can be told; the page shows the bar greyed.
   const pending = !!(data.configured && data.configured.github && !(data.github && data.github.okAt));

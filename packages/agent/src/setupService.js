@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   configDir, normalizeSettings, writeSettings, hasJiraToken, findWindowsTerminal, claudeStatus, updateState, readState,
-  AUTO_IDS, presetOf, AUTO_MIN_VERSION, PRESET_NAMES,
+  normalizeItems, autoItemsOf, presetOf, AUTO_MIN_VERSION, PRESET_NAMES,
 } from '@csm/core';
 import { folderTrusted } from './autoService.js';
 
@@ -122,11 +122,11 @@ export function buildPack(settings, o, appVersion) {
     version: 1,
     app: appVersion || null,
     // Auto inside → a recipient needs a csm that knows it.
-    minCsm: o.auto ? '0.11.0' : '0.10.6',
+    minCsm: o.auto ? '0.13.0' : '0.10.6',
     exportedAt: new Date().toISOString(),
     settings: shared,
     skipped,
-    auto: o.auto ? { items: Object.fromEntries(AUTO_IDS.map((id) => [id, !!settings.auto.items[id]])), preset: presetOf(settings.auto.items) } : null,
+    auto: o.auto ? { items: { ...settings.auto.items }, preset: presetOf(settings.auto.items) } : null,
     skills,
   };
 }
@@ -158,7 +158,7 @@ export function checkPack(pack) {
   }
   let auto = null;
   if (pack.auto && typeof pack.auto === 'object' && pack.auto.items && typeof pack.auto.items === 'object') {
-    auto = { items: Object.fromEntries(AUTO_IDS.map((id) => [id, pack.auto.items[id] === true])) };
+    auto = { items: normalizeItems(pack.auto.items, autoItemsOf([])) };
     auto.preset = presetOf(auto.items);
   }
   return { settings, skills, auto, app: typeof pack.app === 'string' ? pack.app.slice(0, 20) : null, minCsm: typeof pack.minCsm === 'string' ? pack.minCsm.slice(0, 20) : null };
@@ -246,7 +246,7 @@ export function createSetupService(deps) {
     const all = await deps.getSessions();
     const folder = deps.taskService.startFolder ? deps.taskService.startFolder(s, null, all) : null;
     const skills = listSkills(s);
-    const autoSkills = [s.taskCommand, s.comments.fix, s.rules.commands.feedback]
+    const autoSkills = [s.auto.command || s.taskCommand, s.comments.fix, s.rules.commands.feedback]
       .map((c) => (/^\/([\w.-]+)/.exec(c || '') || [])[1]).filter(Boolean)
       .filter((name, i, a) => a.indexOf(name) === i) // one skill can run two steps
       .map((name) => ({ name, here: skills.some((k) => k.name === name), auto: skills.some((k) => k.name === name && k.auto) }));
@@ -276,7 +276,7 @@ export function createSetupService(deps) {
         trusted: folder ? folderTrusted(folder) : null,
         skills: autoSkills,
         node: !!node,
-        ready: cs.features.auto && !!node && !!s.taskCommand,
+        ready: cs.features.auto && !!node && !!(s.auto.command || s.taskCommand),
       },
       skills,
       done: !!st.setupDone,

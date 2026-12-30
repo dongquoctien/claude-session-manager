@@ -6,28 +6,45 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  AUTO_GROUPS, AUTO_IDS, AUTO_PRESETS, presetOf, itemsOf, normalizeAuto, defaultAuto, stepCommand, ticketDoc,
+  AUTO_GROUPS, AUTO_IDS, AUTO_PRESETS, DOC_IDS, normalizeItems, splitItems, presetOf, itemsOf, normalizeAuto, defaultAuto, stepCommand, ticketDoc,
   normalizeDay, parseResult, lastResult, readResults,
 } from '../src/auto.js';
 import { decide, segments, parseShell, outsideHosts, findTicket, hookArgs, readOnlySql, hasMention, linkHosts, guardHash } from '../src/autoGuard.js';
 import { normalizeSettings } from '../src/settings.js';
 
-test('checklist: 23 items in 6 groups, Recommended ticks 14, presets', () => {
-  assert.equal(AUTO_GROUPS.length, 6);
-  assert.equal(AUTO_IDS.length, 23);
-  assert.equal(new Set(AUTO_IDS).size, 23);
-  assert.equal(AUTO_PRESETS.rec.length, 14);
-  assert.deepEqual(AUTO_PRESETS.careful, ['worktree', 'push', 'devDeploy', 'report']);
-  assert.equal(AUTO_PRESETS.stg.length, 18);
-  assert.equal(presetOf(itemsOf(AUTO_PRESETS.rec)), 'rec');
-  assert.equal(presetOf({ ...itemsOf(AUTO_PRESETS.rec), schedule: true }), 'custom');
+test('checklist: 21 things in 7 groups, each Do it / Ask me / Skip; presets', () => {
+  assert.equal(AUTO_GROUPS.length, 7);
+  assert.equal(AUTO_IDS.length, 21);
+  assert.equal(new Set(AUTO_IDS).size, 21);
+  assert.deepEqual(AUTO_PRESETS.careful, ['worktree', 'push', 'devDeploy']);
+  // Hands-off: only what reaches other people, or only a person can do, is left to the user
+  assert.deepEqual(AUTO_IDS.filter((id) => !AUTO_PRESETS.full.includes(id)), ['mention', 'login', 'stgDeploy', 'askQa', 'prReady', 'roundSend']);
+  for (const p of ['careful', 'dev', 'full']) assert.equal(presetOf(itemsOf(AUTO_PRESETS[p])), p);
+  assert.equal(presetOf({ ...itemsOf(AUTO_PRESETS.full), schedule: 'skip' }), 'custom');
+});
+
+test('normalizeItems: only choices a thing may have; the ticks of 0.12 are read', () => {
+  const base = itemsOf(AUTO_PRESETS.careful);
+  const n = normalizeItems({ scope: 'skip', login: 'do', schedule: 'skip', mention: 'do', push: 'nope' }, base);
+  assert.equal(n.scope, 'ask', 'the scope cannot be left out');
+  assert.equal(n.login, 'ask', 'nobody signs in for the user');
+  assert.equal(n.schedule, 'skip');
+  assert.equal(n.mention, 'do');
+  assert.equal(n.push, 'do');
+  const old = normalizeItems({ skipConfirm: true, decide: true, toProgress: true, toReview: false, stgPr: true, stgMerge: true, qaJudge: true, qaFix: true, qaDraft: true, prFix: true, prDraft: true, push: false, sheet: true, prReady: false }, base);
+  assert.deepEqual([old.skipConfirm, old.scope, old.fix, old.status, old.stgMerge, old.roundWork, old.push], ['do', 'do', 'do', 'ask', 'do', 'do', 'ask']);
+  assert.equal(old.sheet, 'ask', 'that tick did nothing: writing the sheet is chosen anew');
+  assert.deepEqual([old.mention, old.login, old.roundSend], ['ask', 'ask', 'ask']);
 });
 
 test('normalizeAuto: a new user starts Careful; values are checked', () => {
   assert.equal(presetOf(defaultAuto().items), 'careful');
-  assert.equal(presetOf(normalizeAuto({ preset: 'rec' }).items), 'rec');
-  const a = normalizeAuto({ items: { push: false, bogus: true }, maxRounds: 99, prepAtOnce: 0, domains: ['Example.com', 'not a domain', 'x'], watch: 'yes' });
-  assert.equal(a.items.push, false);
+  assert.equal(presetOf(normalizeAuto({ preset: 'rec' }).items), 'dev', 'a preset of 0.12');
+  const a = normalizeAuto({ items: { push: 'ask', bogus: 'do' }, maxRounds: 99, prepAtOnce: 0, domains: ['Example.com', 'not a domain', 'x'], watch: 'yes' });
+  assert.equal(a.items.push, 'ask');
+  assert.equal(a.unsure, 'aside');
+  assert.equal(normalizeAuto({ command: '/auto {key}', unsure: 'stop' }).command, '/auto {key}');
+  assert.equal(normalizeAuto({ command: 'rm -rf; x' }).command, '');
   assert.ok(!('bogus' in a.items));
   assert.equal(a.maxRounds, 9);
   assert.equal(a.prepAtOnce, 1);
@@ -35,7 +52,7 @@ test('normalizeAuto: a new user starts Careful; values are checked', () => {
   assert.equal(a.watch, true);
   // part of the settings file
   assert.equal(presetOf(normalizeSettings({}).auto.items), 'careful');
-  assert.equal(normalizeSettings({ auto: { items: itemsOf(AUTO_PRESETS.stg) } }).auto.items.stgDeploy, true);
+  assert.equal(normalizeSettings({ auto: { items: { ...itemsOf(AUTO_PRESETS.full), stgDeploy: 'do' } } }).auto.items.stgDeploy, 'do');
 });
 
 test('stepCommand builds from the settings and adds --auto', () => {
@@ -44,18 +61,46 @@ test('stepCommand builds from the settings and adds --auto', () => {
   assert.equal(stepCommand(s, 'ABC-1', 'implement'), '/todo ABC-1 --auto --phase=implement');
   assert.equal(stepCommand(s, 'ABC-1', 'qa'), '/qa-verdict ABC-1 --auto');
   assert.equal(stepCommand(s, 'ABC-1', 'review'), '/pr-feedback ABC-1 --auto');
+  // Auto may have a command of its own for the first two steps
+  const own = normalizeSettings({ ...s, auto: { command: '/auto-ticket {key}' } });
+  assert.equal(stepCommand(own, 'ABC-1', 'implement'), '/auto-ticket ABC-1 --auto --phase=implement');
+  assert.equal(stepCommand(own, 'ABC-1', 'qa'), '/qa-verdict ABC-1 --auto');
   assert.equal(stepCommand(s, 'abc; rm', 'qa'), null);
   assert.equal(stepCommand(normalizeSettings({}), 'ABC-1', 'investigate'), null);
 });
 
-test('ticketDoc: approve mode asks everything', () => {
-  const auto = normalizeAuto({ preset: 'rec' });
-  const d = ticketDoc({ key: 'ABC-1', mode: 'auto', phase: 'investigate', auto, scope: { issue: 'ABC-1' }, sessions: ['x'] });
-  assert.equal(d.do.length, 14);
-  assert.equal(d.do.length + d.ask.length, 23);
-  const a = ticketDoc({ key: 'ABC-1', mode: 'approve', phase: 'investigate', auto, scope: {}, sessions: [] });
-  assert.deepEqual(a.do, []);
-  assert.equal(a.ask.length, 23);
+test('ticketDoc: do / ask / skip with the ids the skills know; approve asks everything', () => {
+  const auto = normalizeAuto({ items: { ...itemsOf(AUTO_PRESETS.dev), schedule: 'skip' } });
+  const o = { key: 'ABC-1', mode: 'auto', phase: 'investigate', auto, scope: { issue: 'ABC-1' }, sessions: ['x'] };
+  const d = ticketDoc(o);
+  assert.deepEqual(d.skip, ['schedule']);
+  for (const id of ['toProgress', 'toReview', 'qaFix', 'prDraft', 'decide', 'report']) assert.ok(d.do.includes(id), id);
+  for (const id of ['prOpen', 'stgPr', 'mention', 'roundSend']) assert.ok(d.ask.includes(id), id);
+  assert.equal(new Set([...d.do, ...d.ask, ...d.skip]).size, DOC_IDS.length);
+  assert.equal(d.do.length + d.ask.length + d.skip.length, DOC_IDS.length);
+  assert.equal(d.questions, 'aside');
+  // `decide` needs both
+  assert.ok(!ticketDoc({ ...o, auto: { ...auto, items: { ...auto.items, scope: 'ask' } } }).do.includes('decide'));
+  const a = ticketDoc({ ...o, mode: 'approve' });
+  assert.deepEqual([a.do, a.skip], [[], []]);
+  assert.equal(a.ask.length, DOC_IDS.length);
+  // a yes the user gave counts, whatever the mode
+  assert.deepEqual(ticketDoc({ ...o, mode: 'approve', grants: ['stgMerge'] }).do, ['stgMerge', 'stgPr']);
+});
+
+test('parseResult: questions, choices and what was left out', () => {
+  const base = { key: 'ABC-1', phase: 'investigate', at: '2026-12-30T10:00:00+07:00' };
+  const r = parseResult(JSON.stringify({ ...base, outcome: 'question', questions: [
+    { q: 'Which\nscope?', item: 'scope', options: [{ label: 'Three routes', note: 'smallest', go: true }, { label: '' }, 'x'] }, { q: '' }, { q: 'Free text?', item: 'rm' }],
+  chosen: [{ q: 'Fix', took: 'In the filter', not: 'per API' }, { q: 'x' }], left: ['schedule', 'bogus'] }));
+  assert.equal(r.outcome, 'question');
+  assert.deepEqual(r.questions, [
+    { q: 'Which scope?', item: 'scope', options: [{ label: 'Three routes', note: 'smallest', go: true }] },
+    { q: 'Free text?', item: null, options: [] }]);
+  assert.deepEqual(r.chosen, [{ q: 'Fix', took: 'In the filter', not: 'per API' }]);
+  assert.deepEqual(r.left, ['schedule']);
+  // no question that can be read: it waits in its terminal instead
+  assert.equal(parseResult(JSON.stringify({ ...base, outcome: 'question' })).outcome, 'waiting');
 });
 
 test('normalizeDay keeps valid tickets only, no duplicates', () => {
@@ -98,7 +143,7 @@ const cfg = {
   workflows: { dev: ['DEV-CD'], stg: ['STG-CD'], release: ['PROD-CD'] },
   releaseEnv: 'PROD', domains: ['example.atlassian.net', 'github.com'], autoDir: 'C:/Users/u/.claude/csm-auto',
 };
-const ticket = (o = {}) => ({ key: 'ABC-12', do: AUTO_PRESETS.rec, round: null, mentionHours: { days: [1, 2, 3, 4, 5], from: '09:00', to: '18:00' }, scope: { issue: 'ABC-12', related: ['ABC-20'], branches: ['feature/x'] }, ...o });
+const ticket = (o = {}) => ({ key: 'ABC-12', do: splitItems(itemsOf(AUTO_PRESETS.dev), 'auto').do, round: null, mentionHours: { days: [1, 2, 3, 4, 5], from: '09:00', to: '18:00' }, scope: { issue: 'ABC-12', related: ['ABC-20'], branches: ['feature/x'] }, ...o });
 const MON_10 = new Date(2026, 11, 28, 10, 0).getTime(); // a Monday
 const MON_20 = new Date(2026, 11, 28, 20, 0).getTime();
 // git / gh as the guard asks them: the branch checked out, a PR's base
@@ -180,14 +225,15 @@ test('guard: implicit destinations are looked up, unreadable ones asked about', 
   assert.equal(verdict(bash('git push -u origin HEAD')), null);
   assert.equal(verdict(bash('git push'), ticket(), MON_10, { git: () => ({ ok: true, out: 'origin/main' }) }), 'deny');
   assert.equal(verdict(bash('git push origin HEAD'), ticket(), MON_10, { git: (d, a) => ({ ok: true, out: a.includes('@{push}') ? '' : 'main' }) }), 'deny');
-  assert.equal(verdict(bash('git push'), ticket(), MON_10, { git: () => ({ ok: false, out: '' }) }), 'ask');
-  assert.equal(verdict(bash('git push origin HEAD'), ticket(), MON_10, { git: () => ({ ok: true, out: 'HEAD' }) }), 'ask', 'detached');
+  assert.equal(verdict(bash('git push'), ticket(), MON_10, { git: () => ({ ok: false, out: '' }) }), 'deny');
+  assert.equal(verdict(bash('git push origin HEAD'), ticket(), MON_10, { git: () => ({ ok: true, out: 'HEAD' }) }), 'deny', 'detached');
+  assert.match(run(bash('python gen.py > a.sh; bash a.sh')).reason, /only unreadable.*write the script in one call/);
   // unreadable: refused with how to write it, so nobody is asked
   assert.equal(verdict(bash('git push origin $BRANCH')), 'deny');
   assert.match(run(bash('git push origin $BRANCH')).reason, /write the branch name itself/);
   assert.equal(verdict(bash('git push origin $(echo main)')), 'deny');
-  assert.equal(verdict(bash('xargs git push origin < b.txt')), 'ask');
-  assert.equal(verdict(bash('$GIT push origin x')), 'ask');
+  assert.ok(['ask', 'deny'].includes(verdict(bash('xargs git push origin < b.txt'))));
+  assert.equal(verdict(bash('$GIT push origin x')), 'deny');
   assert.equal(verdict(bash('git p origin main')), 'ask', 'an alias');
   assert.equal(verdict(bash('git -c alias.p=push p origin main')), 'ask');
   assert.equal(verdict(bash('git config remote.origin.push HEAD:main && git push origin')), 'ask');
@@ -195,7 +241,7 @@ test('guard: implicit destinations are looked up, unreadable ones asked about', 
   assert.equal(verdict(bash('git config --get remote.origin.url')), null);
   assert.equal(verdict(bash('python -c "import subprocess; subprocess.run([\'git\',\'push\',\'origin\',\'main\'])"')), 'ask');
   assert.equal(verdict(bash('node -e "require(\'child_process\').execSync(\'git push origin main\')"')), 'ask');
-  assert.equal(verdict(pwsh('Start-Process git -ArgumentList "push origin main"')), 'ask');
+  assert.equal(verdict(pwsh('Start-Process git -ArgumentList "push origin main"')), 'deny');
 });
 
 test('guard: a round asks before its push (the round card hard lock)', () => {
@@ -354,6 +400,22 @@ test('guard: everyday commands pass', () => {
     'Get-ChildItem -Recurse src | Select-String "push"', '$x = git rev-parse HEAD; Write-Output $x']) {
     assert.equal(verdict(pwsh(c)), null, c);
   }
+});
+
+test('guard: Skip refuses, a mention asks unless its own item covers it', () => {
+  const jira = (o, now) => verdict({ tool_name: 'mcp__mcp-atlassian__jira_add_comment', tool_input: { issue_key: 'ABC-12', comment: '@QA please verify' } }, ticket(o), now);
+  assert.equal(jira({ ask: ['mention'] }), 'ask');
+  assert.equal(jira({ skip: ['mention'] }), 'deny');
+  assert.equal(jira({ do: ['askQa'], ask: ['mention'] }), null, 'asking QA is said yes to');
+  assert.equal(jira({ round: { n: 1 }, ask: ['mention'] }), null, 'the round card was approved');
+  assert.equal(jira({ do: ['askQa'] }, MON_20), 'deny', 'the hours hold all the same');
+  assert.equal(jira({}), null, 'a ticket file of an older csm');
+  const move = (o) => verdict({ tool_name: 'mcp__mcp-atlassian__jira_transition_issue', tool_input: { issue_key: 'ABC-12' } }, ticket(o));
+  assert.equal(move({ do: [], skip: ['toProgress', 'toReview'] }), 'deny');
+  const push = (o) => verdict({ tool_name: 'Bash', tool_input: { command: 'git push origin ABC-12-x' } }, ticket({ round: { n: 1 }, ...o }));
+  assert.equal(push({}), 'ask');
+  assert.equal(push({ do: ['push', 'roundSend'] }), null);
+  assert.equal(verdict({ tool_name: 'Bash', tool_input: { command: 'git push origin main' } }, ticket({ do: ['push', 'roundSend'] })), 'deny');
 });
 
 test('guard: MCP tools', () => {

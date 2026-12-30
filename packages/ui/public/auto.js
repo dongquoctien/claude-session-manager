@@ -10,9 +10,11 @@
  *  - on a task's card: the AUTO chip, and what its session is doing;
  *  - the Today button's 2/4 and its running dot;
  *  - a ticket's log, and the history of the last 60 days;
- *  - Task settings › Auto (the checklist).
+ *  - the questions of tickets set aside, answered in one popup;
+ *  - Task settings › Auto (the checklist: Do it / Ask me / Skip).
  *
- * The page never sends a command: only ticket keys and what to do with them.
+ * The page never sends a command: only ticket keys and what to do with them
+ * (an answer in the user's own words is kept as data in the ticket's file).
  */
 
 import { dueChip } from './due.js';
@@ -29,9 +31,10 @@ export function ago(ms, now = Date.now()) {
 }
 
 const WORK = { investigate: 'Reading the ticket and planning', implement: 'Writing the code, then DEV', qa: 'Fixing what QA found', review: 'Answering the review' };
+const DOING = { investigate: 'preparing', implement: 'on the code and DEV', qa: 'on the QA fix', review: 'on the review answers' };
 const STEP_NAME = { investigate: 'the preparation', implement: 'the code and DEV step', qa: 'the QA fix', review: 'the review answers' };
 /** States in which a ticket needs the user. */
-const NEEDS = ['waiting', 'idle', 'ended', 'failed', 'paused'];
+const NEEDS = ['asks', 'waiting', 'idle', 'ended', 'failed', 'paused'];
 
 /**
  * What a ticket is doing, in one plain sentence.
@@ -57,10 +60,14 @@ export function sayOf(t, info, now = Date.now()) {
         : t.step === 'qa' || t.step === 'review' ? `round ${t.rounds || 1} to approve` : 'it has a question';
       return { dot: 'wait', text: `Waiting for you · ${what}${t.live && t.live.since ? ` · ${ago(Number(t.live.since), now)}` : ''}` };
     }
+    case 'asks': {
+      const n = (t.questions || []).length;
+      return { dot: 'wait', text: `${n} question${n === 1 ? '' : 's'} for you: ${(t.questions || []).map((q) => q.q).join(' · ')}` };
+    }
     case 'idle': return { dot: 'wait', text: 'It stopped talking without a result: it may be asking you something' };
     case 'paused': return { dot: 'wait', text: tail('Paused') };
     case 'failed': return { dot: 'stop', text: tail(`Failed in ${STEP_NAME[t.step] || 'its step'}`) };
-    case 'ended': return { dot: 'stop', text: `Its session closed before ${STEP_NAME[t.step] || 'the step'} was finished` };
+    case 'ended': return { dot: 'stop', text: `Session closed while ${DOING[t.step] || 'working'}` };
     case 'watching': return { dot: 'ready', text: 'DEV done · watched from now on' };
     default: return t.lane === 'done' ? { dot: 'ok', text: why || 'Done' } : { dot: 'stop', text: tail('Stopped') };
   }
@@ -160,6 +167,9 @@ export function logText(e) {
     case 'sent': return { dot: 'run', text: `Started ${step}${round}` };
     case 'stopped': return { dot: 'stop', text: `Stopped${more}` };
     case 'waiting': return { dot: 'wait', text: 'Waited for you' };
+    case 'asks': return { dot: 'wait', text: `Set aside with a question${more}` };
+    case 'answered': return { dot: 'run', text: `You answered${more}` };
+    case 'sheet': return { dot: /^not written/.test(e.text || '') ? 'stop' : 'ok', text: `Staging sheet${more}` };
     case 'idle': return { dot: 'wait', text: 'Stopped talking without a result' };
     case 'paused': return { dot: 'wait', text: `Paused${more}` };
     case 'failed': return { dot: 'stop', text: `${step[0].toUpperCase()}${step.slice(1)} failed${more}` };
@@ -170,8 +180,8 @@ export function logText(e) {
     case 'skipped': return { dot: 'soon', text: 'You let the next ticket go to DEV' };
     case 'result': {
       const name = { investigate: 'Preparation', implement: 'Code', verify: 'Check on DEV', report: 'Report', comment: 'DEV result', qa: `QA fix${round}`, review: `Review answers${round}` }[e.phase] || 'Step';
-      const how = e.card === 'stopped' || e.outcome === 'stopped' ? 'stopped' : e.outcome === 'waiting' ? 'paused' : e.outcome;
-      return { dot: how === 'done' ? 'ok' : how === 'paused' ? 'wait' : 'stop', text: `${name} ${how}${e.card === 'edited' ? ' · you changed the card' : e.card === 'approved' ? ' · you approved' : ''}${more}` };
+      const how = e.card === 'stopped' || e.outcome === 'stopped' ? 'stopped' : e.outcome === 'waiting' ? 'paused' : e.outcome === 'question' ? 'set aside' : e.outcome;
+      return { dot: how === 'done' ? 'ok' : how === 'paused' || how === 'set aside' ? 'wait' : 'stop', text: `${name} ${how}${e.card === 'edited' ? ' · you changed the card' : e.card === 'approved' ? ' · you approved' : ''}${more}` };
     }
     default: return { dot: 'soon', text: e.what };
   }
@@ -274,6 +284,7 @@ export function createAuto(ctx) {
 
   /** The one button a ticket needs now (null = none). */
   function mainBtn(t) {
+    if (t.state === 'asks') return btn('btn-primary', 'check', 'Answer', 'Answer its questions here; it goes on by itself', () => openAnswers(t.key));
     if (['waiting', 'idle', 'paused'].includes(t.state)) {
       const round = t.step === 'qa' || t.step === 'review';
       return btn('btn-primary', 'app-window', round ? 'Review' : 'Go', `Open ${t.key}’s terminal tab to answer it`, () => openTab(t));
@@ -285,8 +296,95 @@ export function createAuto(ctx) {
 
   function modeChip(t) {
     const m = el('span', `au-pill ${t.mode === 'auto' ? 'fast' : 'appr'}`, t.mode === 'auto' ? 'Auto' : 'Approve');
-    m.title = t.mode === 'auto' ? 'Does what the checklist ticks without asking' : 'Asks before every step';
+    m.title = t.mode === 'auto' ? 'Does what the checklist says Do it to, without asking' : 'Asks before every step';
     return m;
+  }
+
+  // ------------------------------------------------------------ the questions of tickets set aside
+
+  const $ans = $('auto-answer-overlay');
+  const $ansBox = $ans.querySelector('.modal-answer');
+  function closeAnswers() {
+    $ans.hidden = true;
+    $ans.ownerDocument.removeEventListener('keydown', ansKey, true);
+  }
+  function ansKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeAnswers(); } }
+  $ans.addEventListener('mousedown', (e) => { if (e.target === $ans) closeAnswers(); });
+  /** What is picked so far, by question (kept when the popup is closed): `<key>:<at>:<n>` → { option } | { text }. */
+  const picked = new Map();
+
+  /** One popup for the questions of all tickets (or one), the recommended choice picked. */
+  async function openAnswers(only = null) {
+    await load();
+    const list = (info ? info.tickets : []).filter((t) => t.state === 'asks' && (!only || t.key === only));
+    if (!list.length) { toast('No questions left to answer.', 'ok'); return; }
+    const count = list.reduce((n, t) => n + t.questions.length, 0);
+    const head = el('div', 'modal-head');
+    head.append(icon('bot', 'modal-icon'), el('h2', null, `${count} question${count === 1 ? '' : 's'} from Auto`));
+    const body = el('div', 'au-qs');
+    const send = btn('btn-primary', 'play', 'Send and go on', 'The tickets whose questions are all answered go on', async () => {
+      const ready = list.filter((t) => t.questions.every((q, i) => has(t, i)));
+      const r = await post('/api/auto/answer', { answers: ready.map((t) => ({ key: t.key, at: t.result.at, picks: t.questions.map((q, i) => picked.get(id(t, i))) })) }, 'Answer');
+      if (!r) return;
+      for (const t of ready) t.questions.forEach((q, i) => picked.delete(id(t, i)));
+      closeAnswers();
+      toast(`${ready.map((t) => t.key).join(', ')} ${info.on ? 'goes on with your answer' : 'goes on once Auto runs again'}.`, 'ok');
+    });
+    send.classList.remove('btn-sm');
+    const id = (t, i) => `${t.key}:${t.result.at}:${i}`;
+    const has = (t, i) => { const p = picked.get(id(t, i)); return !!p && (p.option != null || !!(p.text || '').trim()); };
+    const check = () => {
+      const n = list.filter((t) => t.questions.every((q, i) => has(t, i))).length;
+      send.disabled = !n;
+      send.querySelector('span').textContent = n && n < list.length ? `Send ${n} of ${list.length} tickets` : 'Send and go on';
+    };
+    for (const t of list) {
+      t.questions.forEach((q, i) => {
+        const key = id(t, i);
+        if (!picked.has(key) && q.options.length) picked.set(key, { option: 0 });
+        const c = el('div', 'au-q');
+        const top = el('div', 'au-q-k');
+        top.append(el('b', null, t.key), el('span', 'au-sum', i ? '' : t.summary || ''));
+        if (!i && t.sessionId) top.append(btn('btn-ghost', 'app-window', 'Terminal', `Read ${t.key}’s conversation first`, () => openTab(t)));
+        c.append(top, el('p', 'au-q-t', q.q));
+        const rows = [];
+        const paint = () => { const p = picked.get(key) || {}; rows.forEach((r, n) => { const on = n === q.options.length ? p.option == null && p.text != null : p.option === n; r.classList.toggle('on', on); r.querySelector('input[type=radio]').checked = on; }); check(); };
+        const row = (label, note, set) => {
+          const r = el('label', 'au-o');
+          const rb = el('input');
+          rb.type = 'radio';
+          rb.name = key;
+          rb.addEventListener('change', () => { set(); paint(); });
+          const s = el('span', 'grow');
+          s.append(el('span', null, label));
+          if (note) s.append(el('small', null, note));
+          r.append(rb, s);
+          rows.push(r);
+          c.append(r);
+          return s;
+        };
+        q.options.forEach((o, n) => row(!n && q.options.length > 1 ? `${o.label} (recommended)` : o.label, o.note, () => picked.set(key, { option: n })));
+        const own = el('textarea', 'field-input');
+        own.rows = 2;
+        own.maxLength = 500;
+        own.placeholder = 'Your answer';
+        own.value = (picked.get(key) || {}).text || '';
+        const s = row('Something else', '', () => { picked.set(key, { text: own.value }); own.focus(); });
+        own.addEventListener('focus', () => { picked.set(key, { text: own.value }); paint(); });
+        own.addEventListener('input', () => { picked.set(key, { text: own.value }); check(); });
+        s.append(own);
+        body.append(c);
+        paint();
+      });
+    }
+    const foot = el('div', 'modal-actions');
+    const later = el('button', 'btn btn-ghost', 'Later');
+    later.type = 'button';
+    later.addEventListener('click', closeAnswers);
+    foot.append(later, send);
+    $ansBox.replaceChildren(head, body, foot);
+    check();
+    if ($ans.hidden) { $ans.hidden = false; $ans.ownerDocument.addEventListener('keydown', ansKey, true); }
   }
 
   /** The key: opens the ticket's log. */
@@ -337,7 +435,7 @@ export function createAuto(ctx) {
 
   function todayStrip(mine, finished) {
     const by = (l) => mine.filter((t) => t.lane === l);
-    const [dev, prep, queue, stopped] = ['dev', 'prep', 'queue', 'stopped'].map(by);
+    const [dev, prep, queue, stopped, aside] = ['dev', 'prep', 'queue', 'stopped', 'aside'].map(by);
     const bad = info.on ? dev.find((t) => t.devStopped) : null;
     const box = el('section', `au-strip${bad ? ' bad' : !info.on ? ' off' : ''}`);
     const h = el('div', 'au-strip-h');
@@ -354,7 +452,14 @@ export function createAuto(ctx) {
         btn('btn-primary', 'play', 'Continue', 'Go on with these tickets where they stopped', goOn));
       box.append(m);
     }
-    for (const t of finished) box.append(line(t, { dot: 'ok', text: t.lane === 'done' ? sayOf(t, info).text : `Done on DEV${t.result ? ` ${hhmm(t.result.at)}` : ''} · now watched` }, modeChip(t), 'done'));
+    if (aside.length) {
+      const q = aside.reduce((x, t) => x + t.questions.length, 0);
+      const m = el('div', 'au-info');
+      m.append(el('span', 'grow', `${q} question${q === 1 ? '' : 's'} from ${aside.length} ticket${aside.length === 1 ? '' : 's'}.${mine.length > aside.length && info.on ? ' The other tickets go on meanwhile.' : ''}`),
+        btn('btn-primary', 'check', `Answer ${q}`, 'All questions in one place', () => openAnswers()));
+      box.append(m);
+    }
+    for (const t of finished) box.append(line(t, { dot: 'ok', text: t.lane === 'done' ? sayOf(t, info).text : `Done on DEV${t.result ? ` ${hhmm(t.result.at)}` : ''}${t.chosen ? ` · ${t.chosen} choice${t.chosen === 1 ? '' : 's'} made by Claude` : ''} · now watched` }, modeChip(t), 'done'));
     if (dev.length) box.append(lane('DEV · one ticket at a time'));
     for (const t of dev) {
       box.append(line(t, sayOf(t, info), t === bad ? null : mainBtn(t)));
@@ -370,6 +475,8 @@ export function createAuto(ctx) {
       a.append(acts);
       box.append(a);
     }
+    if (aside.length) box.append(lane('Set aside · waits for your answer'));
+    for (const t of aside) box.append(line(t, sayOf(t, info), aside.length > 1 ? mainBtn(t) : null));
     if (prep.length) box.append(lane('Preparing · reads the ticket, plans, asks you'));
     for (const t of prep) box.append(line(t, sayOf(t, info), mainBtn(t)));
     if (queue.length) box.append(lane('Next'));
@@ -410,7 +517,7 @@ export function createAuto(ctx) {
     const t = ticketOf(rk);
     if (!t) return [];
     const c = el('span', `au-pill ${t.mode === 'auto' ? 'fast' : 'appr'}`, t.mode === 'auto' ? 'AUTO' : 'AUTO · Approve');
-    c.title = t.mode === 'auto' ? 'In Auto: does what the checklist ticks without asking' : 'In Auto: asks before every step';
+    c.title = t.mode === 'auto' ? 'In Auto: does what the checklist says Do it to, without asking' : 'In Auto: asks before every step';
     const out = [c];
     if (t.lane === 'watch' || t.step === 'qa' || t.step === 'review') out.push(el('span', 'au-pill info', `Watching${t.rounds ? ` · fix ${t.rounds} of ${info.maxRounds}` : ''}`));
     return out;
@@ -761,6 +868,14 @@ export function createAuto(ctx) {
     else if (error) body.append(el('div', 'pl-empty', `Couldn't read it: ${error}`));
     else if (!events.length) body.append(el('div', 'pl-empty', 'Nothing yet.'));
     else if (key) {
+      const chosen = events.flatMap((e) => e.chosen || []);
+      if (chosen.length) body.append(el('div', 'au-lane', 'Chosen by Claude'));
+      for (const x of chosen) {
+        const r = el('div', 'au-chose');
+        r.append(el('span', null, x.q ? `${x.q}: ${x.took}` : x.took));
+        if (x.not) r.append(el('small', null, `Not taken: ${x.not}`));
+        body.append(r);
+      }
       let day = '';
       for (const e of events) {
         if (e.day !== day) { day = e.day; body.append(el('div', 'au-lane', dayName(day))); }
@@ -768,6 +883,11 @@ export function createAuto(ctx) {
         const r = el('div', 'au-tl');
         r.append(el('span', 'au-dim', hhmm(e.at)), dot(l.dot), el('span', null, l.text));
         body.append(r);
+        if (e.left && e.left.length) {
+          const lr = el('div', 'au-tl');
+          lr.append(el('span', 'au-dim', ''), dot('soon'), el('span', 'au-dim', `Left out: ${e.left.join(', ')}`));
+          body.append(lr);
+        }
       }
     } else {
       for (const d of daysOf(events)) {
@@ -808,8 +928,8 @@ export function createAuto(ctx) {
 
   function presetOf(items) {
     if (!checklist) return 'custom';
-    for (const [p, ids] of Object.entries(checklist.presets)) {
-      if (checklist.groups.every((g) => g.items.every((i) => !!items[i.id] === ids.includes(i.id)))) return p;
+    for (const [p, want] of Object.entries(checklist.presets)) {
+      if (checklist.groups.every((g) => g.items.every((i) => items[i.id] === want[i.id]))) return p;
     }
     return 'custom';
   }
@@ -822,7 +942,7 @@ export function createAuto(ctx) {
     const h = el('h3');
     h.append(icon('bot'), document.createTextNode(' Auto'));
     sec.append(h);
-    sec.append(el('p', 'desc', 'Tickets set to Auto (Today’s plan › Auto) do what is ticked without asking; Claude asks the rest in the ticket’s tab. Tickets set to Approve ask everything. csm’s guard keeps every session to its ticket. A change applies from the next step csm sends.'));
+    sec.append(el('p', 'desc', 'What Claude does by itself on a ticket set to Auto (Today’s plan › Auto). A ticket set to Approve asks everything. A change applies from the next step csm sends.'));
     const bar = el('div', 'au-presets');
     bar.append(el('span', 'field-label', 'Start from'));
     const seg = el('span', 'au-mode');
@@ -831,38 +951,80 @@ export function createAuto(ctx) {
       const b = el('button', p === cur ? 'on' : '', checklist.names[p]);
       b.type = 'button';
       b.addEventListener('click', () => {
-        for (const g of checklist.groups) for (const i of g.items) a.items[i.id] = checklist.presets[p].includes(i.id);
+        a.items = { ...checklist.presets[p] };
+        if (p === 'full') a.bypass = true;
         paintTab();
         $panel.dispatchEvent(new Event('change', { bubbles: true }));
       });
       seg.append(b);
     }
     bar.append(seg);
-    const n = Object.values(a.items).filter(Boolean).length;
-    const total = checklist.groups.reduce((x, g) => x + g.items.length, 0);
-    bar.append(el('span', 'au-count', `${cur === 'custom' ? 'Custom · ' : ''}${n} of ${total} ticked`));
+    bar.append(el('span', 'au-count', cur === 'custom' ? 'Custom' : ''));
     sec.append(bar);
+    const asks = el('div', 'au-asks');
+    sec.append(asks);
+    const cl = el('label', 'au-f');
+    const cmd = el('input', 'field-input');
+    cmd.value = a.command || '';
+    cmd.placeholder = (tasks.info() && tasks.info().taskCommand) || '/command {key}';
+    cmd.spellcheck = false;
+    cmd.title = 'Runs the preparation and the code step. Empty: the task command (Task settings › Tasks).';
+    cmd.addEventListener('input', () => { a.command = cmd.value.trim(); });
+    cl.append(el('span', null, 'Command for Auto'), cmd);
+    const ul = el('div', 'au-f');
+    const us = el('span', 'au-mode');
+    for (const [v, name, title] of [['aside', 'Set it aside, go on', 'Its questions wait in csm; the other tickets go on'], ['stop', 'Stop and ask', 'Claude asks in the ticket’s terminal; its lane waits']]) {
+      const b = el('button', (a.unsure || 'aside') === v ? 'on' : '', name);
+      b.type = 'button';
+      b.title = title;
+      b.addEventListener('click', () => {
+        a.unsure = v;
+        for (const x of us.children) x.classList.toggle('on', x === b);
+        $panel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      us.append(b);
+    }
+    ul.append(el('span', null, 'When it has a question'), us);
+    ul.title = 'A thing set to Ask me, or a choice with no clear best answer';
+    sec.append(cl, ul);
+    const by = el('label', 'toggle au-item au-bypass');
+    const byCb = el('input');
+    byCb.type = 'checkbox';
+    byCb.checked = !!a.bypass;
+    byCb.addEventListener('change', () => { a.bypass = byCb.checked; });
+    by.append(byCb, el('span', 'au-it-l', 'Bypass permissions'), el('span', 'au-it-h', 'Claude Code itself asks nothing; csm’s guard still refuses what is listed at the bottom'));
+    sec.append(by);
     checklist.groups.forEach((g, gi) => {
       const gh = el('div', 'au-grp');
       gh.append(el('b', null, `${gi + 1}. ${g.label}`), el('span', 'au-src', g.src));
       sec.append(gh);
       for (const it of g.items) {
-        const l = el('label', 'toggle au-item');
-        const cb = el('input');
-        cb.type = 'checkbox';
-        cb.checked = !!a.items[it.id];
-        cb.dataset.auto = it.id;
-        cb.addEventListener('change', () => { a.items[it.id] = cb.checked; paintCount(); });
-        l.append(cb, el('span', 'au-it-l', it.label));
-        if (it.hint) l.append(el('span', 'au-it-h', it.hint));
+        const l = el('div', 'au-c3');
+        const name = el('span', 'au-c3-l', it.label);
+        if (it.hint) name.append(el('small', null, it.hint));
+        const m = el('span', 'au-mode x3');
+        m.setAttribute('role', 'group');
+        m.setAttribute('aria-label', it.label);
+        for (const [v, text] of [['do', 'Do it'], ['ask', 'Ask me'], ['skip', 'Skip']]) {
+          const b = el('button', v, text);
+          b.type = 'button';
+          b.dataset.auto = `${it.id}:${v}`;
+          const set = () => { const on = a.items[it.id] === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
+          set();
+          if ((v === 'skip' && it.noSkip) || (v === 'do' && it.noDo)) {
+            b.disabled = true;
+            b.title = v === 'skip' ? 'The ticket can’t go on without it' : 'Only you can do this one';
+          }
+          b.addEventListener('click', () => {
+            a.items[it.id] = v;
+            for (const x of m.children) { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); }
+            paintCount();
+            $panel.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+          m.append(b);
+        }
+        l.append(name, m);
         sec.append(l);
-      }
-      if (g.card) {
-        const lock = el('div', 'au-lock');
-        lock.append(icon('shield-check'), el('span', null, g.id === 'qa'
-          ? 'The push, DEV, the replies and the “fixed” @QA comment: one card per round — you approve, and csm’s guard asks once more for the push.'
-          : 'One push, the replies, resolving, asking the reviewers again: one card per round — you approve.'));
-        sec.append(lock);
       }
     });
     const w = el('div', 'au-grp');
@@ -894,7 +1056,6 @@ export function createAuto(ctx) {
       num('maxRounds', 'Stop a loop after', 1, 9, 'fix rounds, and tell me'),
       num('prepAtOnce', 'Prepare up to', 1, 4, 'tickets at once (the DEV lane always takes one)'),
       chk('showTab', 'Open a ticket’s tab in the csm-auto window when it starts a step (off: only when it waits for you)'),
-      chk('bypass', 'Bypass permissions: Claude Code itself asks nothing. The guard still refuses what is below, and still asks for what is not ticked above'),
       chk('waitWhileUsed', 'Wait while I use a ticket’s conversation (prompted in the last 10 minutes)'),
     );
     const dl = el('label', 'field-label', 'Other domains links may point to');
@@ -905,16 +1066,22 @@ export function createAuto(ctx) {
     dom.addEventListener('input', () => { a.domains = dom.value.split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean); });
     sec.append(dl, dom, el('p', 'hint', 'Always allowed: the Jira site, github.com and the staging sheet’s host. A comment or PR text with a link anywhere else is refused by the guard. Add your company’s domain and a step may also call its DEV / STG hosts.'));
     const never = el('div', 'au-never');
-    never.append(el('b', null, 'Never, whatever is ticked: '), document.createTextNode('push or merge into the release branch · release deploys · force-push anywhere but the ticket’s own branch · deleting a Jira issue · creating one without asking · another ticket’s Jira issue, branch or PR · links outside the allowed domains · claude.ai connectors · writes to tools named after the release environment · changing csm’s own files. The branches and deploys before the release (DEV, STG) are not held here.'));
+    never.append(el('b', null, 'Never, whatever is chosen: '), document.createTextNode('push or merge into the release branch · release deploys · force-push anywhere but the ticket’s own branch · deleting a Jira issue · creating one without asking · another ticket’s Jira issue, branch or PR · links outside the allowed domains · claude.ai connectors · writes to tools named after the release environment · changing csm’s own files. The branches and deploys before the release (DEV, STG) are not held here.'));
     sec.append(never);
     const sec2 = el('div', 'secure');
     sec2.append(icon('shield-check'), el('span', null, 'Kept in ~/.claude/csm-settings.json. Each step writes the ticket’s file (~/.claude/csm-auto/tickets) that the skills and the guard read; the skills append what they did to results.jsonl.'));
     sec.append(sec2);
     $panel.replaceChildren(sec);
+    paintCount();
     function paintCount() {
+      const all = checklist.groups.flatMap((g) => g.items);
+      const of = (v) => all.filter((i) => a.items[i.id] === v).map((i) => i.label);
+      const ask = of('ask');
+      const skip = of('skip');
+      asks.replaceChildren(el('b', null, ask.length ? `Asks you about ${ask.length}: ` : 'Asks nothing of this list. '), document.createTextNode(ask.join(' · ')));
+      if (skip.length) asks.append(el('br'), el('b', null, `Leaves out ${skip.length}: `), document.createTextNode(skip.join(' · ')));
       const c = presetOf(a.items);
-      const k = Object.values(a.items).filter(Boolean).length;
-      bar.querySelector('.au-count').textContent = `${c === 'custom' ? 'Custom · ' : ''}${k} of ${total} ticked`;
+      bar.querySelector('.au-count').textContent = c === 'custom' ? 'Custom' : '';
       for (const b of seg.children) b.classList.toggle('on', Object.keys(checklist.presets)[[...seg.children].indexOf(b)] === c);
     }
   }
@@ -948,6 +1115,6 @@ export function createAuto(ctx) {
 
   return {
     hooks, load, info: () => info, isOlder, strip, chips, cardLine, tabBody, resetPick, available, badge,
-    openHistory: () => openLog(null), closeLog, dialogOpen: () => !$overlay.hidden, overlays: [$overlay],
+    openHistory: () => openLog(null), closeLog, openAnswers, dialogOpen: () => !$overlay.hidden || !$ans.hidden, overlays: [$overlay, $ans],
   };
 }

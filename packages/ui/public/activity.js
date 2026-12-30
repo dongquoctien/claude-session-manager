@@ -141,7 +141,7 @@ export function createActivity(ctx) {
           const rest = String(e.text || '').replace(new RegExp(`^${String(e.key || '').replace(/[-]/g, '\\-')}(?!\\d):?\\s*`), '');
           add(rest ? rest[0].toUpperCase() + rest.slice(1) : 'Auto');
         }
-        if (e.what === 'waiting') t.append(el('span', 'need', 'waits for you'));
+        if (e.what === 'waiting' || e.what === 'asks') t.append(el('span', 'need', 'waits for you'));
         break;
       case 'qaFail':
         add(b(e.by), ` reported ${e.result === 'blocked' ? 'it could not be tested' : e.result === 'incomplete' ? 'testing is not finished' : 'a failure'}${e.env ? ` on ${String(e.env).toUpperCase()}` : ''}`);
@@ -233,7 +233,9 @@ export function createActivity(ctx) {
       }
       if (/^https:\/\//.test(e.url || '')) acts.append(link('btn-ghost', 'external-link', 'Open in Jira', e.url, e));
     } else if (e.kind === 'auto') {
-      if (/^[A-Z][A-Z0-9_]*-\d+$/.test(e.key || '') && e.what !== 'done') {
+      if (e.what === 'asks') {
+        acts.append(button('btn-primary', 'check', 'Answer', 'The questions of the tickets Auto set aside', () => { markRead([e.id]); ctx.answerAuto(); }));
+      } else if (/^[A-Z][A-Z0-9_]*-\d+$/.test(e.key || '') && e.what !== 'done') {
         acts.append(button('btn-primary', 'app-window', 'Open its tab', 'The ticket’s Claude session, in the csm-auto window', async (x) => {
           markRead([e.id]);
           x.disabled = true;

@@ -87,6 +87,7 @@ const MAX_ROUTINES = 20;
  * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
  * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
  * @property {DeploySettings} deploys  environments: their branch and deploy workflows
+ * @property {{ site: string, rooms: string[] }} chat  the team chat the user's review posts are looked for in ('' = off)
  * @property {CommentSettings} comments  Jira comments on the user's tickets
  * @property {BatchSettings} batch  several tasks at once (Select tasks)
  */
@@ -234,6 +235,7 @@ export function defaultSettings() {
     deploys: { envs: [], remerge: '', askQa: '', services: [], every: 5 },
     comments: { on: true, claude: true, every: 0, replyHours: 4, people: [], fix: '', reply: '' },
     batch: { post: '', sections: [] },
+    chat: { site: '', rooms: [] },
     auto: defaultAuto(),
   };
 }
@@ -479,6 +481,10 @@ export function normalizeSettings(raw) {
   out.comments.fix = cleanCommand(cm.fix);
   out.comments.reply = cleanCommand(cm.reply);
   const bt = r.batch && typeof r.batch === 'object' ? r.batch : {};
+  // Team chat: where the user's review posts are looked for (read only).
+  const ch = r.chat && typeof r.chat === 'object' ? r.chat : {};
+  out.chat.site = cleanSite(ch.site);
+  out.chat.rooms = cleanList(ch.rooms, (x) => x.length <= 60 && !/[\u0000-\u001f\u007f]/.test(x), 5);
   out.batch.post = cleanCommand(bt.post);
   out.batch.sections = cleanList(bt.sections, (x) => x.length <= 60, 5);
   out.auto = normalizeAuto(r.auto);
