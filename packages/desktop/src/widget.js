@@ -2,7 +2,7 @@ import { BrowserWindow, Menu, Notification, app, clipboard, dialog, globalShortc
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { liveSessionMap, checkForUpdate, downloadInstaller, progressText, cleanDownloads } from '@csm/core';
+import { liveSessionMap, checkForUpdate, downloadInstaller, installArgs, progressText, cleanDownloads } from '@csm/core';
 import { GH_KINDS, JIRA_TOAST_KINDS, ghToastText, ghToastXml, ghBreakdown } from './ghToast.js';
 import {
   buttonWindow,
@@ -42,7 +42,7 @@ import {
  *
  * @param {{ base: string, token: string, preload: string, stateFile: string,
  *           openOnStart?: boolean, onQuit: () => void,
- *           updater?: { check?: typeof checkForUpdate, download?: typeof downloadInstaller, canInstall?: () => boolean } }} opts
+ *           updater?: { check?: typeof checkForUpdate, download?: typeof downloadInstaller, canInstall?: () => boolean, run?: (file: string, args: string[]) => void } }} opts
  *   openOnStart — open the list once its page has loaded;
  *   updater — tests only: stand-ins for the update check / download
  */
@@ -402,6 +402,7 @@ export function createWidget(opts) {
     download: downloadInstaller,
     // Only the packaged Windows app installs itself.
     canInstall: () => process.platform === 'win32' && app.isPackaged,
+    run: (file, args) => spawn(file, args, { detached: true, stdio: 'ignore' }).unref(),
     ...(opts.updater || {}),
   };
   /** Latest release, when it is newer than this app (from the quiet check). */
@@ -477,8 +478,7 @@ export function createWidget(opts) {
       }
       tell(`Installing version ${r.version}…`, 'Claude Session Manager closes now and opens again when it is installed.');
       // The installer replaces this app: start it on its own, then quit.
-      const child = spawn(d.file, [], { detached: true, stdio: 'ignore' });
-      child.unref();
+      updater.run(d.file, installArgs(process.execPath, process.env.LOCALAPPDATA));
       opts.onQuit();
     } finally {
       clearTimeout(sendTimer);

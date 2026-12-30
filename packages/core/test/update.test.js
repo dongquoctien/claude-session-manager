@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { compareVersions, pickInstaller, checkForUpdate, downloadInstaller, progressText, cleanDownloads, RELEASE_REPO } from '../src/update.js';
+import { compareVersions, pickInstaller, checkForUpdate, downloadInstaller, installArgs, progressText, cleanDownloads, RELEASE_REPO } from '../src/update.js';
 
 const DL = `https://github.com/${RELEASE_REPO}/releases/download/v9.9.9/`;
 const BYTES = Buffer.from('not really an installer');
@@ -143,4 +143,15 @@ test('cleanDownloads removes the csm-update-* folders left behind, except the on
   assert.deepEqual(fs.readdirSync(base).sort(), ['csm-update-b', 'csm-update-file', 'something-else']);
   assert.equal(await cleanDownloads({ dir: path.join(base, 'missing') }), 0);
   fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('installArgs: by itself for a per-user install, the wizard for one for all users', () => {
+  const la = 'C:\\Users\\me\\AppData\\Local';
+  const auto = ['/S', '--updated', '--force-run'];
+  assert.deepEqual(installArgs('C:\\Users\\me\\AppData\\Local\\Programs\\App\\App.exe', la), auto);
+  assert.deepEqual(installArgs('c:\\users\\ME\\appdata\\local\\Programs\\App\\App.exe', la), auto);
+  assert.deepEqual(installArgs('C:\\Program Files\\App\\App.exe', la), []);
+  assert.deepEqual(installArgs('C:\\Users\\me\\AppData\\Local2\\App.exe', la), []);
+  assert.deepEqual(installArgs('D:\\App\\App.exe', la), []);
+  assert.deepEqual(installArgs('C:\\Users\\me\\AppData\\Local\\Programs\\App\\App.exe', undefined), []);
 });

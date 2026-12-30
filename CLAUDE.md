@@ -1403,6 +1403,11 @@ item says "Update to version X…". Download → temp folder, hashed while
 streaming, **deleted when the SHA-256 differs** (no digest → release page
 only); then the NSIS installer is started detached and the app quits.
 Verified on the real 0.5.1 asset (101 MB, digest matched).
+- **It installs by itself** (`installArgs`: `/S --updated --force-run`): no
+  wizard, and the app opens again. The wizard was easy to miss behind other
+  windows: the user opened the old app again and looked for 0.13.0's settings
+  in 0.12.4. Only for a per-user install (under %LOCALAPPDATA%); one for all
+  users needs Windows' admin prompt, so it keeps the wizard.
 - **Show the download.** 0.6.0 showed one notification, then nothing: on a
   slow line (~40 KB/s to GitHub's CDN, measured) the 0.6.1 update took
   ~10 minutes and looked like it did nothing, and quitting meanwhile lost it

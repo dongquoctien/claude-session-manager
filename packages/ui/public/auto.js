@@ -1031,7 +1031,7 @@ export function createAuto(ctx) {
     w.append(el('b', null, 'Watching and sessions'));
     sec.append(w);
     const chk = (key, label) => {
-      const l = el('label', 'toggle au-item');
+      const l = el('label', 'toggle au-item au-chk');
       const cb = el('input');
       cb.type = 'checkbox';
       cb.checked = !!a[key];

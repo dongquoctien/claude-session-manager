@@ -92,7 +92,7 @@ export {
   schemeFor, terminalFragment, installTerminalSchemes, fragmentPath, claudeThemeFile, listTerminalSchemes, stripJsonc, CSM_PALETTE,
   CSM_TABBAR_THEME, wtSettingsFiles, tabBarTheme, editTabBarTheme, tabBarState, setTabBarFollows,
 } from './terminalTheme.js';
-export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
+export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, installArgs, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
 export { ghStatus, ghAccounts, fetchMyPrs, parsePrs, reviewInfo, fetchReviewedPrs, parseReviewedPrs, probeActivity, parseProbe, GH_LOGIN_RE } from './github.js';
 export { diffActivity, factsOfMine, factsOfReviewed, groupEvents, notifyKind, pruneEvents, ACTIVITY_KINDS, JIRA_KINDS, QUIET_KINDS, ACTIVITY_KEEP_DAYS, ACTIVITY_MAX_EVENTS } from './ghActivity.js';
 export { findChatToken, loadChatToken, chatGet, threadName, postOf, chatUrl, mergeAsks, postState, ROOM_LIMIT } from './teamChat.js';
