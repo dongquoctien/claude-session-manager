@@ -15,6 +15,7 @@ import { createSettingsTabs, TAB_NAMES } from './settingsTabs.js';
 import { createStaging } from './staging.js';
 import { createDeploys, when as whenShort } from './deploys.js';
 import { createProgress } from './progress.js';
+import { createPosts } from './posts.js';
 import { createBatch } from './batch.js';
 import { dueChip, dueOptions, matchesDue, dueLabel } from './due.js';
 
@@ -208,7 +209,7 @@ export function createTasks(ctx) {
     if (p.reviewDecision === 'APPROVED') return { cls: 'approved', icon: 'git-pull-request', label: approvedText(p) };
     if (dismissed) return { cls: 'dismissed', icon: 'git-pull-request', label: 'Approval dismissed' };
     const w = reviewWait(p);
-    if (w && w.n && !w.answered) return { cls: 'open', icon: 'git-pull-request', label: `Open · asked ${w.n}×` };
+    if (w && w.n && !w.answered) return { cls: 'open', icon: 'git-pull-request', label: `Open · ${posts.on() ? 'posted' : 'asked'} ${w.n}×` };
     return { cls: 'open', icon: 'git-pull-request', label: 'Open' };
   }
 
@@ -276,8 +277,9 @@ export function createTasks(ctx) {
     }
     const okAt = info && info.github && info.github.okAt;
     if (okAt) {
+      const chatAt = posts.readAt();
       const r = el('span', null, `read ${hhmm(okAt)}`);
-      r.title = `Read from GitHub at ${hhmm(okAt)}; again every few minutes, and when a conversation of the task goes idle`;
+      r.title = `Read from GitHub at ${hhmm(okAt)}${chatAt ? `, from the chat at ${hhmm(chatAt)}` : ''}; again every few minutes, and when a conversation of the task goes idle`;
       if (all) head.append(el('span', null, '·'));
       head.append(r);
     }
@@ -431,7 +433,8 @@ export function createTasks(ctx) {
       span.append(list.length ? ` · ${plural(list.length, 'comment')}${calm ? ', nothing to answer' : ''}` : ' · no comments');
     }
     const asks = (p.asks || []).length;
-    if (asks) span.append(` · asked ${asks}×`);
+    if (asks) span.append(` · ${posts.on() ? 'posted' : 'asked'} ${asks}×`);
+    else if (posts.on() && posts.counts(p) && !p.isDraft && info.chat.ok) span.append(' · ', el('span', 'w', 'not posted'));
     const line = el('div', `pp-sum${cls ? ` ${cls}` : ''}`);
     line.append(icon(ic), span);
     line.title = span.textContent;
@@ -497,7 +500,7 @@ export function createTasks(ctx) {
       box.append(ppLine('', 'user-check', 'No approval yet', p.requested ? ` · review requested from ${p.requested} ${p.requested === 1 ? 'person' : 'people'}` : ''));
     }
     ppComments(box, p, n, approved);
-    box.append(askLine(p));
+    box.append(...askLine(p));
     return box;
   }
 
@@ -643,15 +646,20 @@ export function createTasks(ctx) {
     const parts = asks.length
       ? ['Asked for review ', el('b', null, `${asks.length}×`), ` · ${whenLabel(last.at)}${last.to ? ` · ${last.to}` : ''}`]
       : ['No review request recorded'];
+    // The team chat is set up: every request with its thread and conversation below.
+    if (posts.on() && !asks.length && !posts.counts(p)) return [];
+    const list = posts.list(p);
+    if (posts.on()) parts.splice(0, parts.length, ...(asks.length ? ['Posted for review ', el('b', null, `${asks.length}×`)] : ['Not posted for review']));
     const line = ppLine('ask', 'send', ...parts);
-    if (asks.length > 1) line.title = asks.map((a) => `${whenLabel(a.at)}${a.to ? ` · ${a.to}` : ''}`).join('\n');
+    if (asks.length > 1 && !posts.on()) line.title = asks.map((a) => `${whenLabel(a.at)}${a.to ? ` · ${a.to}` : ''}`).join('\n');
     const b = el('button', 'pp-mini');
     b.type = 'button';
-    b.append(icon('plus'), el('span', null, 'Asked again'));
+    b.append(icon('plus'), el('span', null, posts.on() ? 'Asked elsewhere' : 'Asked again'));
     b.title = 'You asked for a review some other way (a direct message, a call): count it';
     b.addEventListener('click', () => markAsked(p, b));
     line.append(b);
-    return line;
+    if (!list) return [line];
+    return [line, list];
   }
 
   async function markAsked(p, b) {
@@ -759,6 +767,18 @@ export function createTasks(ctx) {
     rerender: () => ctx.rerender(),
     openPop: togglePop,
     master: () => masterName(),
+  });
+
+  /** Review posts in the team chat: the lines in a PR's details, the filter. */
+  const posts = createPosts({
+    el, icon,
+    info: () => info,
+    when: whenLabel,
+    master: () => masterName(),
+    openSession: (x) => {
+      closeMenu();
+      ctx.doOpen(ctx.allSessions().find((y) => y.id === x.id) || { id: x.id, projectSlug: x.slug, title: x.title, cwdExists: true });
+    },
   });
 
   /** Where each task is (DEV / STG / PR / PROD): the bar, the line under it, its popup. */
@@ -2556,6 +2576,9 @@ export function createTasks(ctx) {
     $('set-stg-state').replaceChildren();
     $setFile.hidden = true;
     paintReviewLog(r.reviewLog);
+    $('set-chat-token').className = r.chatToken ? 'ok-line' : 'hint';
+    $('set-chat-token').replaceChildren(...(r.chatToken ? [icon('circle-check'), el('span', null, 'The token of the chat\'s command line tool is on this computer. It is only sent to the saved chat address.')]
+      : [el('span', null, 'No token found: make one in the chat\'s settings for its command line tool (tc), and csm uses the same file.')]));
     paintTerminal(r.terminal);
     paintTrash();
     paintToken();
@@ -2602,6 +2625,9 @@ export function createTasks(ctx) {
     $('set-rq-days').disabled = !(s.reviewRemindDays > 0);
     $('set-approvals').value = String(s.approvalsNeeded || 1);
     pills.get('skipPrLabels').set(s.skipPrLabels || []);
+    $('set-chat-site').value = s.chat.site;
+    pills.get('chatRooms').set(s.chat.rooms);
+    $('set-chat-state').replaceChildren();
     $('set-develop').value = s.rules.developBranch;
     $('set-master').value = s.rules.masterBranch;
     for (const inp of $setForm.querySelectorAll('[data-rule]')) inp.value = s.rules.commands[inp.dataset.rule] || '';
@@ -2649,6 +2675,25 @@ export function createTasks(ctx) {
     box.className = 'ok-line';
     box.append(icon('circle-check'), el('span', null, `${st.count} request${st.count === 1 ? '' : 's'} read, for ${st.prs} PR${st.prs === 1 ? '' : 's'} (${span})`));
   }
+  /** Team chat › Test: the rooms typed, at the saved address (the agent sends the token nowhere else). */
+  $('set-chat-test').addEventListener('click', async () => {
+    const out = $('set-chat-state');
+    const say = (cls, text) => { const x = el('span', cls); if (cls === 'ok-line') x.append(icon('circle-check')); x.append(el('span', null, text)); return x; };
+    const s = collect(true).chat;
+    if (!s.site || s.site !== current.settings.chat.site) return out.replaceChildren(say('hint', 'Save the address first, then test.'));
+    $('set-chat-test').disabled = true;
+    out.replaceChildren(say('hint', 'Reading…'));
+    try {
+      const r = await api('/api/chat/test', { method: 'POST', body: JSON.stringify({ rooms: s.rooms }) });
+      out.replaceChildren(...(r.rooms || []).map((x) => (x.ok
+        ? say('ok-line', `${x.room}: ${x.n} post${x.n === 1 ? '' : 's'} with your PRs${x.since ? ` since ${new Date(x.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''}`)
+        : say('gh-warn', `${x.room}: ${x.error}`))), ...(r.error ? [say('gh-warn', r.error)] : []));
+    } catch (err) {
+      out.replaceChildren(say('gh-warn', err.message));
+    } finally {
+      $('set-chat-test').disabled = false;
+    }
+  });
   $('set-rq-on').addEventListener('change', () => { $('set-rq-days').disabled = !$('set-rq-on').checked; });
 
   function closeSettings() {
@@ -2681,6 +2726,9 @@ export function createTasks(ctx) {
     s.reviewRemindDays = $('set-rq-on').checked ? Number($('set-rq-days').value) || 2 : 0;
     s.approvalsNeeded = Math.min(5, Math.max(1, Math.round(Number($('set-approvals').value) || 1)));
     s.skipPrLabels = pills.get('skipPrLabels').get(peek);
+    const chatSite = $('set-chat-site').value.trim();
+    // A page of the chat may be pasted: only its address counts.
+    s.chat = { site: /^https:\/\/[^/]+\//.test(chatSite) ? chatSite.split('/').slice(0, 3).join('/') : chatSite, rooms: pills.get('chatRooms').get(peek) };
     s.rules.developBranch = $('set-develop').value.trim();
     s.rules.masterBranch = $('set-master').value.trim();
     for (const inp of $setForm.querySelectorAll('[data-rule]')) s.rules.commands[inp.dataset.rule] = inp.value.trim();
@@ -2740,6 +2788,7 @@ export function createTasks(ctx) {
     const out = { push: (text) => list.push({ tab, text }) };
     if (sent.jiraSite && !saved.jiraSite) out.push('Jira site (must be https://…)');
     if (sent.taskCommand && !saved.taskCommand) out.push('task command (must start with /)');
+    if (sent.auto && sent.auto.command && !(saved.auto && saved.auto.command)) out.push('command for Auto (must start with /)');
     const lost = (a, b) => a.filter((x) => !b.includes(x));
     const pk = lost(sent.projectKeys.map((x) => x.toUpperCase()), saved.projectKeys);
     if (pk.length) out.push(`project keys ${pk.join(', ')}`);
@@ -2747,6 +2796,7 @@ export function createTasks(ctx) {
     tab = 'github';
     const repos = lost(sent.githubRepos, saved.githubRepos);
     if (repos.length) out.push(`repositories ${repos.join(', ')} (owner/name)`);
+    if (sent.chat && sent.chat.site && !saved.chat.site) out.push('team chat address (must be https://…)');
     tab = 'next';
     for (const k of Object.keys(sent.rules.commands)) if (sent.rules.commands[k] && !saved.rules.commands[k]) out.push(`command “${sent.rules.commands[k]}”`);
     tab = 'jira';
@@ -2922,6 +2972,12 @@ export function createTasks(ctx) {
       if (s.jiraSite) notes.push(`The file names another Jira site (${s.jiraSite}). ${site} is kept, because your stored token is sent to it: change the site on the Tasks tab and paste that site's token.`);
       s.jiraSite = site;
       if (!s.jiraEmail) s.jiraEmail = current.settings.jiraEmail;
+    }
+    // The chat's token is on this computer: a file never says where it goes.
+    const mine = current.settings.chat.site;
+    if (s.chat.site !== mine) {
+      if (s.chat.site) notes.push(`The file names a team chat (${s.chat.site}). Your token would be sent there, so it is not taken over: type the address yourself on the GitHub tab.`);
+      s.chat.site = mine;
     }
     let lost = [];
     try { lost = dropped(overlay(s, sent), s); } catch { /* an odd file: what is valid is shown */ }
@@ -3134,6 +3190,10 @@ export function createTasks(ctx) {
     deployOptions: (sessions, current) => deploys.filterOptions(sessions, taskOfSession, current),
     matchesDeploy: (s, v) => deploys.matches(taskOfSession(s), v),
     deployLabel: (v) => deploys.label(v),
+    /** The Review post filter (null: no team chat read). */
+    postOptions: (sessions, current) => posts.filterOptions(sessions, taskOfSession, current),
+    matchesPost: (s, v) => posts.matches(taskOfSession(s), v),
+    postLabel: (v) => posts.label(v),
     /** The Due filter (tasks' Jira due dates): options with counts, a match, its words. */
     dueOptions: (sessions) => dueOptions(sessions, taskOfSession),
     matchesDue: (s, v) => matchesDue(taskOfSession(s), v),

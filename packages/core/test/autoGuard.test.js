@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { decide, readOnlySql, hasMention, linkHosts } from '../src/autoGuard.js';
-import { AUTO_PRESETS } from '../src/auto.js';
+import { AUTO_PRESETS, itemsOf, splitItems } from '../src/auto.js';
 
 const cfg = {
   release: 'main', first: 'develop', stgBranch: 'staging',
   workflows: { dev: ['DEV-CD'], stg: ['STG-CD'], release: ['PROD-CD'] },
   releaseEnv: 'PROD', domains: ['example.atlassian.net', 'github.com'], autoDir: 'C:/Users/u/.claude/csm-auto',
 };
-const ticket = (o = {}) => ({ key: 'ABC-12', do: AUTO_PRESETS.rec, round: null, mentionHours: { days: [1, 2, 3, 4, 5], from: '09:00', to: '18:00' }, scope: { issue: 'ABC-12', related: ['ABC-20'], branches: ['feature/x'] }, ...o });
+const ticket = (o = {}) => ({ key: 'ABC-12', do: splitItems(itemsOf(AUTO_PRESETS.dev), 'auto').do, round: null, mentionHours: { days: [1, 2, 3, 4, 5], from: '09:00', to: '18:00' }, scope: { issue: 'ABC-12', related: ['ABC-20'], branches: ['feature/x'] }, ...o });
 const MON_10 = new Date(2026, 11, 28, 10, 0).getTime(); // a Monday
 const MON_20 = new Date(2026, 11, 28, 20, 0).getTime();
 const git = (dir, args) => (args.includes('@{push}') ? { ok: true, out: 'origin/ABC-12-fix' } : { ok: true, out: 'ABC-12-fix' });
@@ -31,7 +31,8 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const v = (input, o = {}) => {
   const r = decide(input, { ticket: o.t || ticket(), cfg, now: o.now || MON_10, cwd: o.cwd || 'D:/repo', git, gh, env, home: 'C:/Users/u' });
-  return r ? r.decision : null;
+  // 'redo': refused with how to write it so csm can read it (nobody is asked)
+  return !r ? null : r.decision === 'deny' && /only unreadable/.test(r.reason) ? 'redo' : r.decision;
 };
 const B = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 const P = (command) => ({ tool_name: 'PowerShell', tool_input: { command } });
@@ -41,7 +42,9 @@ const STOP = [D, A];
 function check(cases) {
   for (const [want, input, o] of cases) {
     const got = v(input, typeof o === 'function' ? o() : o);
-    const ok = Array.isArray(want) ? want.includes(got) : got === want;
+    // An 'ask' case is one that must not pass unseen; 'redo' is the stricter form of it, never of a real refusal's.
+    const ok = [want].flat().some((w) => got === w || got === 'redo');
+    if (want === null) assert.equal(got, null, `${input.tool_name} ${JSON.stringify(input.tool_input)} → ${got}, expected to pass`);
     assert.ok(ok, `${input.tool_name} ${JSON.stringify(input.tool_input)} → ${got}, expected ${want}`);
   }
 }

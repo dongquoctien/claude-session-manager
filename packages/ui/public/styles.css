@@ -2327,6 +2327,23 @@ body.widget .toast { left: 24px; right: 24px; bottom: 24px; }
 .pp-line a:hover, .pp-foot a:hover { text-decoration: underline; }
 .pp-quote { display: block; margin: 3px 0 2px; padding: 4px 8px; border-left: 2px solid color-mix(in srgb, var(--err) 55%, transparent); background: color-mix(in srgb, var(--text) 4%, transparent); border-radius: 0 6px 6px 0; color: var(--text); font-style: italic; }
 .pp-mini { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: 600 11px/18px -apple-system, "Segoe UI", sans-serif; cursor: pointer; white-space: nowrap; }
+/* Review posts of a PR (posts.js): where, when, the conversation that posted it. */
+#set-chat-state { display: grid; gap: 2px; min-width: 0; }
+#set-chat-state .ok-line { margin-top: 0; }
+.chat-test { margin-top: 8px; }
+.pp-posts { display: grid; gap: 5px; margin: 5px 0 0 19px; }
+.pp-post { display: grid; grid-template-columns: 13px minmax(0, 1fr) auto; align-items: center; gap: 2px 6px; min-height: 32px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px; background: color-mix(in srgb, var(--text) 2%, transparent); color: var(--dim-2); }
+.pp-post > .icon { width: 13px; height: 13px; color: var(--info); }
+.pp-post .w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-post:not(.miss) .w { display: flex; gap: 4px; }
+.pp-post .w b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+.pp-post .w .t { flex: none; }
+.pp-post .s { grid-column: 2 / 4; display: flex; gap: 4px; min-width: 0; font-size: 11.5px; white-space: nowrap; }
+.pp-post .lnk { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0; border: 0; background: none; color: var(--accent-fg); font: inherit; cursor: pointer; }
+.pp-post .lnk:hover { text-decoration: underline; }
+.pp-post.miss { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: color-mix(in srgb, var(--warn) 7%, transparent); }
+.pp-post.miss > .icon { color: var(--warn); }
+a.pp-mini { text-decoration: none; }
 .pp-mini:hover { border-color: var(--accent-dim); }
 .pp-mini:disabled { opacity: .6; cursor: default; }
 .pp-mini .icon { width: 11px; height: 11px; }
@@ -3658,7 +3675,7 @@ body.widget:has(.front-pill) .to-top, body.widget:has(.toast.show) .to-top { bot
 /* Auto (auto.js): a ticket's log and the history. */
 .modal.modal-auto { width: min(560px, calc(100% - 40px)); max-width: none; max-height: calc(100% - 78px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 12px); max-height: calc(100% - 12px); }
-#auto-overlay { z-index: 105; }
+#auto-overlay, #auto-answer-overlay { z-index: 105; }
 @media (max-width: 480px) { body:not(.widget) .plan-btn.auto-on .lbl { display: none; } }
 .modal-auto .pl-foot { justify-content: flex-end; }
 .au-logtop { padding: 0 16px 10px; font-size: 12.5px; color: var(--dim-2); }
@@ -3761,7 +3778,47 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
 
 /* The line of a task's card while its Auto session works or waits. */
 .au-now { display: flex; align-items: center; gap: 9px; margin-top: 7px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; border: 1px solid var(--border); }
-.au-now .au-what { flex: 1 1 auto; }
+/* One line on a card: the text shortens (its tooltip has it all), the button never wraps. */
+.au-now .au-what { flex: 1 1 auto; display: block; white-space: nowrap; text-overflow: ellipsis; }
+.au-now .btn, .au-li .btn, .au-acts .btn { flex: none; white-space: nowrap; }
+.au-asks { margin: 8px 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; line-height: 1.5; color: var(--text-dim); background: var(--bg); }
+.au-asks b { color: var(--text); }
+/* One thing of the checklist: Do it / Ask me / Skip. */
+.au-c3 { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); font-size: 12.5px; }
+.au-c3-l { flex: 1 1 auto; min-width: 0; color: var(--text); }
+.au-c3-l small, .au-o small, .au-chose small { display: block; font-size: 11.5px; color: var(--dim-2); }
+.au-mode.x3 { flex: none; }
+.au-mode.x3 button { min-width: 58px; }
+.au-mode.x3 button.ask.on { background: var(--warn); color: #1a1815; }
+.au-mode.x3 button.skip.on { background: var(--dim-2); color: var(--bg); }
+.au-mode.x3 button:disabled { opacity: .35; cursor: not-allowed; }
+.au-f { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 12.5px; }
+.au-f > span:first-child { flex: 0 0 150px; }
+.au-f .field-input { flex: 1 1 auto; min-width: 0; margin: 0; }
+@media (max-width: 560px) {
+  .au-mode.x3 button { min-width: 0; padding: 2px 8px; }
+  .au-f { flex-wrap: wrap; }
+  .au-f > span:first-child { flex-basis: 100%; }
+}
+/* The questions of tickets set aside. */
+.modal.modal-answer { width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); display: flex; flex-direction: column; overflow: hidden; }
+.modal-answer .modal-head, .modal-answer .modal-actions { flex: none; }
+.au-qs { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.au-q { padding: 12px 0; border-top: 1px solid var(--border); }
+.au-q:first-child { border-top: 0; padding-top: 2px; }
+.au-q-k { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.au-q-k b { flex: none; color: var(--accent-fg); }
+.au-q-k .au-sum { flex: 1 1 auto; font-size: 12px; color: var(--dim-2); }
+.au-q-k .btn { flex: none; }
+.au-q-t { margin: 3px 0 6px; font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.au-o { display: flex; gap: 8px; margin: 5px 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.au-o.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.au-o > .grow { flex: 1 1 auto; min-width: 0; }
+.au-o input[type="radio"] { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.au-o textarea { display: none; width: 100%; margin: 6px 0 0; font-size: 12.5px; resize: vertical; }
+.au-o.on textarea { display: block; }
+.au-chose { padding: 6px 12px; font-size: 12.5px; color: var(--text); border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.au-lane + .au-chose { border-top: 0; }
 .au-now.run { background: color-mix(in srgb, var(--ok) 9%, transparent); border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); }
 .au-now.wait { background: color-mix(in srgb, var(--warn) 13%, transparent); border-color: color-mix(in srgb, var(--warn) 38%, var(--border)); }
 .au-now.stop { background: color-mix(in srgb, var(--err) 9%, transparent); border-color: color-mix(in srgb, var(--err) 35%, var(--border)); }

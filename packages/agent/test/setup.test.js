@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { createServer } from '../src/server.js';
 import { buildPack, checkPack, skillState, mergePack, looksSecret, commandSkills } from '../src/setupService.js';
-import { normalizeSettings, AUTO_PRESETS } from '@csm/core';
+import { normalizeSettings, AUTO_PRESETS, autoItemsOf } from '@csm/core';
 
 // Set up csm + setup packs + the Auto / Claude routes, against a fake
 // ~/.claude (CLAUDE_CONFIG_DIR). Claude Code's status and the Auto runner are
@@ -39,7 +39,7 @@ before(async () => {
     staging: { workbook: 'https://x.sharepoint.com/a.xlsx', name: 'Me', testers: ['Q'] },
     plan: { files: ['C:\\plans\\{date}.md'] },
     comments: { fix: '/qa {key}' },
-    auto: { items: Object.fromEntries(AUTO_PRESETS.rec.map((id) => [id, true])) },
+    auto: { items: autoItemsOf(AUTO_PRESETS.dev) },
   }));
   skill('todo', { 'SKILL.md': '---\nname: todo\n---\nWorks on a ticket. --auto too.\n', 'references/a.md': 'ref\n', '.env': 'SECRET=1\n', 'state/storage-state.json': '{}' });
   skill('qa', { 'SKILL.md': '---\nname: qa\n---\nQA\n' });
@@ -89,8 +89,8 @@ test('a pack: team settings only, ticked skills without secrets, Auto only when 
   assert.equal(pack.settings.jiraSite, 'https://team.example.net');
   assert.deepEqual(pack.settings.staging.testers, ['Q']);
   const withAuto = buildPack(s, { skills: [], auto: true });
-  assert.equal(withAuto.auto.preset, 'rec');
-  assert.equal(withAuto.minCsm, '0.11.0');
+  assert.equal(withAuto.auto.preset, 'dev');
+  assert.equal(withAuto.minCsm, '0.13.0');
 });
 
 test('checkPack refuses what is not a pack, a bad path, a skill without SKILL.md', () => {
@@ -163,7 +163,7 @@ test('routes: skills, export, preview (new / same / diff), apply with a backup o
   r = await api('/api/setup/apply', { pack: autoPack, settings: false, skills: [], autoItems: false });
   assert.equal(r.body.settings, null);
   r = await api('/api/setup/apply', { pack: autoPack, settings: false, skills: [], autoItems: true });
-  assert.equal(Object.entries(r.body.settings.auto.items).filter(([, v]) => v).length, AUTO_PRESETS.careful.length);
+  assert.equal(Object.entries(r.body.settings.auto.items).filter(([, v]) => v === 'do').length, AUTO_PRESETS.careful.length);
   assert.equal(r.body.settings.jiraEmail, 'me@example.net', 'settings: false keeps everything else');
   r = await api('/api/setup/check');
   assert.equal(r.status, 200);
@@ -194,5 +194,5 @@ test('Auto routes: key checks, list, nothing starts without Claude Code', async 
   assert.equal(r.body.tickets.length, 0);
   r = await api('/api/settings');
   assert.ok(r.body.autoChecklist.groups.length >= 5);
-  assert.deepEqual(Object.keys(r.body.autoChecklist.presets), ['careful', 'rec', 'stg']);
+  assert.deepEqual(Object.keys(r.body.autoChecklist.presets), ['careful', 'dev', 'full']);
 });

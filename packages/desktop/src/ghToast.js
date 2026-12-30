@@ -121,7 +121,7 @@ export function ghToastText(e) {
     case 'auto':
       // Auto (today's tickets in background sessions): waits / round / done.
       title = clip(e.text || `Auto · ${e.key || ''}`, 120);
-      body = e.what === 'waiting' ? 'Open its tab in the csm-auto window to answer.' : '';
+      body = e.what === 'asks' ? 'Click to answer it in csm; the other tickets go on.' : e.what === 'waiting' ? 'Open its tab in the csm-auto window to answer.' : '';
       sub = 'Auto';
       button = null;
       break;

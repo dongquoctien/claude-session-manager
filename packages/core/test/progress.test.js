@@ -348,3 +348,17 @@ test('commits missing with no QA failure: one line, a plain reminder', () => {
   assert.deepEqual(p.items.map((x) => [x.id, x.kind]), [['remerge', 'remind']]);
   assert.equal(words(p.items[0].short), '1 new commit not on STG');
 });
+
+test('team chat: where it was posted, how many PRs were not', () => {
+  const at = Date.UTC(2026, 0, 5);
+  const asked = { asks: [{ at, to: 'dev thread', post: { room: 'dev', thread: { short: 'Deploy 31/12' } } }] };
+  const line = (p) => p.items[0].short.map((x) => x.t || '@').join('');
+  const next = { id: 'askReview', kind: 'action', chat: 'dev', text: [{ t: 'x' }] };
+  let p = taskProgress(t({ status: 'Ready for Prod', hasBranch: true, prs: [pr({})], next }), rules, o);
+  assert.equal(line(p), 'Not posted in dev yet');
+  assert.equal(p.items[0].label, 'Post PR');
+  p = taskProgress(t({ status: 'Ready for Prod', hasBranch: true, prs: [pr({ ...asked }), pr({ number: 9 })], next }), rules, o);
+  assert.equal(line(p), '1 of 2 PRs posted');
+  p = taskProgress(t({ status: 'Ready for Prod', hasBranch: true, prs: [pr({ ...asked })] }), rules, o);
+  assert.match(line(p), /^Posted in Deploy 31\/12 ·@ · 0 of \d approvals?$/);
+});

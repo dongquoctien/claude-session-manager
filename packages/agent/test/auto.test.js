@@ -35,7 +35,7 @@ function harness(o = {}) {
     projectKeys: ['ABC'], taskCommand: '/todo {key}', comments: { fix: '/qa-verdict {key}' },
     rules: { masterBranch: 'main', developBranch: 'develop', commands: { feedback: '/pr-feedback {key}' } },
     deploys: { envs: [{ name: 'DEV', branch: 'develop', workflows: ['DEV-CD'] }, { name: 'STG', branch: 'staging', workflows: ['STG-CD'] }, { name: 'PROD', branch: 'main', workflows: ['PROD-CD'] }] },
-    auto: { items: items(AUTO_PRESETS.rec), showTab: false, prepAtOnce: 1, ...(o.auto || {}) },
+    auto: { items: items(AUTO_PRESETS.dev), showTab: false, prepAtOnce: 1, ...(o.auto || {}) },
   });
   const calls = [];
   const liveMap = new Map();
@@ -66,6 +66,8 @@ function harness(o = {}) {
     trusted: () => (o.trusted === undefined ? true : o.trusted),
     sleep: async () => {},
     timer: false,
+    ...(o.sheet ? { sheet: o.sheet } : {}),
+    ...(o.clock ? { now: () => o.clock.now } : {}),
   });
   return { svc, calls, liveMap, tabs, settings };
 }
@@ -110,7 +112,7 @@ test('a day: prep lane → planned → DEV lane → watching → a QA round with
   assert.ok(!bg[0].args.includes('bypassPermissions'), 'only when the user turned it on');
   // the ticket file names the session (the guard finds it) and splits the checklist
   let doc = JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8'));
-  assert.equal(doc.do.length, 14);
+  assert.ok(doc.do.includes('qaFix') && doc.ask.includes('prOpen'));
   assert.deepEqual(doc.sessions, [ID(1)]);
   assert.deepEqual(doc.scope.branches, ['ABC-1-fix']);
   // guard files are there
@@ -235,6 +237,28 @@ test('a waiting ticket gets its tab once per quarter hour and an event', async (
   assert.equal(h.tabs.length, 1);
   assert.equal(h.tabs[0].id8, id.slice(0, 8));
   assert.equal(events.filter((e) => e.what === 'waiting').length, 1);
+});
+
+test('a question asked minutes after the step began is told at once, without a second tab', async () => {
+  reset();
+  const events = [];
+  const clock = { now: Date.now() };
+  const h = harness({ events, clock });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  const id = readDay().tickets[0].sessionId;
+  await h.svc.tab('ABC-1'); // opened with the step
+  const n = h.tabs.length;
+  const told = () => events.filter((e) => e.what === 'waiting').length;
+  const at = clock.now + 60_000;
+  h.liveMap.set(id, { status: 'waiting', waitingFor: 'input needed', since: at });
+  clock.now = at + 5_000;
+  await h.svc.tick();
+  assert.equal(told(), 0, 'somebody may be answering it');
+  clock.now = at + 25_000;
+  await h.svc.tick();
+  await h.svc.tick();
+  assert.deepEqual([told(), h.tabs.length], [1, n]);
 });
 
 test('stop, then remove takes the ticket file away', async () => {
@@ -591,4 +615,108 @@ test('edit: order, a ticket QA failed starts with the QA command, again puts a s
   await h.svc.edit({ again: ['ABC-3'] });
   assert.equal(readDay().tickets[0].step, 'queued');
   assert.equal(readDay().tickets[0].next, 'qa');
+});
+
+test('set aside: questions free the lane, the answer goes into the ticket file and the step goes on', async () => {
+  reset();
+  const events = [];
+  const h = harness({ events });
+  await h.svc.edit({ add: [{ key: 'ABC-1' }, { key: 'ABC-2' }], on: true });
+  await h.svc.tick();
+  h.liveMap.set(ID(1), { status: 'idle' });
+  const questions = [{ q: 'Which scope?', item: 'scope', options: [{ label: 'Three routes', go: true }, { label: 'All' }] }, { q: 'Merge to staging now?', item: 'stgMerge', options: [{ label: 'Merge', go: true }, { label: 'Not now' }] }];
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'question', questions });
+  await h.svc.tick();
+  let i = await h.svc.info();
+  const t = i.tickets[0];
+  assert.equal(t.state, 'asks');
+  assert.equal(t.lane, 'aside');
+  assert.equal(t.questions.length, 2);
+  assert.equal(events.filter((e) => e.what === 'asks').length, 1);
+  assert.equal(h.calls.filter((c) => c.args[0] === '--bg').length, 2, 'the other ticket started meanwhile');
+  assert.equal(i.tickets[1].state, 'working');
+  await h.svc.tick();
+  assert.equal(events.filter((e) => e.what === 'asks').length, 1, 'told once');
+
+  // refused: an old question, a question left open, an option that is not there
+  assert.equal((await h.svc.answer([{ key: 'ABC-1', at: 5, picks: [{ option: 0 }, { option: 0 }] }])).status, 409);
+  assert.equal((await h.svc.answer([{ key: 'ABC-1', at: t.result.at, picks: [{ option: 0 }] }])).status, 400);
+  assert.equal((await h.svc.answer([{ key: 'ABC-1', at: t.result.at, picks: [{ option: 0 }, { option: 7 }] }])).status, 400);
+  assert.equal((await h.svc.answer([{ key: 'ABC-2', at: t.result.at, picks: [] }])).status, 409);
+  assert.equal(readDay().tickets[0].step, 'investigate', 'nothing changed');
+
+  const r = await h.svc.answer([{ key: 'ABC-1', at: t.result.at, picks: [{ text: 'Only two\n$(rm) routes' }, { option: 0 }] }]);
+  assert.deepEqual(r, { ok: true, keys: ['ABC-1'] });
+  h.liveMap.set(ID(2), { status: 'idle' });
+  result({ key: 'ABC-2', phase: 'investigate', outcome: 'done' });
+  await h.svc.tick();
+  const sent = h.calls.filter((c) => c.args[0] === '--bg' && c.args[2].startsWith('ABC-1')).at(-1);
+  assert.ok(sent.args.includes('--resume'));
+  assert.equal(sent.args.at(-1), '/todo ABC-1 --auto --phase=investigate', 'the answer is never in the command');
+  const doc = JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8'));
+  assert.deepEqual(doc.answers.map((a) => [a.q, a.a]), [['Which scope?', 'Only two $(rm) routes'], ['Merge to staging now?', 'Merge']]);
+  assert.ok(doc.do.includes('stgMerge') && doc.do.includes('stgPr'), 'a yes counts for this step');
+  assert.equal(h.svc.tampered(h.settings, readDay()), null);
+  // … and not for the next one
+  h.liveMap.set([...h.liveMap.keys()].at(-1), { status: 'idle' });
+  await h.svc.stop('ABC-2');
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'done', at: new Date(Date.now() + 1000).toISOString() });
+  await h.svc.tick();
+  assert.equal(readDay().tickets[0].step, 'implement');
+  assert.ok(JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8')).ask.includes('stgMerge'));
+  assert.ok(h.svc.history('ABC-1').some((e) => e.what === 'answered'));
+});
+
+test('an answered round goes on as the same round', async () => {
+  reset();
+  const data = { tasks: { 'ABC-1': { key: 'ABC-1', progress: { phase: 'stg', items: [{ id: 'qaFix', commentId: '9' }] }, prs: [] } } };
+  const h = harness({ data });
+  await h.svc.edit({ add: [{ key: 'ABC-1', from: 'qa' }], on: true });
+  await h.svc.tick();
+  assert.equal(readDay().tickets[0].rounds, 1);
+  h.liveMap.set(ID(1), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'qa', outcome: 'question', questions: [{ q: 'Two fixes?', options: [{ label: 'A' }] }] });
+  const at = (await h.svc.info()).tickets[0].result.at;
+  await h.svc.answer([{ key: 'ABC-1', at, picks: [{ option: 0 }] }]);
+  await h.svc.tick();
+  const t = readDay().tickets[0];
+  assert.equal(t.step, 'qa');
+  assert.equal(t.rounds, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(ticketFile('ABC-1'), 'utf8')).round.comments, ['9']);
+});
+
+test('the staging sheet: only when set to Do it, a failed row only after its round, each once', async () => {
+  const task = { key: 'ABC-1', progress: { phase: 'stg', items: [] }, prs: [], staging: { step: { id: 'stgAdd' } } };
+  const run = async (sheet) => {
+    reset();
+    const did = [];
+    const h = harness({ data: { tasks: { 'ABC-1': task } }, sheet: async (k, s) => { did.push([k, s]); return { what: 'x' }; }, auto: { items: { ...items(AUTO_PRESETS.dev), sheet } } });
+    await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+    await h.svc.tick();
+    h.liveMap.set(ID(1), { status: 'idle' });
+    result({ key: 'ABC-1', phase: 'investigate', outcome: 'done' });
+    await h.svc.tick();
+    assert.deepEqual(did, [], 'not before DEV is done');
+    h.liveMap.set(ID(2), { status: 'idle' });
+    result({ key: 'ABC-1', phase: 'verify', outcome: 'done' });
+    await h.svc.tick();
+    await h.svc.tick();
+    return { h, did };
+  };
+  assert.deepEqual((await run('ask')).did, []);
+  const { h, did } = await run('do');
+  assert.deepEqual(did, [['ABC-1', 'stgAdd']]);
+  // QA failed it: nothing until the round for it is finished
+  task.staging.step = { id: 'stgFailed' };
+  await h.svc.tick();
+  assert.equal(did.length, 1, 'the fix does not exist yet');
+  task.progress.items = [{ id: 'qaFix', commentId: '5' }];
+  await h.svc.tick();
+  assert.equal(readDay().tickets[0].step, 'qa');
+  assert.equal(did.length, 1);
+  h.liveMap.set(ID(3), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'qa', outcome: 'done', at: new Date(Date.now() + 1000).toISOString() });
+  await h.svc.tick();
+  await h.svc.tick();
+  assert.deepEqual(did, [['ABC-1', 'stgAdd'], ['ABC-1', 'stgFailed']]);
 });

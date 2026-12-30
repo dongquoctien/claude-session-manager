@@ -66,10 +66,12 @@ import {
   CLAUDE_INSTALL,
   AUTO_GROUPS,
   AUTO_PRESETS,
+  autoItemsOf,
   PRESET_NAMES,
   AUTO_MODES,
 } from '@csm/core';
 import { createTaskService } from './taskService.js';
+import { createChatService } from './chatService.js';
 import { createPlanService } from './planService.js';
 import { createActivityService } from './activityService.js';
 import { createStagingService } from './stagingService.js';
@@ -160,7 +162,9 @@ export function createServer(opts = {}) {
   const cacheMs = opts.cacheMs ?? 3000;
   const liveHub = createLiveHub(opts.live);
   const frontHub = createFrontHub({ liveHub, ...(opts.front || {}) });
-  const taskService = opts.taskService || createTaskService(opts.taskDeps);
+  // Review posts in the team chat: tests get it only by asking (chatDeps).
+  const chat = createChatService(opts.chatDeps);
+  const taskService = opts.taskService || createTaskService({ chat, ...(opts.taskDeps || {}) });
   const planService = createPlanService({ taskService, now: opts.planNow });
   const activity = createActivityService({ taskService, ...(opts.activityDeps || {}) });
   const staging = createStagingService({ taskService, ...(opts.stagingDeps || {}) });
@@ -182,6 +186,28 @@ export function createServer(opts = {}) {
       const settings = readSettings();
       const all = await getSessions();
       return fullTaskData(settings, all, { wait: true });
+    },
+    // The staging sheet, for a ticket whose checklist says Do it: what the
+    // task's own step asks, through the same checks as the dialogs.
+    sheet: async (key, stepId) => {
+      const settings = readSettings();
+      const all = await getSessions();
+      const data = await staging.attach(taskService.info(all, settings), all, settings, { fresh: true });
+      const step = data.tasks[key] && data.tasks[key].staging && data.tasks[key].staging.step;
+      if (!step || step.id !== stepId) return null; // done meanwhile
+      if (stepId === 'stgAdd') {
+        const i = await staging.addInfo(settings, data, all, key);
+        const repos = i.rows.map((r) => r.repo).filter((r) => (step.add || []).includes(r));
+        const late = i.rows.some((r) => repos.includes(r.repo) && r.notPushed);
+        const status = step.status === 'selected' && !late ? 'selected' : 'waiting';
+        await staging.add(settings, data, all, { key, repos, status, tester: i.tester || '' });
+        return { what: `added ${repos.join(', ')} as ${status === 'selected' ? 'Selected' : 'Waiting'}` };
+      }
+      const picks = (step.changes || []).filter((x) => x.set === 'batch');
+      if (!picks.length) throw new Error('the fix is not pushed yet');
+      const list = staging.plan(settings, data, picks).map((x) => x.change);
+      await staging.write(settings, data, list.map((x) => ({ id: x.id, set: x.set, tok: x.tok })));
+      return { what: `back to In Batch: ${list.map((x) => x.repo).join(', ')}` };
     },
     ...(opts.autoDeps || {}),
   });
@@ -223,9 +249,20 @@ export function createServer(opts = {}) {
       const mode = body.mode && keyOf(body.mode.key) && AUTO_MODES.includes(body.mode.mode) ? { key: keyOf(body.mode.key), mode: body.mode.mode } : null;
       const modes = (Array.isArray(body.modes) ? body.modes : []).slice(0, 24).map((m) => ({ key: keyOf(m && m.key), mode: m && m.mode })).filter((m) => m.key && AUTO_MODES.includes(m.mode));
       const on = typeof body.on === 'boolean' ? body.on : null;
-      if (on === true && !settings.taskCommand) return send(res, 400, { error: 'Set the task command in Task settings › Tasks first.' });
+      if (on === true && !settings.auto.command && !settings.taskCommand) return send(res, 400, { error: 'Set the task command in Task settings › Tasks first.' });
       await auto.edit({ add, remove, mode, modes, order: keys(body.order), again: keys(body.again), on });
       if (on === true || (add.length && on !== false)) auto.tick().catch(() => {});
+      return send(res, 200, await auto.info());
+    }
+    if (url.pathname === '/api/auto/answer') {
+      // Option numbers of the questions as last read, or the user's own words:
+      // kept in the ticket's file as data, never part of a command.
+      const list = (Array.isArray(body.answers) ? body.answers : []).slice(0, 12)
+        .map((a) => ({ key: keyOf(a && a.key), at: Number(a && a.at), picks: (Array.isArray(a && a.picks) ? a.picks : []).slice(0, 6) }));
+      if (list.some((a) => !a.key || !Number.isFinite(a.at))) return send(res, 400, { error: 'Not a task key' });
+      const r = await auto.answer(list);
+      if (r.error) return send(res, r.status || 409, r);
+      auto.tick().catch(() => {});
       return send(res, 200, await auto.info());
     }
     const key = keyOf(body.key);
@@ -1029,8 +1066,10 @@ export function createServer(opts = {}) {
           gh,
           // Review requests recorded (Task settings › Pull requests).
           reviewLog: reviewLogStats(),
+          // Team chat: is its command line tool's token on this computer (never the token)?
+          chatToken: chat.hasToken(),
           // Task settings › Auto: the checklist and its presets.
-          autoChecklist: { groups: AUTO_GROUPS, presets: AUTO_PRESETS, names: PRESET_NAMES },
+          autoChecklist: { groups: AUTO_GROUPS, presets: Object.fromEntries(Object.entries(AUTO_PRESETS).map(([p, ids]) => [p, autoItemsOf(ids)])), names: PRESET_NAMES },
           // Terminal colours: only Windows Terminal takes a scheme.
           terminal: {
             wt: process.platform === 'win32' && !!findWindowsTerminal(),
@@ -1050,6 +1089,17 @@ export function createServer(opts = {}) {
         dropCache();
         taskService.reset();
         return send(res, 200, { ok: true, settings: saved });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/chat/test') {
+        // Task settings › Team chat › Test: the rooms being typed, always at
+        // the SAVED address (the token goes nowhere else).
+        const body = (await readJson(req)) || {};
+        const { site } = readSettings().chat;
+        const { rooms } = normalizeSettings({ chat: { rooms: body.rooms } }).chat;
+        if (!site) return send(res, 409, { error: 'Save the chat address first, then test.' });
+        if (!rooms.length) return send(res, 400, { error: 'Add a room first.' });
+        return send(res, 200, await chat.test(site, rooms));
       }
 
       if (req.method === 'POST' && url.pathname === '/api/settings/check') {

@@ -95,6 +95,8 @@ export {
 export { checkForUpdate, compareVersions, pickInstaller, downloadInstaller, progressText, cleanDownloads, STALL_MS, RELEASE_REPO } from './update.js';
 export { ghStatus, ghAccounts, fetchMyPrs, parsePrs, reviewInfo, fetchReviewedPrs, parseReviewedPrs, probeActivity, parseProbe, GH_LOGIN_RE } from './github.js';
 export { diffActivity, factsOfMine, factsOfReviewed, groupEvents, notifyKind, pruneEvents, ACTIVITY_KINDS, JIRA_KINDS, QUIET_KINDS, ACTIVITY_KEEP_DAYS, ACTIVITY_MAX_EVENTS } from './ghActivity.js';
+export { findChatToken, loadChatToken, chatGet, threadName, postOf, chatUrl, mergeAsks, postState, ROOM_LIMIT } from './teamChat.js';
+export { isChatSend, readChatSends, senderOf } from './chatSends.js';
 export { readReviewLog, parseReviewLog, appendReviewLog, reviewLogStats, reviewLogPath, prRef, prRefOfUrl, REVIEW_LOG_NAME } from './reviewLog.js';
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';
@@ -112,7 +114,7 @@ export {
   claudeStatus, lastClaudeStatus, claudeBinNow, findClaude, AUTO_MIN_VERSION, INSTALL as CLAUDE_INSTALL,
 } from './claudeCli.js';
 export {
-  AUTO_GROUPS, AUTO_IDS, AUTO_PRESETS, PRESET_NAMES, AUTO_MAX_TICKETS, AUTO_MODES, presetOf, normalizeAuto, defaultAuto,
+  AUTO_GROUPS, AUTO_ITEMS, AUTO_IDS, normalizeItems, splitItems, itemsOf as autoItemsOf, plain as plainText, AUTO_PRESETS, PRESET_NAMES, AUTO_MAX_TICKETS, AUTO_MODES, presetOf, normalizeAuto, defaultAuto,
   autoDir, ticketFile, resultsFile, readDay, updateDay, ticketDoc, writeTicket, writeLocked, removeLocked, removeTicket, stepCommand, autoName,
   readResults, lastResult, waitsForBackground, autoLogFile, appendLog, readLog, parseLog, inMentionHours, localDay,
 } from './auto.js';

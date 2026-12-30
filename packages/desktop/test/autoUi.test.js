@@ -12,6 +12,7 @@ test('sayOf: plain sentences, never a state name', () => {
   assert.equal(sayOf(T({ state: 'waiting', step: 'investigate', live: { since: now - 6 * 60_000 } }), on, now).text, 'Waiting for you · it has a question · 6m');
   assert.equal(sayOf(T({ state: 'working', step: 'implement', sentAt: new Date(now - 125 * 60_000).toISOString() }), on, now).text, 'Writing the code, then DEV · 2h 05m');
   assert.match(sayOf(T({ state: 'failed', step: 'implement', result: { note: 'deploy failed' } }), on, now).text, /Failed in the code and DEV step: deploy failed/);
+  assert.equal(sayOf(T({ state: 'asks', questions: [{ q: 'Which scope?' }] }), on, now).text, '1 question for you: Which scope?');
   assert.equal(ago(now - 30_000, now), 'just now');
 });
 

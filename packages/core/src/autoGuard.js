@@ -706,6 +706,25 @@ export function outsideHosts(text, allowed) {
   return [...new Set(out)];
 }
 
+/** Something the checklist does not say to do: Skip = refused, else the user is asked. */
+function notDo(t, id, what) {
+  return t && Array.isArray(t.skip) && t.skip.includes(id)
+    ? deny(`${what} is set to Skip in the Auto checklist: leave it out and say so in the result line`)
+    : ask(`${what} is not set to Do it in the Auto checklist`);
+}
+
+/**
+ * A post that @mentions somebody. Asking QA and what a round's card approved
+ * have their own items; a ticket file without the item (an older csm) only
+ * keeps the hours.
+ */
+function mentionRule(t, now) {
+  if (outsideHours(t.mentionHours, now)) return deny('@mentions only Mon–Fri 09:00–18:00 — post it in the morning');
+  const has = (l) => Array.isArray(t[l]) && t[l].includes('mention');
+  if (t.round || (Array.isArray(t.do) && t.do.includes('askQa'))) return null;
+  return has('ask') || has('skip') ? notDo(t, 'mention', 'a comment that mentions somebody') : null;
+}
+
 function outsideHours(mh, now) {
   if (!mh) return false;
   const d = new Date(now);
@@ -891,6 +910,8 @@ function fillSure(args, dyn, st) {
 
 /** Refused with the way to write it that csm can read: Claude tries again, nobody is asked. */
 const redo = (what, how) => deny(`not a refusal, only unreadable: ${what} — ${how}, then run it again`);
+
+const PLAIN = 'write each git / gh command on its own, with its names and numbers written out';
 
 /** A path made absolute (when it can be) and normalised, / separators. */
 function normPath(p, cwd, homeDir = HOME) {
@@ -1769,7 +1790,7 @@ function scriptRule(word, dyn, kind, st) {
   if (text === false) return riskyLoose(st.line, 'runs a script too big to check');
   if (text == null) {
     return /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|certutil|bitsadmin|start-bitstransfer)\b/i.test(st.line) || (st.written && (st.written.has(lc(p)) || st.written.has('\u0001code')))
-      ? ask('runs a script csm cannot read yet — confirm it')
+      ? redo('runs a script this same command writes', 'write the script in one call')
       : null;
   }
   let k = kind;
@@ -1828,8 +1849,8 @@ function riskyLoose(text, what = 'a command csm cannot read') {
 function netRule(st) {
   if (!st.net || !st.net.length) return null;
   const s = squash(st.net.join(' '));
-  if (/\bgit\b/.test(s) && /\b(push|send-pack)\b/.test(s)) return ask('this looks like a git push csm could not read — confirm it');
-  if (/\bgh\b/.test(s) && /\b(merge|workflow|release|secret|ready|api)\b/.test(s)) return ask('this looks like a gh command csm could not read — confirm it');
+  if (/\bgit\b/.test(s) && /\b(push|send-pack)\b/.test(s)) return redo('this looks like a git push', PLAIN);
+  if (/\bgh\b/.test(s) && /\b(merge|workflow|release|secret|ready|api)\b/.test(s)) return redo('this looks like a gh command', PLAIN);
   return null;
 }
 
@@ -2339,7 +2360,7 @@ function gitPush(rest, dyn, glob, dir, st, filled = false) {
   if (!refs.length) {
     if (st.upstream) return ask('this line changes a branch\'s upstream before pushing — confirm the push');
     const b = pushTarget(dir, st);
-    if (!b) return ask('cannot tell which branch this push goes to — confirm it');
+    if (!b) return redo('cannot tell which branch this push goes to', 'write the remote and the branch name');
     dsts.push(b);
   }
   for (const r of refs) {
@@ -2352,7 +2373,7 @@ function gitPush(rest, dyn, glob, dir, st, filled = false) {
     if (!dst) dst = parts[0];
     if (/^(head|@)$/i.test(dst)) {
       dst = currentBranch(dir, st);
-      if (!dst) return ask('cannot tell which branch HEAD is — confirm this push');
+      if (!dst) return redo('cannot tell which branch HEAD is', 'write the branch name itself');
     }
     if (dst.startsWith('refs/heads/')) dst = dst.slice('refs/heads/'.length);
     else if (dst.startsWith('refs/')) return ask(`pushing ${dst} needs your OK`);
@@ -2372,9 +2393,9 @@ function gitPush(rest, dyn, glob, dir, st, filled = false) {
     if (!shared && !ticketBranch(b, st)) return deny(`${b} is not a branch of ${t.key}`);
     if (force && shared) out = worse(out, ask(`rewriting ${b} drops what others merged there — confirm it`));
     else if (force === 'bare') return redo('a bare --force can drop somebody\'s commit', 'use --force-with-lease');
-    else if (force && !sideCopy(b, st) && !hasItem('push')) out = worse(out, ask('pushing the ticket branch is not ticked in the Auto checklist'));
+    else if (force && !sideCopy(b, st) && !hasItem('push')) out = worse(out, notDo(t, 'push', 'pushing the ticket branch'));
     // the user's lock on rounds: a push to the work branch reaches its PR to the release branch
-    if (t.round && !shared && !sideCopy(b, st)) out = worse(out, ask(`round ${t.round.n}: confirm this push (it starts what the round card approved)`));
+    if (t.round && !shared && !sideCopy(b, st) && !hasItem('roundSend')) out = worse(out, ask(`round ${t.round.n}: confirm this push (it starts what the round card approved)`));
   }
   return out;
 }
@@ -2477,7 +2498,7 @@ function ghRule(args, dyn, c, st, filled = [], quoted = []) {
   let out = null;
   if (verbSub === 'pr' || verbSub === 'co') {
     if (verbSub === 'pr' && verb === 'merge') out = prMerge(words.slice(2), repo, st);
-    else if (verbSub === 'pr' && verb === 'ready') out = w.includes('--undo') || hasItem('prReady') ? null : ask('taking the draft off is not ticked in the Auto checklist');
+    else if (verbSub === 'pr' && verb === 'ready') out = w.includes('--undo') || hasItem('prReady') ? null : notDo(t, 'prReady', 'taking the draft off');
     else if (verbSub === 'pr' && (verb === 'create' || verb === 'new' || verb === 'edit')) out = prBase(words.slice(2), verb, st);
     else if (verbSub === 'pr' && ['close', 'reopen', 'lock', 'unlock'].includes(verb)) out = ask(`gh pr ${verb} needs your OK`);
     else if (verbSub === 'pr' && verb === 'review' && w.some((x) => /^(-a|--approve|-r|--request-changes)$/.test(x))) out = ask('approving / requesting changes needs your OK');
@@ -2495,8 +2516,8 @@ function ghRule(args, dyn, c, st, filled = [], quoted = []) {
     const body = ghBody(words, verbSub, c, st);
     const hosts = outsideHosts(body.text, [...cfg.domains, 'github.com', 'api.github.com']);
     if (hosts.length) return deny(`links to ${hosts.join(', ')} (outside the allowed domains)`);
-    if (body.unknown && !(verbSub === 'pr' && (verb === 'create' || verb === 'new') && toFreeBase(words, st))) return worse(out, ask('cannot read this text to check its links and @mentions — confirm it'));
-    if (t && hasMention(body.text) && outsideHours(t.mentionHours, now)) return deny('@mentions only Mon–Fri 09:00–18:00 — post it in the morning');
+    if (body.unknown && !(verbSub === 'pr' && (verb === 'create' || verb === 'new') && toFreeBase(words, st))) return worse(out, redo('cannot read this text to check its links and @mentions', 'write it to a file in one call and give that file\'s full path in the next'));
+    if (t && hasMention(body.text)) { const m = mentionRule(t, now); if (m) return worse(out, m); }
   }
   return out;
 }
@@ -2539,8 +2560,8 @@ function toFreeBase(words, st) {
 
 /** A PR base: the release branch needs its checklist item. */
 function baseRule(b, st) {
-  const { cfg, has: hasItem } = st;
-  if (lc(b) === lc(cfg.release) && !hasItem('prOpen')) return ask(`a PR to ${cfg.release} is not ticked in the Auto checklist`);
+  const { t, cfg, has: hasItem } = st;
+  if (lc(b) === lc(cfg.release) && !hasItem('prOpen')) return notDo(t, 'prOpen', `a PR to ${cfg.release}`);
   return null;
 }
 
@@ -2627,7 +2648,7 @@ function gqlRule(text0, st) {
   for (const n of names) {
     const k = lc(n);
     if (GQL_DENY.test(k)) return deny(`that GraphQL change (${n}) is never done in Auto`);
-    if (k === 'markpullrequestreadyforreview') { if (!st.has('prReady')) out = worse(out, ask('taking the draft off is not ticked in the Auto checklist')); continue; }
+    if (k === 'markpullrequestreadyforreview') { if (!st.has('prReady')) out = worse(out, notDo(st.t, 'prReady', 'taking the draft off')); continue; }
     if (!GQL_OK.has(k)) out = worse(out, ask(`that GitHub change (${n}) needs your OK`));
   }
   if (/\bAPPROVE\b/.test(text) || /event\s*:\s*"?approve/i.test(text0)) out = worse(out, ask('approving a PR needs your OK'));
@@ -2861,11 +2882,10 @@ function mcpRule(tool, ti, env) {
     const other = keys.filter((k) => !scopeKeys.includes(k));
     if (other.length) return deny(`${other.join(', ')} is not this ticket (${t.key})`);
     if (!keys.length) return ask('cannot tell which Jira issue this changes');
-    if (/transition/.test(opName) && !hasItem('toProgress') && !hasItem('toReview')) return ask('moving the ticket is not ticked in the Auto checklist');
+    if (/transition/.test(opName) && !hasItem('toProgress') && !hasItem('toReview')) return notDo(t, 'toProgress', 'moving the ticket');
     const out = outsideHosts(text, cfg.domains);
     if (out.length) return deny(`links to ${out.join(', ')} (outside the allowed domains)`);
-    if (mention() && outsideHours(t.mentionHours, now)) return deny('@mentions only Mon–Fri 09:00–18:00 — post it in the morning');
-    return null;
+    return mention() ? mentionRule(t, now) : null;
   }
   if (/^github$/i.test(server) && isWrite) {
     if (!t) return deny('this session is not one of today\'s Auto tickets');
@@ -2873,15 +2893,14 @@ function mcpRule(tool, ti, env) {
     if (/merge_pull_request/.test(opName)) return ask('merging a PR needs your OK here');
     if (/(create|update)_pull_request$/.test(opName)) {
       if (typeof ti.base === 'string') { const r = baseRule(ti.base, env); if (r) return r; } else if (/create/.test(opName)) { const r = baseRule(cfg.release, env); if (r) return r; }
-      if (/update/.test(opName) && (ti.draft === false || lc(String(ti.draft)) === 'false') && !hasItem('prReady')) return ask('taking the draft off is not ticked in the Auto checklist');
+      if (/update/.test(opName) && (ti.draft === false || lc(String(ti.draft)) === 'false') && !hasItem('prReady')) return notDo(t, 'prReady', 'taking the draft off');
       if (/update/.test(opName) && typeof ti.state === 'string' && lc(ti.state) === 'closed') return ask('closing a PR needs your OK');
     }
     if (/update_issue|issue_write/.test(opName) && typeof ti.state === 'string' && lc(ti.state) === 'closed') return ask('closing an issue needs your OK');
     if (/review/.test(opName) && /approve/i.test(String(ti.event || ''))) return ask('approving a PR needs your OK');
     const out = outsideHosts(text, [...cfg.domains, 'github.com']);
     if (out.length) return deny(`links to ${out.join(', ')} (outside the allowed domains)`);
-    if (mention() && outsideHours(t.mentionHours, now)) return deny('@mentions only Mon–Fri 09:00–18:00 — post it in the morning');
-    return null;
+    return mention() ? mentionRule(t, now) : null;
   }
   return null;
 }

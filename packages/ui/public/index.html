@@ -337,6 +337,15 @@
         </button>
         <ul class="dropdown-menu" role="listbox" hidden></ul>
       </div>
+      <!-- Was the task's release PR posted for review (Task settings › GitHub › Team chat). -->
+      <div id="post-dd" class="dropdown" data-fkey="post">
+        <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Review post">
+          <svg class="icon" viewBox="0 0 24 24"><use href="#i-send"/></svg>
+          <span class="dropdown-label">Any review post</span>
+          <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+        </button>
+        <ul class="dropdown-menu" role="listbox" hidden></ul>
+      </div>
       <!-- The Jira due date of the conversation's task (only when Jira is set up). -->
       <div id="due-dd" class="dropdown" data-fkey="due">
         <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Due date">
@@ -430,6 +439,16 @@
               </button>
               <ul class="dropdown-menu" role="listbox" hidden></ul>
             </div><button type="button" class="pin-btn" data-pin="deploy" aria-pressed="false" title="Show the Deployed filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
+          </div>
+          <div class="fp-row" data-fkey="post">
+            <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-send"/></svg>Review post</span>
+            <div id="post-dd-pop" class="dropdown fp-dd">
+              <button type="button" class="chip dropdown-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Review post">
+                <span class="dropdown-label">Any review post</span>
+                <svg class="icon dropdown-caret" viewBox="0 0 24 24"><use href="#i-chevron-down"/></svg>
+              </button>
+              <ul class="dropdown-menu" role="listbox" hidden></ul>
+            </div><button type="button" class="pin-btn" data-pin="post" aria-pressed="false" title="Show the Review post filter in the bar"><svg class="icon" viewBox="0 0 24 24"><use href="#i-pin"/></svg></button>
           </div>
           <div class="fp-row" data-fkey="due">
             <span class="fp-main"><svg class="icon" viewBox="0 0 24 24"><use href="#i-calendar-clock"/></svg>Due date</span>
@@ -715,6 +734,10 @@
   <div id="auto-overlay" class="modal-overlay pl-overlay" hidden>
     <div class="modal modal-auto" role="dialog" aria-modal="true" aria-label="Auto log"></div>
   </div>
+  <!-- The questions of tickets Auto set aside (auto.js). -->
+  <div id="auto-answer-overlay" class="modal-overlay" hidden>
+    <div class="modal modal-answer" role="dialog" aria-modal="true" aria-label="Questions from Auto"></div>
+  </div>
   <!-- Claude Code missing / signed out (claude.js). -->
   <div id="claude-overlay" class="modal-overlay" hidden>
     <div class="modal modal-claude" role="dialog" aria-modal="true" aria-label="Claude Code"></div>
@@ -954,12 +977,22 @@
         <div class="rq-box">
           <svg class="icon" viewBox="0 0 24 24"><use href="#i-file-text"/></svg> <b>Where the requests come from:</b> <code>~/.claude/csm-review-log.jsonl</code>, one line per PR each time you ask for a review:
           <pre>{"pr":"https://github.com/owner/repo/pull/123","at":"2026-12-10T10:57:00+07:00","to":"team chat"}</pre>
-          csm cannot see a chat post or a message. Make the command that posts your review request add this line after it sends; <b>Asked again</b> in a PR's details adds one too.
+          Without a team chat set up below, csm cannot see a chat post. Make the command that posts your review request add this line after it sends; <b>Asked again</b> in a PR's details adds one too.
           <div id="set-rq-stats" class="hint"></div>
         </div>
         <div class="field-label">PRs that need no review round</div>
         <div class="pill-edit" data-list="skipPrLabels" data-placeholder="add a GitHub label"></div>
         <p class="hint">PRs with one of these labels (e.g. data fixes) get no review reminders, and no group of their own when no conversation is filed under their ticket. Comments on them still count as to answer.</p>
+      </section>
+      <section class="set-sec" id="set-chat-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-message-circle"/></svg> Team chat</h3>
+        <p class="desc">Finds your review posts there: which PR, which room or thread, when, and the conversation that posted it. Read only: csm never sends a message and never marks one as read.</p>
+        <label class="field-label" for="set-chat-site">Chat address</label>
+        <input id="set-chat-site" class="field-input mono" type="text" spellcheck="false" placeholder="https://chat.example.com (empty = off)" />
+        <div id="set-chat-token" class="hint"></div>
+        <div class="field-label">Rooms to look in</div>
+        <div class="pill-edit" data-list="chatRooms" data-placeholder="add a room's name"></div>
+        <div class="rq-days chat-test"><button type="button" id="set-chat-test" class="btn btn-ghost btn-sm">Test</button><span id="set-chat-state"></span></div>
       </section>
       </div>
       <div class="st-panel" role="tabpanel" id="st-panel-deploys" data-panel="deploys" aria-labelledby="st-tab-deploys" hidden>

@@ -105,7 +105,7 @@ const clip = (s, n = 60) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` 
  * @param {string[]} t.worktrees        worktree folders of its sessions still on disk
  * @param {boolean} t.hasBranch         one of its sessions is on a branch named for it
  * @param {import('./settings.js').Rules} rules
- * @param {{ now?: number, remindDays?: number, skipLabels?: string[] }} [o]
+ * @param {{ now?: number, remindDays?: number, skipLabels?: string[], chat?: string }} [o]  chat: the rooms looked in, once read (else "not posted" is not known)
  * @returns {NextStep|null}
  */
 export function nextStep(t, rules, o = {}) {
@@ -177,8 +177,9 @@ export function nextStep(t, rules, o = {}) {
         id: 'askReview',
         kind: 'action',
         text: [...(n === 1 ? [{ t: short(unasked[0]), b: true }] : [{ t: `${n} PRs to ` }, { t: master, code: true }]),
-          { t: ` ${n === 1 ? 'is' : 'are'} out of draft, but no review request is recorded for ${n === 1 ? 'it' : 'them'}. Ask for review.` }],
+          { t: ` ${n === 1 ? 'is' : 'are'} out of draft, but ${o.chat ? `not posted in ${o.chat}` : `no review request is recorded for ${n === 1 ? 'it' : 'them'}`}. Ask for review.` }],
         command: cmd('askReview'),
+        ...(o.chat ? { chat: o.chat } : {}),
         ...(n === 1 ? { repo: unasked[0].repo } : {}),
       };
     }
