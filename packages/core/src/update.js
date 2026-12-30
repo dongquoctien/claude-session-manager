@@ -199,3 +199,18 @@ export async function cleanDownloads(o = {}) {
   }
   return n;
 }
+
+/**
+ * How the installer runs for an update: by itself, opening the app again when
+ * done (electron-builder's NSIS flags), when the app is installed for this user
+ * only. Installed for all users → [] = its wizard, which asks for admin rights.
+ * @param {string} execPath the running app
+ * @param {string} [localAppData] %LOCALAPPDATA%
+ * @returns {string[]}
+ */
+export function installArgs(execPath, localAppData) {
+  if (!localAppData) return [];
+  const rel = path.win32.relative(localAppData, execPath);
+  const inside = !!rel && !rel.startsWith('..') && !path.win32.isAbsolute(rel);
+  return inside ? ['/S', '--updated', '--force-run'] : [];
+}
