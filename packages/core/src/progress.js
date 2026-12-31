@@ -353,7 +353,6 @@ export function taskProgress(t, rules, o = {}) {
       s2.st = past('stg') ? 'ok' : 'cur';
       const part = partOf(stgCell);
       s2.note = part ? [...part.on, { t: sc === 'run' ? ` · deploying ${part.lacking}` : ` · ${part.lacking} not deployed yet` }] : [{ t: sc === 'run' ? 'Deploying' : 'Merged, not deployed yet' }];
-      // There for some of its services: QA can look at those (Auto's list says so).
       if (part) s2.part = true;
       if (s2.st === 'cur') s2.sub = 'Deploying';
     } else if (sc === 'in') {

@@ -1294,7 +1294,9 @@ Deploy now. Auto itself still follows its checklist: this only runs on a click.
   link, time zones and "who is affected" live only in the settings. csm does not
   write to that chat: it copies the text and opens the link.
 - **On one of two services** (`part`): "On STG (api) 12:04 · jobs not deployed
-  yet", listed under QA; it said "not deployed yet" for the whole ticket.
+  yet"; it said "not deployed yet" for the whole ticket. It stays under "Onto
+  staging": under QA, a ticket whose main service was the missing one left
+  no Deploy button on the list.
 - Tests fake `deployReader`; try real data only with `dispatch` blocked.
 
 ## Are the fix commits there? (`core/envCommits.js`, `agent/src/deployService.js`)
