@@ -3174,6 +3174,8 @@ body.widget .modal.modal-plan, body.pip .modal.modal-plan { width: calc(100% - 1
 /* Task settings › Review requests */
 .rq-days { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
 .rq-days input[type=number] { width: 58px; }
+.rq-days select { width: auto; margin: 0; }
+.rq-days:has(> select) { margin-top: 12px; }
 .rq-box { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--text) 3%, transparent); font-size: 12px; line-height: 1.5; color: var(--dim-2); }
 .rq-box > .icon { width: 13px; height: 13px; vertical-align: -2px; }
 .rq-box code { font-size: 11.5px; }
@@ -3680,6 +3682,13 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
 .modal-auto .pl-foot { justify-content: flex-end; }
 .au-logtop { padding: 0 16px 10px; font-size: 12.5px; color: var(--dim-2); }
 .au-logtop .au-sum { color: var(--text); }
+/* A ticket in short: what it asks for, done when, what Claude will do. */
+.au-brief { margin: 0 16px 12px; padding: 10px 12px; display: grid; gap: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.au-b > b { display: block; font-size: 11.5px; color: var(--dim-2); }
+.au-b.done > b { color: var(--ok); }
+.au-b.plan > b { color: var(--accent-fg); }
+.au-b ul { margin: 2px 0 0; padding-left: 17px; }
+.au-raw { max-height: 260px; overflow-y: auto; white-space: pre-wrap; }
 .au-tl { display: grid; grid-template-columns: 40px 14px 1fr; gap: 8px; align-items: baseline; padding: 6px 16px; font-size: 12.5px; border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
 .au-day { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 10px 16px 6px; border-top: 1px solid var(--border); font-size: 13px; }
 
@@ -3772,6 +3781,10 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
 .au-li.done .au-key, .au-li.done .au-what { text-decoration: line-through; text-decoration-color: var(--dim-2); }
 .au-info { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12.5px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .au-info .grow { flex: 1 1 auto; }
+.au-info.wrap { flex-wrap: wrap; justify-content: flex-end; }
+.au-info.wrap .grow { flex-basis: 190px; min-width: 0; }
+.au-two { display: flex; gap: 6px; }
+@media (max-width: 600px) { .au-li > .au-two { grid-column: 3 / 5; justify-content: flex-end; } }
 .au-info.col { flex-direction: column; align-items: flex-start; }
 .au-info.err { color: var(--err-fg); }
 .au-acts { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -3780,7 +3793,7 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
 .au-now { display: flex; align-items: center; gap: 9px; margin-top: 7px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; border: 1px solid var(--border); }
 /* One line on a card: the text shortens (its tooltip has it all), the button never wraps. */
 .au-now .au-what { flex: 1 1 auto; display: block; white-space: nowrap; text-overflow: ellipsis; }
-.au-now .btn, .au-li .btn, .au-acts .btn { flex: none; white-space: nowrap; }
+.au-now .btn, .au-li .btn, .au-info .btn, .au-strip-h .btn, .au-acts .btn { flex: none; white-space: nowrap; }
 .au-asks { margin: 8px 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; line-height: 1.5; color: var(--text-dim); background: var(--bg); }
 .au-asks b { color: var(--text); }
 /* One thing of the checklist: Do it / Ask me / Skip. */
@@ -3942,3 +3955,34 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
   .task-selbar .cnt { flex-basis: 100%; }
   .gates { padding-left: 11px; }
 }
+
+/* A lane's heading with a button; Deploy STG (envDeploy.js). */
+.au-lane-b { display: flex; align-items: center; gap: 8px; padding: 6px 12px; }
+.au-lane-b .grow, .modal-envdep .grow { flex: 1 1 auto; min-width: 0; }
+.au-lane-b .btn { flex: none; white-space: nowrap; letter-spacing: normal; text-transform: none; }
+.au-old { color: var(--warn); }
+.au-bad { color: var(--err); }
+.modal.modal-envdep { width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); display: flex; flex-direction: column; overflow: hidden; }
+.modal-envdep .modal-head, .modal-envdep .modal-actions { flex: none; }
+.modal-envdep .modal-actions { align-items: center; }
+.modal-envdep .modal-actions .btn { flex: none; white-space: nowrap; }
+.ed-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; font-size: 12.5px; color: var(--text); }
+.ed-h { margin: 14px 0 6px; font-size: 12px; font-weight: 600; color: var(--dim-2); }
+.ed-h:first-child { margin-top: 0; }
+.ed-sv { display: flex; gap: 9px; margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; line-height: 1.45; cursor: pointer; }
+.ed-sv.off { opacity: .6; cursor: default; }
+.ed-sv input { flex: none; margin: 2px 0 0; }
+.ed-sv b, .ed-sv small { display: block; }
+.ed-sv small { font-size: 11.5px; color: var(--dim-2); }
+.ed-tks { margin-top: 8px; }
+.ed-tk { display: grid; grid-template-columns: 72px 1fr auto; gap: 8px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.ed-tk:first-child { border-top: 0; }
+.ed-tk b { font-family: var(--mono, monospace); font-size: 12px; }
+.ed-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-f { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.ed-f .field-input { width: auto; margin: 0; padding: 4px 8px; }
+.ed-f .ed-min { width: 64px; }
+.ed-f .btn { flex: none; white-space: nowrap; }
+.ed-msg { width: 100%; min-height: 250px; margin: 0; font: 12px/1.5 var(--mono, monospace); resize: vertical; }
+.ed-more { margin-top: 8px; }
+.ed-more summary { cursor: pointer; font-size: 12px; color: var(--dim-2); }

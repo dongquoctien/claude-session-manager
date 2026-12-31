@@ -22,6 +22,7 @@ import {
   workBranchesOf,
   isQuiet,
   neededWorkflows,
+  serviceName,
   readState,
   updateState,
 } from '@csm/core';
@@ -522,6 +523,9 @@ export function createDeployService(deps = {}) {
             lost: c.state === 'gone' ? { at: lost.at, by: lost.by, since: lost.since || null } : null,
             pr: pr ? { number: pr.number, url: pr.url || '', state: pr.state } : null,
             builds: buildsOf(ws),
+            // Some of the services it needs have it, some don't yet.
+            ...(['wait', 'run', 'fail'].includes(c.state) && ws.some((w) => w.need && w.has != null && w.has >= newest)
+              ? { part: { on: ws.filter((w) => w.need && w.has != null && w.has >= newest).map((w) => serviceName(w.name, e.workflows)), lacking: (c.lacking || []).map((n) => serviceName(n, e.workflows)), at: Math.max(...ws.filter((w) => w.need && w.has != null && w.has >= newest && w.ok).map((w) => w.ok.updated)) } } : {}),
             commits: work && newest != null ? { branch: work.branch, branches: work.branches, have: work.have, total: work.total, missing: work.missing.slice(0, 20), workAt: work.workAt, skipped } : null,
             truncated: !!(branches.get(bref) || {}).truncated,
             ...(c.state === 'gone' ? { rebuilt: ws.some((w) => w.ok && w.ok.updated > lost.at && w.has == null) } : {}),

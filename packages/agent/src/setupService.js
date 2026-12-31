@@ -40,7 +40,7 @@ const SECRET_RE = /(^|\/)(\.env(\..*)?|.*\.(pem|key|pfx|p12|crt|cer|kdbx|dat|jks
 export const looksSecret = (rel) => SECRET_RE.test(rel);
 
 /** Settings that are the team's, carried by a pack. */
-const SHARED = ['projectKeys', 'keySources', 'taskCommand', 'routines', 'finishedStatuses', 'refreshMinutes', 'refreshOnIdle',
+const SHARED = ['projectKeys', 'keySources', 'taskCommand', 'routines', 'finishedStatuses', 'refreshMinutes', 'prMinutes', 'refreshOnIdle',
   'githubRepos', 'reviewRemindDays', 'approvalsNeeded', 'skipPrLabels', 'rules', 'jiraFilters', 'skipProjects', 'deploys', 'batch', 'comments'];
 
 export function skillsDir() {

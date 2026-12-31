@@ -483,6 +483,7 @@ export function createBatch(h) {
 
   return {
     on: () => mode,
+    askQa: (keys, env) => askDialog(keys, env),
     setMode,
     begin,
     decorate,

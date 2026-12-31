@@ -734,6 +734,10 @@
   <div id="auto-overlay" class="modal-overlay pl-overlay" hidden>
     <div class="modal modal-auto" role="dialog" aria-modal="true" aria-label="Auto log"></div>
   </div>
+  <!-- Deploy STG (envDeploy.js). -->
+  <div id="envdep-overlay" class="modal-overlay" hidden>
+    <div class="modal modal-envdep" role="dialog" aria-modal="true" aria-label="Deploy staging"></div>
+  </div>
   <!-- The questions of tickets Auto set aside (auto.js). -->
   <div id="auto-answer-overlay" class="modal-overlay" hidden>
     <div class="modal modal-answer" role="dialog" aria-modal="true" aria-label="Questions from Auto"></div>
@@ -882,7 +886,7 @@
             <div class="pill-edit" data-list="finishedStatuses" data-placeholder="add"></div>
           </div>
           <div>
-            <label class="field-label" for="set-refresh">Refresh</label>
+            <label class="field-label" for="set-refresh">Refresh Jira</label>
             <select id="set-refresh" class="field-input">
               <option value="1">every minute</option><option value="2">every 2 minutes</option>
               <option value="5">every 5 minutes</option><option value="10">every 10 minutes</option>
@@ -952,6 +956,15 @@
         <div class="hint">Read with that account's own gh sign-in, even while gh's active account is another one (switched to push somewhere else). The agent asks gh for its token (<code>gh auth token --user</code>) only for its read-only searches: kept in memory, never saved or logged, never sent to this page.</div>
         <div class="field-label">Repositories to look for PRs in</div>
         <div class="pill-edit" data-list="githubRepos" data-placeholder="add owner/repo"></div>
+        <div class="rq-days">
+          <label class="field-label" for="set-pr-every">Read the PRs again every</label>
+          <select id="set-pr-every" class="field-input">
+            <option value="5">5 minutes</option><option value="10">10 minutes</option>
+            <option value="15">15 minutes</option><option value="30">30 minutes</option>
+            <option value="60">hour</option>
+          </select>
+        </div>
+        <div class="hint">Apart from Jira, which has its own Refresh (Jira tab). GitHub allows 5,000 points an hour, shared with everything else that uses gh; if you see “rate limit”, choose a longer time. The refresh button beside the Jira / PRs label reads both at once.</div>
         <div class="set-grid set-branches">
           <div>
             <label class="field-label" for="set-develop">First PR goes to</label>
@@ -1018,6 +1031,11 @@
         <label class="field-label" for="set-services">Services: which deploy a changed folder needs</label>
         <textarea id="set-services" class="field-input mono" rows="3" spellcheck="false" placeholder="web-api = api-in, api-batch"></textarea>
         <p class="hint">One line per folder: the folder from the top of the repository, then words of the workflow names that deploy it. A change there is <b>on</b> an environment only when all of those have deployed it. Not listed = any deploy run with the commit counts.</p>
+        <div class="field-label">The message before a staging deploy (Auto › Watching › Deploy)</div>
+        <input id="set-dep-chat" class="field-input" type="url" spellcheck="false" aria-label="Link of the team chat" placeholder="link of the team's chat: opened after Copy, csm never writes there" />
+        <input id="set-dep-zones" class="field-input" type="text" spellcheck="false" aria-label="Time zones" placeholder="time zones, e.g. CET = Europe/Paris, JST = Asia/Tokyo" />
+        <textarea id="set-dep-affects" class="field-input" rows="3" spellcheck="false" aria-label="Who is affected, per service" placeholder="who is affected, one service a line: api-in = anyone testing the admin site"></textarea>
+        <p class="hint">Only used to write that message for you: the chat its button opens, the times in it, and its <b>Who is affected</b> line (left: words of the workflow name). Nothing is sent or deployed by these.</p>
         <div class="field-label">Posting several release PRs (Select tasks)</div>
         <input id="set-batch-post" class="field-input mono" type="text" spellcheck="false" aria-label="Command that posts several PRs" placeholder="the command that asks for a review (Next step tab)" />
         <p class="hint"><code>{keys}</code> the task keys, <code>{rebase}</code> becomes <code>--rebase</code> when ticked, <code>{where}</code> becomes <code>--thread=&lt;id&gt;</code> or <code>--room</code> (left out: it asks you). Empty = the Next step command with the keys.</p>

@@ -82,11 +82,11 @@ export function watchOf(t, task) {
   const p = task && task.progress;
   if (!p || p.pending) return { group: 'stg', text: 'DEV done', ready: false };
   const it = p.items && p.items[0];
-  const text = it ? it.short.map((x) => (x.t != null ? x.t : x.at ? hhmm(x.at) : '')).join('').trim() : 'Nothing to do now';
+  const text = it ? it.short.map((x) => (x.t != null ? x.t : x.at ? ` ${hhmm(x.at)}` : '')).join('').replace(/ {2,}/g, ' ').trim() : 'Nothing to do now';
   const ready = p.phase === 'prod' || p.phase === 'done' || !!(p.items || []).some((i) => i.id === 'approved');
   if (['pr', 'prod', 'done'].includes(p.phase)) return { group: 'pr', text, ready };
   const stg = (p.phases || []).find((x) => x.id === 'stg');
-  const deployed = stg && (stg.steps || []).some((x) => x.id === 'stgDeployed' && x.st === 'ok');
+  const deployed = stg && (stg.steps || []).some((x) => x.id === 'stgDeployed' && (x.st === 'ok' || x.part));
   const qa = t.step === 'qa' || (p.items || []).some((i) => i.id === 'qaFix' || i.id === 'qaFixing');
   return { group: qa || deployed ? 'qa' : 'stg', text, ready: false };
 }
@@ -163,6 +163,7 @@ export function logText(e) {
   const step = STEP_NAME[e.phase] || 'its step';
   switch (e.what) {
     case 'added': return { dot: 'soon', text: `Added to Auto${more}` };
+    case 'restarted': return { dot: 'run', text: 'You started it over' };
     case 'removed': return { dot: 'soon', text: 'Taken off Auto' };
     case 'sent': return { dot: 'run', text: `Started ${step}${round}` };
     case 'stopped': return { dot: 'stop', text: `Stopped${more}` };
@@ -280,7 +281,34 @@ export function createAuto(ctx) {
     const r = await post('/api/auto/edit', { on: false }, 'Auto');
     if (r) toast(working ? `Auto is stopped: nothing new starts. ${working} session${working === 1 ? '' : 's'} still finish${working === 1 ? 'es' : ''} the step it is on.` : 'Auto is stopped: nothing new starts.', 'ok');
   }
-  const goOn = () => post('/api/auto/edit', { on: true }, 'Auto');
+  /** Go on where they stopped: a step that ended or failed is sent again. */
+  const goOn = () => post('/api/auto/edit', {
+    again: info.tickets.filter((t) => t.lane !== 'watch' && t.start && ['stopped', 'failed', 'ended'].includes(t.state)).map((t) => t.key), on: true,
+  }, 'Auto');
+  async function startOver(t) {
+    const others = info.on ? [] : info.tickets.filter((x) => x.key !== t.key && !['watch', 'done'].includes(x.lane)).map((x) => x.key);
+    const ok = await ctx.confirmModal({
+      title: `Start ${t.key} over?`, path: '', heading: 'Start over', confirmLabel: 'Start over', icon: 'refresh',
+      note: `Its session is stopped and it is read and planned again, in a new conversation. What was done stays: the branch, the comments and the old conversation.${others.length ? ` Auto runs again, so ${others.join(', ')} can go on too.` : ''}`,
+    });
+    if (!ok) return null;
+    const r = await post('/api/auto/restart', { key: t.key }, t.key);
+    if (r) toast(`${t.key} starts from the beginning.`, 'ok');
+    return r;
+  }
+  const overBtn = (t) => btn('btn-ghost', 'refresh', 'Start over', `Read and plan ${t.key} again from the beginning, in a new conversation`, () => startOver(t));
+  /** Take every ticket that is not finished off the list; the watched ones stay. */
+  async function clearList() {
+    const keys = info.tickets.filter((t) => !['watch', 'done'].includes(t.lane)).map((t) => t.key);
+    const watched = info.tickets.filter((t) => t.lane === 'watch').length;
+    const ok = await ctx.confirmModal({
+      title: `Take ${keys.join(', ')} off Auto?`, path: '', heading: 'Clear the list', confirmLabel: 'Clear the list',
+      note: `A session still open is stopped. What was done stays: the branches, the comments and the conversations.${watched ? ` The ${watched} watched after DEV stay${watched === 1 ? 's' : ''}.` : ''}`,
+    });
+    if (!ok) return;
+    const r = await post('/api/auto/edit', { remove: keys }, 'Auto');
+    if (r) { resetPick(); toast('Auto’s list is empty.', 'ok'); }
+  }
 
   /** The one button a ticket needs now (null = none). */
   function mainBtn(t) {
@@ -392,7 +420,7 @@ export function createAuto(ctx) {
     const b = el('button', 'au-key');
     b.type = 'button';
     b.textContent = t.key;
-    b.title = `${t.summary || t.key} — what Auto did with it`;
+    b.title = `${t.summary || t.key} — what it asks for, and what Auto did with it`;
     b.addEventListener('click', () => openLog(t.key));
     return b;
   }
@@ -448,8 +476,12 @@ export function createAuto(ctx) {
     if (info.error && info.error.text) box.append(el('div', 'au-info err', `${info.error.key ? `${info.error.key}: ` : ''}${info.error.text}`));
     if (!info.on) {
       const m = el('div', 'au-info');
-      m.append(el('span', 'grow', `Nothing starts by itself. ${mine.length} ticket${mine.length === 1 ? ' is' : 's are'} not finished${mine.some((t) => t.carried) ? ' (carried over)' : ''}.`),
+      const two = el('span', 'au-two');
+      two.append(btn('btn-ghost', 'trash', 'Clear the list', 'Take these tickets off Auto', clearList),
         btn('btn-primary', 'play', 'Continue', 'Go on with these tickets where they stopped', goOn));
+      m.append(el('span', 'grow', `Nothing starts by itself. ${mine.length} ticket${mine.length === 1 ? ' is' : 's are'} not finished${mine.some((t) => t.carried) ? ' (carried over)' : ''}.`),
+        two);
+      m.classList.add('wrap');
       box.append(m);
     }
     if (aside.length) {
@@ -460,9 +492,19 @@ export function createAuto(ctx) {
       box.append(m);
     }
     for (const t of finished) box.append(line(t, { dot: 'ok', text: t.lane === 'done' ? sayOf(t, info).text : `Done on DEV${t.result ? ` ${hhmm(t.result.at)}` : ''}${t.chosen ? ` · ${t.chosen} choice${t.chosen === 1 ? '' : 's'} made by Claude` : ''} · now watched` }, modeChip(t), 'done'));
+    // Stopped: Continue goes on with all of them, so a line offers the other way.
+    const right = (t) => {
+      const main = mainBtn(t);
+      const again = t.start && ['stopped', 'failed', 'ended'].includes(t.state);
+      if (!t.restart || (info.on && !again)) return main;
+      if (!info.on && again) return overBtn(t);
+      const two = el('span', 'au-two');
+      two.append(...[main, overBtn(t)].filter(Boolean));
+      return two;
+    };
     if (dev.length) box.append(lane('DEV · one ticket at a time'));
     for (const t of dev) {
-      box.append(line(t, sayOf(t, info), t === bad ? null : mainBtn(t)));
+      box.append(line(t, sayOf(t, info), t === bad ? null : right(t)));
       if (t !== bad) continue;
       const next = queue.find((x) => x.state === 'planned' || x.next);
       const a = el('div', 'au-info col');
@@ -470,6 +512,7 @@ export function createAuto(ctx) {
       const acts = el('div', 'au-acts');
       if (t.sessionId) acts.append(btn('btn-primary', 'app-window', 'Go to the terminal', 'See what happened', () => openTab(t)));
       acts.append(btn('btn-ghost', 'play', 'Start again', `Run ${STEP_NAME[t.step]} again`, () => startAgain(t)));
+      if (t.restart) acts.append(overBtn(t));
       if (next) acts.append(btn('btn-ghost', 'chevron-right', `Skip → ${next.key}`, `Let ${next.key} go to DEV; ${t.key} stays stopped`, () => post('/api/auto/skip', { key: t.key }, t.key)));
       acts.append(btn('btn-ghost', 'check', 'Mark done', `You finished ${t.key} yourself: csm watches it from now on`, () => post('/api/auto/done', { key: t.key }, t.key)));
       a.append(acts);
@@ -478,12 +521,23 @@ export function createAuto(ctx) {
     if (aside.length) box.append(lane('Set aside · waits for your answer'));
     for (const t of aside) box.append(line(t, sayOf(t, info), aside.length > 1 ? mainBtn(t) : null));
     if (prep.length) box.append(lane('Preparing · reads the ticket, plans, asks you'));
-    for (const t of prep) box.append(line(t, sayOf(t, info), mainBtn(t)));
+    for (const t of prep) box.append(line(t, sayOf(t, info), right(t)));
     if (queue.length) box.append(lane('Next'));
-    for (const t of queue) box.append(line(t, sayOf(t, info), modeChip(t)));
+    for (const t of queue) box.append(line(t, sayOf(t, info), !info.on && t.restart ? overBtn(t) : modeChip(t)));
     if (stopped.length) box.append(lane('Stopped'));
-    for (const t of stopped) box.append(line(t, sayOf(t, info), mainBtn(t)));
+    for (const t of stopped) box.append(line(t, sayOf(t, info), right(t)));
     return box;
+  }
+
+  /**
+   * QA can be asked after a deploy: tested on staging now, not passed. (Whether
+   * somebody asked already is not known; the button is there only after a deploy.)
+   */
+  function qaOpen(task) {
+    const p = task && task.progress;
+    const stg = p && p.phase === 'stg' && (p.phases || []).find((x) => x.id === 'stg');
+    const step = stg && (stg.steps || []).find((x) => x.id === 'qaPassed');
+    return !!step && step.st !== 'ok';
   }
 
   function watchStrip(watched) {
@@ -498,8 +552,14 @@ export function createAuto(ctx) {
     for (const [g, name] of [['stg', '1 · Onto staging'], ['qa', '2 · QA'], ['pr', '3 · Review']]) {
       const here = all.filter((x) => x.w.group === g);
       if (!here.length) continue;
-      box.append(lane(name));
+      const dep = ctx.envDeploy;
+      const stgCell = (t) => { const x = taskOf(t.key); return ((x && x.deploy && x.deploy.cells) || []).find((c) => !c.release && c.repos.some((y) => y.state === 'wait')); };
+      if (dep && g === 'stg') box.append(dep.head(name, here.map((x) => stgCell(x.t)).filter(Boolean).map((c) => ({ since: Math.max(...c.repos.map((y) => y.newest || 0)) || null }))));
+      else if (dep && g === 'qa') box.append(dep.doneHead(name, here.filter((x) => !x.w.ready && qaOpen(taskOf(x.t.key))).map((x) => x.t.key)));
+      else box.append(lane(name));
       for (const { t, w } of here) {
+        const going = dep && g === 'stg' && stgCell(t) && dep.running(t.key);
+        if (going) { box.append(line(t, { dot: 'run', text: going }, null)); continue; }
         const limit = t.note === 'loop limit';
         const right = w.ready ? el('span', 'au-pill ok', 'Ready to release') : t.rounds ? el('span', 'au-pill', `fix ${t.rounds} of ${info.maxRounds}`) : null;
         box.append(line(t, { dot: w.ready ? 'ok' : limit ? 'stop' : 'ready', text: limit ? `${info.maxRounds} fix rounds done · over to you · ${w.text}` : t.result && t.result.outcome === 'waiting' && t.result.note ? `${w.text} · left open: ${t.result.note}` : w.text }, right));
@@ -604,12 +664,12 @@ export function createAuto(ctx) {
       if (!ok) return;
     }
     const wasOn = info.on;
-    const r = await post('/api/auto/edit', { add: c.add, remove: c.remove, modes: c.modes, order: c.order, again: wasOn ? [] : c.again, on: true }, 'Auto');
+    const r = await post('/api/auto/edit', { add: c.add, remove: c.remove, modes: c.modes, order: c.order, again: wasOn ? [] : c.again, on: wasOn || c.on.length > 0 }, 'Auto');
     if (!r) return;
     const missing = c.add.filter((a) => !r.tickets.some((t) => t.key === a.key)).map((a) => a.key);
     resetPick();
     if (missing.length) { toast(`Not added: ${missing.join(', ')} (not a key of your projects, or more than ${r.max} tickets).`, 'warn'); ctx.plan().autoChanged(); return; }
-    toast(wasOn ? 'Auto’s list is saved.' : `Auto is running: ${c.on.length} ticket${c.on.length === 1 ? '' : 's'}. It tells you when one needs you.`, 'ok');
+    toast(wasOn ? 'Auto’s list is saved.' : !c.on.length ? 'Auto’s list is empty.' : `Auto is running: ${c.on.length} ticket${c.on.length === 1 ? '' : 's'}. It tells you when one needs you.`, 'ok');
     ctx.plan().close();
   }
 
@@ -655,6 +715,18 @@ export function createAuto(ctx) {
       if (wt) words.push(`worktree ${String(wt.name || wt.path || wt).split(/[\\/]/).pop()}`);
     }
     if (words.length) l2.append(el('span', null, words.join(' · ')));
+    const what = el('button', 'au-lnk', 'What it is');
+    what.type = 'button';
+    what.title = `What ${x.key} asks for, and when it is done`;
+    what.addEventListener('click', () => openLog(x.key));
+    l2.append(what);
+    if (t && t.restart) {
+      const b = el('button', 'au-lnk', 'Start over');
+      b.type = 'button';
+      b.title = 'Read and plan it again from the beginning, in a new conversation';
+      b.addEventListener('click', async () => { if (await startOver(t)) ctx.plan().close(); });
+      l2.append(b);
+    }
     return l2;
   }
 
@@ -714,8 +786,8 @@ export function createAuto(ctx) {
     const c = changes(secs);
     const bar = el('div', 'au-bar');
     const cl = info.checklist;
-    const PRESET = { careful: 'Careful', rec: 'Recommended', stg: 'Up to STG', custom: 'your choice' };
-    const link = el('button', 'au-lnk', `Auto checklist: ${PRESET[cl.preset] || cl.preset} · ${cl.ticked} of ${cl.total}`);
+    const PRESET = { careful: 'Careful', dev: 'Up to DEV', full: 'Hands-off', custom: 'your choice' };
+    const link = el('button', 'au-lnk', `Auto checklist: ${PRESET[cl.preset] || cl.preset} · asks you about ${cl.ask.length} of ${cl.total}`);
     link.type = 'button';
     link.title = 'What an Auto ticket does without asking (Task settings › Auto)';
     link.addEventListener('click', () => { ctx.plan().close(); ctx.openSettings('auto'); });
@@ -761,9 +833,11 @@ export function createAuto(ctx) {
     no.addEventListener('click', () => ctx.plan().close());
     const go = el('button', 'btn btn-primary');
     go.type = 'button';
-    go.append(icon(info.on ? 'check' : 'play'), el('span', null, info.on ? 'Save the list' : `Start auto (${c.on.length})`));
-    go.disabled = !!warn || over || (info.on ? !c.dirty : !c.on.length);
-    go.title = info.on ? (c.dirty ? 'Apply the changes; what runs goes on' : 'Nothing changed') : 'Start the ticked tickets';
+    // Stopped, and every ticket of the list unticked: the list can be emptied without starting anything.
+    const clear = !info.on && !c.on.length && c.remove.length > 0;
+    go.append(icon(info.on ? 'check' : clear ? 'trash' : 'play'), el('span', null, info.on ? 'Save the list' : clear ? `Take ${c.remove.length} off` : `Start auto (${c.on.length})`));
+    go.disabled = !clear && (!!warn || over || (info.on ? !c.dirty : !c.on.length));
+    go.title = info.on ? (c.dirty ? 'Apply the changes; what runs goes on' : 'Nothing changed') : clear ? 'Take the unticked tickets off Auto; nothing starts' : 'Start the ticked tickets';
     go.addEventListener('click', async () => { go.disabled = true; try { await submit(c); } finally { if (go.isConnected) go.disabled = false; } });
     foot.append(no, go);
     return [bar, list, foot];
@@ -832,10 +906,49 @@ export function createAuto(ctx) {
   async function openLog(key = null) {
     shown = { key };
     paintLog(null);
+    if (key) loadBrief(shown);
     if ($overlay.hidden) { $overlay.hidden = false; $overlay.ownerDocument.addEventListener('keydown', onKey, true); }
     const mine = shown;
     const r = await api(`/api/auto/log${key ? `?key=${encodeURIComponent(key)}` : ''}`).catch((e) => ({ events: [], error: e.message }));
     if (shown === mine) paintLog(r.events, r.error);
+  }
+
+  /** The ticket's short summary comes on its own: the log never waits for it. */
+  async function loadBrief(mine) {
+    const b = await api(`/api/auto/brief?key=${encodeURIComponent(mine.key)}`).catch((e) => ({ state: 'error', error: e.message }));
+    mine.brief = b;
+    if (shown !== mine) return;
+    const box = $modal.querySelector('.au-brief');
+    if (box) box.replaceWith(briefBox(mine));
+    const sum = $modal.querySelector('.au-logtop .au-sum');
+    if (sum && !sum.textContent && b.summary) sum.textContent = b.summary;
+  }
+
+  /** What it asks for | Done when | What Claude will do. Text of a ticket: textContent only. */
+  function briefBox(s) {
+    const box = el('div', 'au-brief');
+    const b = s.brief;
+    const part = (title, rows, cls = '') => {
+      const d = el('div', `au-b ${cls}`.trim());
+      d.append(el('b', null, title));
+      if (Array.isArray(rows)) { const u = el('ul'); for (const r of rows) u.append(el('li', null, r)); d.append(u); } else d.append(el('div', 'au-dim', rows));
+      box.append(d);
+    };
+    if (!b) part('What it asks for', 'Reading the ticket…');
+    else if (b.state === 'ok') {
+      part('What it asks for', b.ask);
+      part('Done when', b.done.length ? b.done : 'The ticket does not say.', 'done');
+      if (b.out.length) part('Not in this ticket', b.out);
+      if (b.stale) box.append(el('div', 'au-dim', 'Jira could not be read now: this is the last summary.'));
+    } else if (b.state === 'raw') {
+      part('The ticket, as written (Claude could not summarise it)', []);
+      box.lastChild.lastChild.replaceWith(el('div', 'au-raw', `${b.text}${b.cut ? ' …' : ''}`));
+    } else part('What it asks for', b.state === 'empty' ? 'The ticket has no description.' : b.state === 'nojira' ? 'Set up Jira in Task settings to see it here.' : `Couldn't read it: ${b.error}`);
+    if (s.plan) {
+      part('What Claude will do', s.plan.will, 'plan');
+      if (s.plan.wont.length) part('What it leaves out', s.plan.wont);
+    }
+    return box;
   }
 
   const dayName = (day) => {
@@ -848,7 +961,7 @@ export function createAuto(ctx) {
     const key = shown.key;
     const t = key && info ? info.tickets.find((x) => x.key === key) : null;
     const head = el('div', 'pl-head');
-    head.append(icon(key ? 'eye' : 'history', 'modal-icon'), el('h2', null, key ? `${key} · log` : 'Auto history'), el('span', 'grow'));
+    head.append(icon(key ? 'eye' : 'history', 'modal-icon'), el('h2', null, key ? key : 'Auto history'), el('span', 'grow'));
     if (!key) head.append(el('span', 'au-dim', 'last 60 days'));
     const x = el('button', 'icon-btn');
     x.type = 'button';
@@ -857,11 +970,13 @@ export function createAuto(ctx) {
     x.addEventListener('click', closeLog);
     head.append(x);
     const body = el('div', 'pl-list');
-    if (t) {
-      const say = sayOf(t, info);
+    if (key) {
       const n = el('div', 'au-logtop');
-      n.append(el('div', 'au-sum', t.summary || ''), el('div', null, say.text));
-      body.append(n);
+      n.append(el('div', 'au-sum', (t && t.summary) || (shown.brief && shown.brief.summary) || ''));
+      if (t) n.append(el('div', null, sayOf(t, info).text));
+      const said = (events || []).filter((e) => e.plan);
+      shown.plan = said.length ? said[said.length - 1].plan : null;
+      body.append(n, briefBox(shown));
     }
     const dot = (d) => (d === 'ok' ? icon('check', 'au-ok') : el('span', `au-dot ${d}`));
     if (!events) body.append(el('div', 'pl-empty', 'Reading…'));
@@ -909,6 +1024,7 @@ export function createAuto(ctx) {
     const foot = el('div', 'pl-foot');
     foot.append(el('span', 'grow'));
     if (key) {
+      if (t && t.restart) foot.append(btn('btn-ghost', 'refresh', 'Start over', 'Read and plan it again from the beginning, in a new conversation', async () => { if (await startOver(t)) closeLog(); }));
       const again = async (fn) => { const r = await fn(); if (r) closeLog(); };
       if (t && t.sessionId) foot.append(btn('btn-ghost', 'app-window', 'Open its terminal', 'Its tab in the csm-auto window', () => again(() => openTab(t))));
       if (t && t.lane === 'watch') foot.append(btn('btn-ghost', 'ban', 'Stop watching', 'QA and review rounds no longer start for it', () => again(() => post('/api/auto/stop', { key }, key))));
@@ -1058,6 +1174,14 @@ export function createAuto(ctx) {
       chk('showTab', 'Open a ticket’s tab in the csm-auto window when it starts a step (off: only when it waits for you)'),
       chk('waitWhileUsed', 'Wait while I use a ticket’s conversation (prompted in the last 10 minutes)'),
     );
+    const ll = el('label', 'field-label', 'Language of a ticket’s summary');
+    const lang = el('input', 'field-input');
+    lang.value = a.lang || 'English';
+    lang.placeholder = 'English';
+    lang.maxLength = 30;
+    lang.spellcheck = false;
+    lang.addEventListener('input', () => { a.lang = lang.value.trim() || 'English'; });
+    sec.append(ll, lang, el('p', 'hint', 'Click a ticket’s key in Auto to see what it asks for and when it is done. Claude reads the ticket once, and again only when it changes.'));
     const dl = el('label', 'field-label', 'Other domains links may point to');
     const dom = el('input', 'field-input');
     dom.value = (a.domains || []).join(', ');
@@ -1115,6 +1239,7 @@ export function createAuto(ctx) {
 
   return {
     hooks, load, info: () => info, isOlder, strip, chips, cardLine, tabBody, resetPick, available, badge,
+    repaint: () => paintStrips(),
     openHistory: () => openLog(null), closeLog, openAnswers, dialogOpen: () => !$overlay.hidden || !$ans.hidden, overlays: [$overlay, $ans],
   };
 }

@@ -78,6 +78,8 @@ import { createStagingService } from './stagingService.js';
 import { createStartupService } from './startupService.js';
 import { createDeployService } from './deployService.js';
 import { createBatchService } from './batchService.js';
+import { createBriefService } from './briefService.js';
+import { createEnvDeployService } from './envDeployService.js';
 import { createCommentService } from './commentService.js';
 import { createAutoService } from './autoService.js';
 import { createSetupService } from './setupService.js';
@@ -174,6 +176,8 @@ export function createServer(opts = {}) {
   // sends, kept a minute; read again when older and Auto asks.
   let lastTasks = { at: 0, data: null };
   const batch = createBatchService({ tasks: () => lastTasks.data, activity, ...(opts.batchDeps || {}) });
+  const envDeploy = createEnvDeployService({ taskService, deploys, ...(opts.deployDeps && opts.deployDeps.deployReader ? { deployReader: opts.deployDeps.deployReader } : {}), ...(opts.envDeployDeps || {}) });
+  const briefs = createBriefService({ taskService, ...(opts.briefDeps || {}) });
   const auto = createAutoService({
     readSettings,
     // the port this agent answers on (a session must never call it)
@@ -238,6 +242,12 @@ export function createServer(opts = {}) {
       if (k && !key) return send(res, 400, { error: 'Not a task key' });
       return send(res, 200, { events: auto.history(key) });
     }
+    if (req.method === 'GET' && url.pathname === '/api/auto/brief') {
+      const s = readSettings();
+      const key = parseTaskInput(url.searchParams.get('key') || '', s.projectKeys);
+      if (!key) return send(res, 400, { error: 'Not a task key' });
+      return send(res, 200, await briefs.get(s, key));
+    }
     if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
     const body = (await readJson(req)) || {};
     const settings = readSettings();
@@ -252,6 +262,7 @@ export function createServer(opts = {}) {
       if (on === true && !settings.auto.command && !settings.taskCommand) return send(res, 400, { error: 'Set the task command in Task settings › Tasks first.' });
       await auto.edit({ add, remove, mode, modes, order: keys(body.order), again: keys(body.again), on });
       if (on === true || (add.length && on !== false)) auto.tick().catch(() => {});
+      if (add.length) briefs.warm(settings, add.map((a) => a.key));
       return send(res, 200, await auto.info());
     }
     if (url.pathname === '/api/auto/answer') {
@@ -272,6 +283,12 @@ export function createServer(opts = {}) {
       // has not started, implement once it is planned. Rounds start by themselves.
       const r = await auto.start(key);
       return send(res, r.error ? (r.status || 409) : 200, r);
+    }
+    if (url.pathname === '/api/auto/restart') {
+      const r = await auto.restart(key);
+      if (r.error) return send(res, r.status || 409, r);
+      auto.tick().catch(() => {});
+      return send(res, 200, await auto.info());
     }
     if (url.pathname === '/api/auto/stop') {
       const r = await auto.stop(key);
@@ -608,6 +625,20 @@ export function createServer(opts = {}) {
 
       if (url.pathname.startsWith('/api/staging/') && (req.method === 'POST' || req.method === 'GET')) {
         return await handleStaging(req, res, url);
+      }
+
+      if (url.pathname === '/api/env-deploy' || url.pathname.startsWith('/api/env-deploy/')) {
+        // Deploy STG (envDeployService.js): start takes only ids of workflows
+        // of the last info; branch and repository come from the settings.
+        const settings = readSettings();
+        try {
+          if (req.method === 'GET' && url.pathname === '/api/env-deploy') return send(res, 200, await envDeploy.status(settings));
+          if (req.method === 'GET' && url.pathname === '/api/env-deploy/info') return send(res, 200, await envDeploy.info(settings));
+          if (req.method === 'POST' && url.pathname === '/api/env-deploy/start') return send(res, 200, await envDeploy.start(settings, (await readJson(req)) || {}));
+        } catch (e) {
+          return send(res, e && e.code === 'gh' ? 502 : 409, { error: String((e && e.message) || e).slice(0, 300), code: (e && e.code) || null });
+        }
+        return send(res, 404, { error: 'not found' });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/deploys/refresh') {

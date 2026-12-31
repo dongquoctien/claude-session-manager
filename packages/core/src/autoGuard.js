@@ -725,6 +725,36 @@ function mentionRule(t, now) {
   return has('ask') || has('skip') ? notDo(t, 'mention', 'a comment that mentions somebody') : null;
 }
 
+/** The team chat's command line (teamChat.js reads the same chat): tc, or python … tc.py. */
+const CHAT_PROG = /^tc(\.py)?$/;
+const CHAT_READS = new Set(['me', 'rooms', 'read', 'thread', 'people']);
+
+/** A post to the team chat goes out under the user's name: asked first, whatever the checklist says. */
+function chatPost(t) {
+  if (t && Array.isArray(t.skip) && t.skip.includes('chatPost')) return notDo(t, 'chatPost', 'posting in the team chat');
+  return ask('a post in the team chat goes out under your name — read it, then confirm');
+}
+
+/** `tc <command> …`: reading passes; sending, editing and what csm cannot read are asked. */
+function chatRule(args, dyn, t) {
+  let j = 0;
+  while (j < args.length && !dyn[j] && /^-/.test(args[j])) {
+    if (/^(-h|--help)$/.test(args[j])) return null;
+    j += /^--(base|token-file)$/.test(args[j]) ? 2 : 1;
+  }
+  if (j >= args.length) return null;
+  const cmd = lc(args[j]);
+  if (dyn[j]) return chatPost(t);
+  if (CHAT_READS.has(cmd) || args.slice(j + 1).some((x) => /^(-h|--help)$/.test(x))) return null;
+  if (cmd === 'jira') {
+    const verb = dyn[j + 1] ? '' : lc(args[j + 1] || '');
+    if (['', 'list', 'show'].includes(verb) && !dyn[j + 1]) return null;
+    if (verb === 'comment' && args.includes('--preview')) return null;
+    if (verb === 'delete') return deny('deleting a Jira comment is never done in Auto');
+  }
+  return chatPost(t);
+}
+
 function outsideHours(mh, now) {
   if (!mh) return false;
   const d = new Date(now);
@@ -1476,6 +1506,11 @@ function simple(c, mode, st) {
     return worse(out, gitRule([name.slice(4), ...args], [false, ...argDyn], [false, ...argGlob], st));
   }
   if (HTTP_PROGS.has(name)) return worse(out, httpRule(name, args, st));
+  if (CHAT_PROG.test(name)) return worse(out, chatRule(args, argDyn, st.t));
+  if (CODE_PROGS.has(name)) {
+    const k = args.findIndex((x) => progName(x) === 'tc.py');
+    if (k >= 0) { const r = chatRule(args.slice(k + 1), argDyn.slice(k + 1), st.t); if (r) return worse(out, r); }
+  }
 
   // Wrappers that run another command line.
   if (SHELLS.has(name)) return worse(out, shellProg(c, p, st));
@@ -1810,6 +1845,8 @@ function scriptRule(word, dyn, kind, st) {
   return k === 'code' ? codeRule(text, st, fromDisk) : sub(text, k, { ...st, inScript: true, by: st.by || (st.cur ? st.cur.argv.join(' ') : st.top) });
 }
 
+const words0 = (args) => args.map((x) => progName(x));
+
 /** xargs / find -exec / watch / parallel / forfiles: the command they run. */
 function feedRule(c, p, name, args, st) {
   const rest = args.join(' ');
@@ -1819,6 +1856,7 @@ function feedRule(c, p, name, args, st) {
     return sub(joinArgs(c, p.i + 1 + j, 'bash'), 'bash', st);
   }
   if (name === 'find' && !args.some((x) => /^-(exec|execdir|ok|okdir)$/.test(x))) return null;
+  if (words0(args).some((x) => CHAT_PROG.test(x)) && /\b(send|edit|jira)\b/i.test(rest)) return chatPost(st.t);
   // the program it runs: git / gh with arguments it fills in, a shell or code runner fed from input
   if (/\b(git|gh)\b/i.test(rest)) return /\b(push|merge|workflow|api|release|repo|send-pack)\b/i.test(rest) ? ask(`${name} feeds git / gh arguments csm cannot read — confirm it`) : null;
   const words = args.map((x) => progName(x));
@@ -1832,6 +1870,7 @@ function riskyText(text) {
   if (/\bgit\b/.test(s) && /\b(push|send-pack)\b/.test(s)) return ask('a git push csm cannot read — confirm it');
   if (/\bgh\b/.test(s) && /\b(merge|workflow|api|release|repo|secret|ready|run)\b/.test(s)) return ask('a gh command csm cannot read — confirm it');
   if (/\b(curl|wget|invoke-webrequest|invoke-restmethod)\b/.test(s)) return ask('a web request csm cannot read — confirm it');
+  if (/\btc(\.py)?\b/.test(s) && /\b(send|edit)\b/.test(s)) return ask('a post in the team chat csm cannot read — confirm it');
   if (/csm-auto/.test(s)) return deny('files of csm Auto are not changed by a session');
   return null;
 }
@@ -2887,6 +2926,7 @@ function mcpRule(tool, ti, env) {
     if (out.length) return deny(`links to ${out.join(', ')} (outside the allowed domains)`);
     return mention() ? mentionRule(t, now) : null;
   }
+  if (/chat|slack|teams|discord|mattermost/i.test(server) && isWrite) return chatPost(t);
   if (/^github$/i.test(server) && isWrite) {
     if (!t) return deny('this session is not one of today\'s Auto tickets');
     if (/push_files|create_or_update_file|delete_file|create_repository|fork_repository|create_branch|update_pull_request_branch/.test(opName)) return deny('change code with git in the worktree, so the guard sees the branch');

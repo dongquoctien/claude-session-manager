@@ -71,7 +71,8 @@ export const AUTO_GROUPS = [
   ] },
   { id: 'pr', label: 'PR to the release branch', src: '', items: [
     { id: 'prOpen', label: 'Open the draft', hint: 'test evidence and risk filled in from the run' },
-    { id: 'prReady', label: 'Take the draft off, ask for review', hint: 'only when the ticket is ready to release' },
+    { id: 'prReady', label: 'Take the draft off', hint: 'only when the ticket is ready to release' },
+    { id: 'chatPost', label: 'Post in the team chat', hint: 'the review request of a PR: you always see it first', noDo: true },
   ] },
   { id: 'rounds', label: 'QA and review rounds', src: '', items: [
     { id: 'roundWork', label: 'Fix and draft the replies', hint: 'on this computer only', gives: ['qaJudge', 'qaFix', 'qaDraft', 'prFix', 'prDraft'] },
@@ -88,7 +89,7 @@ const givesOf = (i) => i.gives || [i.id];
 const allowed = (i, v) => AUTO_CHOICES.includes(v) && !(v === 'skip' && i.noSkip) && !(v === 'do' && i.noDo);
 
 /** What reaches other people, or only a person can do: hands-off still asks. */
-const PEOPLE = ['mention', 'login', 'stgDeploy', 'askQa', 'prReady', 'roundSend'];
+const PEOPLE = ['mention', 'login', 'stgDeploy', 'askQa', 'prReady', 'chatPost', 'roundSend'];
 const AFTER_DEV = ['stgMerge', 'sheet', 'prOpen'];
 
 /** @type {Record<string, string[]>} preset → the ids set to Do it (the rest: Ask me) */
@@ -173,11 +174,14 @@ export function defaultAuto() {
     waitWhileUsed: true,
     bypass: false,
     prepAtOnce: 2,
+    // The language of a ticket's short summary.
+    lang: 'English',
     domains: [],
   };
 }
 
 const COMMAND_RE = /^\/[A-Za-z0-9][\w:.-]*( [\w{}:.,/#@=+-]+)*$/;
+const LANG_RE = /^\p{L}[\p{L}\p{M} ()-]{1,29}$/u;
 const DOMAIN_RE = /^(?=.{1,100}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
 
 /** @param {*} raw @returns {ReturnType<typeof defaultAuto>} */
@@ -195,6 +199,8 @@ export function normalizeAuto(raw) {
   if (Number.isFinite(mr)) out.maxRounds = Math.min(9, Math.max(1, Math.round(mr)));
   const pa = Number(r.prepAtOnce);
   if (Number.isFinite(pa)) out.prepAtOnce = Math.min(4, Math.max(1, Math.round(pa)));
+  const lang = typeof r.lang === 'string' ? r.lang.trim() : '';
+  if (LANG_RE.test(lang)) out.lang = lang;
   const doms = Array.isArray(r.domains) ? r.domains : [];
   out.domains = [...new Set(doms.map((d) => String(d).trim().toLowerCase()).filter((d) => DOMAIN_RE.test(d)))].slice(0, 20);
   return out;
@@ -434,6 +440,13 @@ function chosenOf(v) {
   return (Array.isArray(v) ? v : []).slice(0, 10).map((x) => ({ q: plain(x && x.q, 200), took: plain(x && x.took, 200), not: plain(x && x.not, 240) })).filter((x) => x.took);
 }
 
+/** What the preparation says the code step will and won't do: null when it says nothing. */
+function planOf(v) {
+  const l = (x, n) => (Array.isArray(x) ? x : []).map((y) => plain(y, 240)).filter(Boolean).slice(0, n);
+  const p = v && typeof v === 'object' ? { will: l(v.will, 6), wont: l(v.wont, 4) } : null;
+  return p && p.will.length ? p : null;
+}
+
 /**
  * One line of results.jsonl, checked (the skills write it).
  * @param {string} line
@@ -451,7 +464,7 @@ export function parseResult(line) {
     // questions that can't be read: it still waits for the user, in its terminal
     key: j.key, phase: j.phase, outcome: j.outcome === 'question' && !questions.length ? 'waiting' : j.outcome, at,
     note: typeof j.note === 'string' ? j.note.slice(0, 200) : null, card,
-    questions, chosen: chosenOf(j.chosen), left: (Array.isArray(j.left) ? j.left : []).filter((x) => DOC_IDS.includes(x)).slice(0, 20),
+    questions, plan: planOf(j.plan), chosen: chosenOf(j.chosen), left: (Array.isArray(j.left) ? j.left : []).filter((x) => DOC_IDS.includes(x)).slice(0, 20),
   };
 }
 

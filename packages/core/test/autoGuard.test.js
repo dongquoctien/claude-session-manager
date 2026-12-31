@@ -54,6 +54,23 @@ const W = (file_path) => ({ tool_name: 'Write', tool_input: { file_path } });
 const M = (name, input) => ({ tool_name: name, tool_input: input });
 const N = () => ({ now: MON_20 });
 
+test('guard: a post in the team chat is always asked, reading it is not', () => {
+  const skip = { t: ticket({ skip: ['chatPost'] }) };
+  const yes = { t: ticket({ do: ['chatPost', 'prReady', 'askQa', 'mention'] }) };
+  check([
+    [A, B('tc send "Room" -f draft.txt')], [A, B('tc send "Room" -f draft.txt'), yes], [D, B('tc send "Room" "hi"'), skip],
+    [A, B('tc --base https://x.example send Room hi')], [A, B('tc edit Room last -f a.txt')], [A, B('x=send; tc $x Room hi')],
+    [A, B('cd /tmp && tc send Room "$(cat a.txt)" --thread abc')], [A, B('python -X utf8 "D:/tools/tc.py" send Room hi')],
+    [A, B('~/.local/bin/tc send Room hi')], [A, B('bash -c "tc send Room hi"')], [A, B('for i in 1; do tc send Room hi; done')],
+    [A, B('echo Room | xargs -I{} tc send {} hi')], [A, P('tc send "Room" "hi"')], [A, P('& tc.py send Room hi')],
+    [A, B('tc jira comment ABC-12 -f a.txt')], [D, B('tc jira delete ABC-12 55')],
+    [A, M('mcp__teamchat__send_message', { text: 'hi' })], [A, M('mcp__slack__post_message', { text: 'hi' })],
+    [null, B('tc read Room -n 50')], [null, B('tc thread abc | head -20')], [null, B('tc rooms; tc me; tc --help; tc send --help')],
+    [null, B('tc jira show ABC-12')], [null, B('tc jira comment ABC-12 -f a.txt --preview')],
+    [null, M('mcp__teamchat__read_messages', { room: 'x' })], [null, B('echo "tc send Room" >> notes.md')], [null, B('grep -rn "tc send" docs')],
+  ]);
+});
+
 test('guard: a skill is read and its own script runs; writing there stays refused', () => {
   const S = 'C:/Users/u/.claude/skills/x';
   check([

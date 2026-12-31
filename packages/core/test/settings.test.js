@@ -51,6 +51,8 @@ test('lists are validated, de-duplicated and capped', () => {
   assert.equal(normalizeSettings({ githubLogin: ' work-me ' }).githubLogin, 'work-me');
   for (const bad of ['-me', 'a b', 'me;rm', 'x'.repeat(40), 42]) assert.equal(normalizeSettings({ githubLogin: bad }).githubLogin, '', String(bad));
   assert.equal(s.refreshMinutes, 60);
+  assert.deepEqual([undefined, 2, 15, 999, 0, 'x'].map((v) => normalizeSettings({ refreshMinutes: 2, prMinutes: v }).prMinutes), [10, 5, 15, 60, 10, 10], 'GitHub has its own interval');
+  assert.equal(normalizeSettings({ refreshMinutes: 2, prMinutes: 15 }).refreshMinutes, 2);
 });
 
 test('commands: slash command + plain args only', () => {

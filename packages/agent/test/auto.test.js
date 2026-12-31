@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { createAutoService, parseBackgrounded, folderTrusted, guardOfConf, GUARD_MATCHER } from '../src/autoService.js';
-import { normalizeSettings, readDay, ticketFile, resultsFile, autoDir, AUTO_PRESETS } from '../../core/src/index.js';
+import { normalizeSettings, readDay, updateDay, ticketFile, resultsFile, autoDir, AUTO_PRESETS } from '../../core/src/index.js';
 import { itemsOf as items } from '../../core/src/auto.js';
 
 // Auto against a fake ~/.claude (CLAUDE_CONFIG_DIR): claude is a fake runner,
@@ -520,6 +520,24 @@ test('DEV passed, the rest waits (STG, QA): the lane is free and the ticket is w
   assert.equal(events.filter((e) => e.key === 'ABC-1' && /passed on DEV; the rest waits: STG merge waits/.test(e.text)).length, 1);
 });
 
+test('DEV checked, then a question: sent again with the answer it waits, the lane is free', async () => {
+  reset();
+  const h = harness();
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  const ago = (m) => new Date(Date.now() - m * 60_000).toISOString();
+  const file = path.join(cfg, 'csm-auto', 'day.json');
+  const put = (o) => { const d = JSON.parse(fs.readFileSync(file, 'utf8')); Object.assign(d.tickets[0], { step: 'implement', addedAt: ago(60), sentAt: ago(1), ...o }); fs.writeFileSync(file, JSON.stringify(d)); };
+  h.liveMap.set(readDay().tickets[0].sessionId, { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'verify', outcome: 'done', at: ago(10) });
+  result({ key: 'ABC-1', phase: 'implement', outcome: 'waiting', note: 'waits for the next deploy' });
+  const state = async () => (await h.svc.info()).tickets[0].state;
+  put({ answers: [] });
+  assert.equal(await state(), 'paused', 'no answer in between: a check from an earlier send says nothing');
+  put({ answers: [{ q: 'Deploy now?', a: 'Later', phase: 'implement', at: ago(5) }] });
+  assert.equal(await state(), 'watching');
+});
+
 test('a turn that ended on its own background command is still working, not silent', async () => {
   reset();
   const h = harness();
@@ -615,6 +633,46 @@ test('edit: order, a ticket QA failed starts with the QA command, again puts a s
   await h.svc.edit({ again: ['ABC-3'] });
   assert.equal(readDay().tickets[0].step, 'queued');
   assert.equal(readDay().tickets[0].next, 'qa');
+});
+
+test('start over: the session is stopped, the ticket begins again in a new conversation, in its place', async () => {
+  reset();
+  const h = harness();
+  await h.svc.edit({ add: [{ key: 'ABC-1', mode: 'approve' }, { key: 'ABC-2' }], on: true });
+  await h.svc.tick();
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'done' });
+  h.liveMap.set(ID(1), { status: 'idle' });
+  await h.svc.edit({ on: false });
+  assert.equal((await h.svc.info()).tickets[0].restart, true);
+  assert.equal((await h.svc.info()).tickets[1].restart, false, 'never started: nothing to start over');
+  assert.match((await h.svc.restart('ABC-2')).error, /nothing to start over/);
+  assert.equal((await h.svc.restart('ABC-9')).status, 404);
+
+  assert.deepEqual(await h.svc.restart('ABC-1'), { ok: true });
+  assert.ok(h.calls.some((c) => c.args[0] === 'stop' && c.args[1] === ID(1).slice(0, 8)));
+  const day = readDay();
+  assert.equal(day.on, true);
+  assert.deepEqual(day.tickets.map((t) => [t.key, t.mode, t.step, t.sessionId]), [['ABC-1', 'approve', 'queued', null], ['ABC-2', 'auto', 'queued', null]]);
+  await h.svc.tick();
+  const last = h.calls.filter((c) => c.args[0] === '--bg').at(-1).args;
+  assert.equal(last.at(-1), '/todo ABC-1 --auto --phase=investigate');
+  assert.ok(!last.includes('--resume'), 'a new conversation');
+});
+
+test('start over is refused when its session does not stop, or DEV has passed', async () => {
+  reset();
+  const h = harness();
+  await h.svc.edit({ add: [{ key: 'ABC-1' }], on: true });
+  await h.svc.tick();
+  const del = h.liveMap.delete.bind(h.liveMap);
+  h.liveMap.delete = () => false;
+  assert.match((await h.svc.restart('ABC-1')).error, /could not be stopped/);
+  assert.equal(readDay().tickets[0].step, 'investigate', 'nothing changed');
+  h.liveMap.delete = del;
+  await updateDay((d) => { d.tickets[0].step = 'implement'; });
+  h.liveMap.set(ID(1), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'verify', outcome: 'done' });
+  assert.match((await h.svc.restart('ABC-1')).error, /past DEV/);
 });
 
 test('set aside: questions free the lane, the answer goes into the ticket file and the step goes on', async () => {

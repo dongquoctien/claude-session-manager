@@ -155,7 +155,15 @@ export function runOf(r) {
     queued: time(r.created_at) || time(r.run_started_at) || 0,
     updated: time(r.updated_at) || time(r.created_at) || 0,
     url: /^https:\/\/github\.com\//.test(r.html_url || '') ? r.html_url : '',
+    by: r.actor && typeof r.actor.login === 'string' ? r.actor.login : null,
   };
+}
+
+/** A deploy workflow's name without the words they all start with ("deploy-dev api" → "api"). */
+export function serviceName(name, prefixes) {
+  const n = String(name || '').trim();
+  const p = (prefixes || []).filter((x) => x && lc(n).startsWith(lc(x).trim())).sort((a, b) => b.length - a.length)[0];
+  return (p && n.slice(p.trim().length).replace(/^[\s:·-]+/, '')) || n;
 }
 
 /** Does a workflow name start with one of the prefixes (case-insensitive)? */
@@ -401,6 +409,25 @@ export async function deployReader(opts, deps = {}) {
       if (!REPO_RE.test(repo) || !(BRANCH_RE.test(head) || SHA_RE.test(head)) || (base && !BRANCH_RE.test(base))) return [];
       const d = await rest(base ? `repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1` : `repos/${repo}/commits/${head}`);
       return (d && Array.isArray(d.files) ? d.files : []).map((f) => String((f && f.filename) || '')).filter(Boolean).slice(0, 300);
+    },
+    /**
+     * What a branch has that a build doesn't: commits (≤ 250) and files (≤ 300), one REST call.
+     * @returns {Promise<{ commits: { oid: string, msg: string, parents: string[] }[], files: string[], behind: number, truncated: boolean }|null>}
+     */
+    async since(repo, sha, branch) {
+      if (!REPO_RE.test(repo) || !SHA_RE.test(sha) || !BRANCH_RE.test(branch)) return null;
+      const d = await rest(`repos/${repo}/compare/${sha}...${encodeURIComponent(branch)}`);
+      const commits = (d && Array.isArray(d.commits) ? d.commits : []).map((c) => ({
+        oid: String(c.sha || ''), msg: String((c.commit && c.commit.message) || '').split('\n')[0],
+        parents: (Array.isArray(c.parents) ? c.parents : []).map((p) => String(p.sha || '')),
+      }));
+      return { commits, files: (Array.isArray(d.files) ? d.files : []).map((f) => String(f.filename || '')).filter(Boolean), behind: Number(d.behind_by) || 0, truncated: (Number(d.ahead_by) || 0) > commits.length };
+    },
+    /** Start a workflow on a branch (`gh workflow run`): the only write here. */
+    async dispatch(repo, wf, branch) {
+      if (!REPO_RE.test(repo) || !Number.isInteger(wf) || !BRANCH_RE.test(branch)) throw new Error('not a workflow');
+      const r = await runGh(['workflow', 'run', String(wf), '--repo', repo, '--ref', branch], deps, s.env);
+      if (!r.ok) throw new Error(r.error || 'gh failed');
     },
     /** The newest workflow runs on a branch (one REST call). @returns {Promise<Run[]>} */
     async runs(repo, branch) {

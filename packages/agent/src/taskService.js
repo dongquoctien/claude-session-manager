@@ -153,8 +153,22 @@ export function createTaskService(deps = {}) {
   }
 
   /**
+   * The open search costs by how many PRs it ASKS for (100 → 208 points of
+   * GitHub's 5,000 an hour, 29 → 60), so it asks for what the user had open
+   * + 10. As many as asked for came back → there may be more: all of them.
+   */
+  async function readPrs(settings, opts, first) {
+    const o = { repos: settings.githubRepos, projectKeys: settings.projectKeys, ...opts };
+    const had = prs.okAt && (prs.login || null) === (opts.login || null) ? prs.list.filter((p) => p.state === 'OPEN').length + 10 : 0;
+    const n = first || had;
+    if (!n || n >= 100) return fetchMyPrs(o);
+    const r = await fetchMyPrs({ ...o, first: n });
+    return r.ok && r.prs.filter((p) => p.state === 'OPEN').length >= n ? fetchMyPrs(o) : r;
+  }
+
+  /**
    * @param {import('@csm/core').Settings} settings
-   * @param {number} [first]  open PRs to ask for (default 100: the search's cost grows with it)
+   * @param {number} [first]  open PRs to ask for (default: see readPrs)
    */
   function refreshPrs(settings, first) {
     if (prs.running) return prs.running;
@@ -164,7 +178,7 @@ export function createTaskService(deps = {}) {
         // A failed fetch keeps the last list (none would invent "no PR yet"
         // steps); the page says how old it is.
         const login = settings.githubLogin || null;
-        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login, ...(first ? { first } : {}) });
+        const r = await readPrs(settings, { login }, first);
         if (r.ok) { prs.list = r.prs; prs.error = null; prs.okAt = now(); prs.login = login; } else prs.error = r.error || 'gh failed';
         prs.at = now();
         prs.openAt = now();
@@ -178,10 +192,10 @@ export function createTaskService(deps = {}) {
   /**
    * Only the open PRs (one search), after a conversation that may have run a
    * PR command went idle: a PR taken out of draft or answered shows at once
-   * instead of up to `refreshMinutes` later. A PR that is no longer open was
+   * instead of up to `prMinutes` later. A PR that is no longer open was
    * merged or closed: then everything is read again.
    * @param {import('@csm/core').Settings} settings
-   * @param {number} [first]  open PRs to ask for (default 100)
+   * @param {number} [first]  open PRs to ask for (default: see readPrs)
    */
   function refreshOpenPrs(settings, first) {
     if (prs.running) return prs.running;
@@ -191,7 +205,7 @@ export function createTaskService(deps = {}) {
       try {
         const login = settings.githubLogin || null;
         if ((prs.login || null) !== login) return true;
-        const r = await fetchMyPrs({ repos: settings.githubRepos, projectKeys: settings.projectKeys, login, openOnly: true, ...(first ? { first } : {}) });
+        const r = await readPrs(settings, { login, openOnly: true }, first);
         if (!r.ok) return false;
         const nowOpen = new Set(r.prs.map((p) => prRef(p.repo, p.number)));
         const wereOpen = prs.list.filter((p) => p.state === 'OPEN');
@@ -286,7 +300,7 @@ export function createTaskService(deps = {}) {
       const p = refreshJira(settings, keys);
       if (!jira.at || opts.force) waits.push(p);
     }
-    if (opts.force || now() - prs.at > ttl) {
+    if (opts.force || now() - prs.at > settings.prMinutes * 60_000) {
       const p = refreshPrs(settings);
       if (!prs.at || opts.force) waits.push(p);
     } else if (opts.key && settings.refreshOnIdle) {
@@ -317,10 +331,10 @@ export function createTaskService(deps = {}) {
    * @param {() => string[]} extraKeys
    */
   function startRead(settings, sessions, extraKeys) {
-    const due = (at) => now() - at > settings.refreshMinutes * 60_000;
+    const due = (at, minutes = settings.refreshMinutes) => now() - at > minutes * 60_000;
     const unseen = (k) => !jira.issues.has(k) && !jira.keysAt.has(k);
     const github = !settings.githubRepos.length ? null : (async () => {
-      if (prs.running || due(prs.at)) await refreshPrs(settings);
+      if (prs.running || due(prs.at, settings.prMinutes)) await refreshPrs(settings);
       return prs.error ? { state: 'bad', at: prs.okAt || null, error: prs.error } : { state: 'ok', n: prs.list.length };
     })();
     const tickets = !settings.jiraSite ? null : (async () => {
