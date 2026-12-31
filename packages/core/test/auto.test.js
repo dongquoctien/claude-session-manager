@@ -12,13 +12,14 @@ import {
 import { decide, segments, parseShell, outsideHosts, findTicket, hookArgs, readOnlySql, hasMention, linkHosts, guardHash } from '../src/autoGuard.js';
 import { normalizeSettings } from '../src/settings.js';
 
-test('checklist: 21 things in 7 groups, each Do it / Ask me / Skip; presets', () => {
+test('checklist: 22 things in 7 groups, each Do it / Ask me / Skip; presets', () => {
   assert.equal(AUTO_GROUPS.length, 7);
-  assert.equal(AUTO_IDS.length, 21);
-  assert.equal(new Set(AUTO_IDS).size, 21);
+  assert.equal(AUTO_IDS.length, 22);
+  assert.equal(new Set(AUTO_IDS).size, 22);
   assert.deepEqual(AUTO_PRESETS.careful, ['worktree', 'push', 'devDeploy']);
   // Hands-off: only what reaches other people, or only a person can do, is left to the user
-  assert.deepEqual(AUTO_IDS.filter((id) => !AUTO_PRESETS.full.includes(id)), ['mention', 'login', 'stgDeploy', 'askQa', 'prReady', 'roundSend']);
+  assert.deepEqual(AUTO_IDS.filter((id) => !AUTO_PRESETS.full.includes(id)), ['mention', 'login', 'stgDeploy', 'askQa', 'prReady', 'chatPost', 'roundSend']);
+  assert.equal(normalizeItems({ chatPost: 'do' }, itemsOf([])).chatPost, 'ask', 'a chat post is always asked');
   for (const p of ['careful', 'dev', 'full']) assert.equal(presetOf(itemsOf(AUTO_PRESETS[p])), p);
   assert.equal(presetOf({ ...itemsOf(AUTO_PRESETS.full), schedule: 'skip' }), 'custom');
 });

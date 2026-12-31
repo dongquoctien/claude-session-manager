@@ -119,6 +119,17 @@ export async function fetchUpdated(cred, keys, deps = {}) {
   return byKeys(cred, keys, 'updated', (key, f) => (f && typeof f.updated === 'string' ? f.updated.slice(0, 40) : null), deps);
 }
 
+/**
+ * Title and assignee of tickets of any project (the message before a deploy).
+ * @param {{ site: string, email: string, token: string }} cred
+ * @param {string[]} keys
+ * @returns {Promise<Map<string, { summary: string, who: string }>>}
+ */
+export async function fetchOwners(cred, keys, deps = {}) {
+  const line = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+  return byKeys(cred, keys, 'summary,assignee', (k, f) => ({ summary: line(f && f.summary, 200), who: line(f && f.assignee && f.assignee.displayName, 60) }), deps);
+}
+
 /** {@link fetchIssues} for any fields: `shapeOf(key, fields)` makes each entry. */
 async function byKeys(cred, keys, fields, shapeOf, deps) {
   const out = new Map();

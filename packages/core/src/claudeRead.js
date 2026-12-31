@@ -79,6 +79,23 @@ export function readInput(c) {
  * @param {string} stdout
  */
 export function parseRead(stdout) {
+  const r = structuredOf(stdout);
+  if (!r) return null;
+  if (!RESULTS.includes(r.result) || !ASKS.includes(r.ask) || !ENVS.includes(r.env)) return null;
+  const summary = typeof r.summary === 'string' ? r.summary.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, SUMMARY_MAX) : '';
+  return {
+    result: r.result,
+    ask: r.ask,
+    retest: r.retest === true,
+    env: r.env === 'none' ? null : r.env,
+    summary,
+    how: 'claude',
+    cost: costOf(stdout),
+  };
+}
+
+/** The schema's object out of `claude -p --output-format json`, unchecked; null = none. */
+export function structuredOf(stdout) {
   let o;
   try {
     o = JSON.parse(String(stdout || '').trim());
@@ -90,18 +107,12 @@ export function parseRead(stdout) {
   if (!r && typeof o.result === 'string') {
     try { r = JSON.parse(o.result); } catch { r = null; }
   }
-  if (!r || typeof r !== 'object') return null;
-  if (!RESULTS.includes(r.result) || !ASKS.includes(r.ask) || !ENVS.includes(r.env)) return null;
-  const summary = typeof r.summary === 'string' ? r.summary.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, SUMMARY_MAX) : '';
-  return {
-    result: r.result,
-    ask: r.ask,
-    retest: r.retest === true,
-    env: r.env === 'none' ? null : r.env,
-    summary,
-    how: 'claude',
-    cost: Number.isFinite(o.total_cost_usd) ? o.total_cost_usd : null,
-  };
+  return r && typeof r === 'object' ? r : null;
+}
+
+function costOf(stdout) {
+  const c = JSON.parse(String(stdout).trim()).total_cost_usd;
+  return Number.isFinite(c) ? c : null;
 }
 
 /** Is the `claude` CLI here? */
@@ -116,6 +127,18 @@ export function claudeAvailable() {
  * @param {{ names: { dev: string, stg: string, prod: string }, timeoutMs?: number, bin?: string|null, spawn?: typeof spawn }} o
  */
 export function readComment(c, o) {
+  return askClaude({ schema: SCHEMA, system: systemPrompt(o.names), input: readInput(c), parse: parseRead }, o);
+}
+
+/**
+ * One question to `claude -p`: cheapest model, no tools, no transcript, the
+ * text on stdin. Never throws: null when it can't be had.
+ * @template T
+ * @param {{ schema: object, system: string, input: string, parse: (stdout: string) => T|null }} q
+ * @param {{ timeoutMs?: number, bin?: string|null, spawn?: Function }} o
+ * @returns {Promise<T|null>}
+ */
+export function askClaude(q, o) {
   const bin = o.bin !== undefined ? o.bin : resolveClaudeBin();
   if (!bin) return Promise.resolve(null);
   const args = [
@@ -125,8 +148,8 @@ export function readComment(c, o) {
     '--strict-mcp-config',
     '--no-session-persistence',
     '--output-format', 'json',
-    '--json-schema', JSON.stringify(SCHEMA),
-    '--system-prompt', systemPrompt(o.names),
+    '--json-schema', JSON.stringify(q.schema),
+    '--system-prompt', q.system,
   ];
   return new Promise((resolve) => {
     let done = false;
@@ -142,13 +165,13 @@ export function readComment(c, o) {
     let out = '';
     child.stdout.on('data', (d) => { if (out.length < 200_000) out += d.toString(); });
     child.on('error', () => finish(null));
-    child.on('close', () => finish(parseRead(out)));
+    child.on('close', () => finish(q.parse(out)));
     timer = setTimeout(() => {
       try { child.kill(); } catch { /* gone */ }
       finish(null);
     }, o.timeoutMs || 60_000);
     if (timer.unref) timer.unref();
     child.stdin.on('error', () => {});
-    child.stdin.end(readInput(c));
+    child.stdin.end(q.input);
   });
 }

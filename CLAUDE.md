@@ -442,7 +442,10 @@ already in the log.
 front (a session id from the registry).
 `/api/settings/check` (Import) only returns `normalizeSettings` of the
 file it is given; it writes nothing.
-`/api/deploys/refresh` takes nothing either. "Merge it again"
+`/api/deploys/refresh` takes nothing either. `/api/env-deploy/start` takes
+only ids of workflows of the last `info` answer (staging environment only);
+repository and branch in a request are ignored. The guard keeps Auto sessions
+away from it like from every csm endpoint. "Merge it again"
 (`/api/open` `command` `{kind: 'rule', id: 'remerge', key, branch?}`): the
 branch must be one the last deploys check found the task taken out of
 (`deploys.remergeBranch`), else the first such one; any other is ignored.
@@ -485,7 +488,7 @@ of csm's. `/api/chat/test` takes room names only (≤ 5); a settings file or
 pack never changes the chat address.
 `/api/claude` takes nothing (`?fresh=1` only re-checks): state, version,
 plan; never the e-mail or org of `claude auth status`.
-Auto: `/api/auto/*` (`edit`, `start`, `stop`, `done`, `skip`, `tab`, `log`) take ticket **keys** only (checked against the
+Auto: `/api/auto/*` (`edit`, `start`, `restart`, `stop`, `done`, `skip`, `tab`, `log`) take ticket **keys** only (checked against the
 project keys), a mode (`auto` | `approve`) and the day switch; `answer` also
 takes option numbers or the user's own words, kept as data; the
 command is always built from the settings (`stepCommand`: the task /
@@ -608,6 +611,13 @@ with its Jira status, PRs and the next step. Verified on real data — keep:
 - **PRs after a PR command:** when a task's conversation goes busy → idle
   (`?refresh=KEY`), the open PRs alone are read again (≤ every 20s); one no
   longer open (merged / closed) → everything. Was: up to `refreshMinutes`.
+- **GitHub has its own interval, `prMinutes`** (Task settings › GitHub, 5–60,
+  default 10); `refreshMinutes` is Jira's (+ the team chat). They were one:
+  at 2 minutes, wanted for Jira, the PRs alone cost ~6,450 points an hour of
+  GitHub's 5,000. A full read was 215 points, 208 of them the open search at
+  `first: 100`; `readPrs` asks for the open PRs last seen + 10 (29 → 60
+  points) and for all when that many came back. `gh api rate_limit` lags
+  behind: ask a query for its own `rateLimit { cost }`.
 - **PR details:** opened from the progress popup's PR phase (the PR chips
   are gone: see "Where a task is") → a popup (the menu pattern +
   `fitMenu`): per open PR its state, approvers (those from before the last
@@ -1263,6 +1273,30 @@ the **release** one. Verified on a real team's repos (read-only):
   get cells too (`data.deploys.extra`, no step).
 - Tests fake the reader (`deployDeps.deployReader`): nothing reaches GitHub.
 
+## Deploy STG (`agent/src/envDeployService.js`, `ui/public/envDeploy.js`)
+
+Tickets merged into staging sat in Auto's Watching list for hours when nobody
+deployed. "Onto staging" now has **Deploy STG** (amber once the oldest waits
+> 4h): what a deploy would bring, a heads-up to copy into the team's chat, and
+Deploy now. Auto itself still follows its checklist: this only runs on a click.
+- **Read from GitHub, not from csm's tickets** (`info`): per STG workflow, REST
+  `compare(<last good build>...staging)` = commits (≤ 250) + files (≤ 300);
+  keys in the headlines, title + assignee from Jira (`fetchOwners`). A
+  service set in `deploys.services` with no change is left out; one csm knows
+  nothing about is folded and unticked (4 on the real repo, 59 tickets
+  behind). A key Jira does not know (UTF-8) is no ticket. ~10s on real data.
+- **`start`** = `gh workflow run <id> --ref <staging branch>`, the only GitHub
+  write in csm. Refused when the list is > 10 min old, the branch moved since
+  (the message would be wrong) or that workflow is running. Then the runs are
+  read every 20s; csm-state `envDeploy`. Never the release branch: the
+  environment is `envRoles().stg`.
+- **The message** is built on the page (`headsUp`, `doneText`; tests); the chat's
+  link, time zones and "who is affected" live only in the settings. csm does not
+  write to that chat: it copies the text and opens the link.
+- **On one of two services** (`part`): "On STG (api) 12:04 · jobs not deployed
+  yet", listed under QA; it said "not deployed yet" for the whole ticket.
+- Tests fake `deployReader`; try real data only with `dispatch` blocked.
+
 ## Are the fix commits there? (`core/envCommits.js`, `agent/src/deployService.js`)
 
 "On STG" used to mean "some commit of the ticket is there". After QA fails a
@@ -1636,7 +1670,7 @@ leaves out. Off by default (no tickets); a new computer starts at
   the guard. The auto-mode classifier is gone then, so the guard also looks
   at `Monitor` (a shell command), `WebFetch` (csm's agent) and
   `RemoteTrigger` (ask).
-- **The checklist: Do it / Ask me / Skip** (`AUTO_GROUPS`, 21 things; `noSkip` /
+- **The checklist: Do it / Ask me / Skip** (`AUTO_GROUPS`, 22 things; `noSkip` /
   `noDo` where a choice makes no sense). One thing may stand for several ids of
   the ticket file (`gives`): the skills and the guard keep reading the old ids,
   `do` / `ask` / `skip` lists (`splitItems`). The ticks of ≤ 0.12 are read
@@ -1644,6 +1678,12 @@ leaves out. Off by default (no tickets); a new computer starts at
   back as Ask me. Presets: Careful, Up to DEV, Hands-off (all but `PEOPLE`:
   a comment naming somebody, a login, STG deploy, asking QA, draft off, sending
   a round). `auto.command` = a command of its own for the first two steps.
+- **A post in the team chat is always asked** (`chatPost`: Ask me or Skip,
+  never Do it). "Take the draft off, ask for review" on Do it led to the
+  post command, and the guard did not know the chat's CLI at all: only that
+  skill's own question stood in between. The guard asks for `tc send` /
+  `edit` / `jira comment` (also `python … tc.py`, in wrappers and scripts)
+  and for a chat MCP server's writes; reading passes.
 - **Set aside** (`auto.unsure: 'aside'`): a skill's question is a result line
   (`outcome: 'question'`, `questions: [{q, item?, options: [{label, note?,
   go?}]}]`), not a stopped terminal. State `asks`, lane `aside`: it holds neither
@@ -1657,6 +1697,17 @@ leaves out. Off by default (no tickets); a new computer starts at
   browser closes when its session is stopped.
 - `chosen` / `left` of a result line = what Claude decided by itself and what was
   left out, on top of the ticket's log.
+- **A ticket in short** (`core/ticketBrief.js`, `agent/src/briefService.js`,
+  GET `/api/auto/brief?key=`): what it asks for, done when, out of scope, on
+  top of the popup a key opens (also "What it is" on each row of the Auto
+  tab, before it is ticked). Tickets name it in any way (Done when, Expected
+  result, Acceptance criteria), so Haiku reads the description once
+  (`askClaude`, like the comments: stdin, no tools, schema) in
+  `auto.lang`; kept in `csm-auto/briefs.json` by a hash of title +
+  description + language (Jira's `updated` moves with every comment). No
+  condition in the ticket → "The ticket does not say", never made up. No
+  Claude → the description as written. "What Claude will do" = `plan`
+  `{will, wont}` of the investigate result line.
 - **Staging sheet: Do it** (`sheetStep`): after the DEV result csm does what the
   sheet's own step asks, through the same checks as the dialogs. A row QA failed
   goes back to In Batch only after a round that was sent while it said failed
@@ -1691,6 +1742,15 @@ leaves out. Off by default (no tickets); a new computer starts at
     replaces the task's own line.
   - **Log** (`csm-auto/log.jsonl`, `/api/auto/log`): what csm did, merged
     with results.jsonl; a key click = one ticket's, History = days (60).
+- **Clear the list / Start over.** A stopped Auto only had Continue, and Start
+  was disabled with nothing ticked: yesterday's list could not be emptied.
+  Now: **Clear the list** (strip; in the tab, untick all → **Take N off**;
+  watched tickets stay) and **Start over** per ticket (`/api/auto/restart`:
+  a key only; its session is stopped, else refused; the ticket is queued
+  as if just added, so a new conversation investigates again). Not past DEV,
+  not in a round (`canRestart`). It turns Auto on: the dialog names the
+  tickets that go on too. **Continue** also sends again the steps that ended
+  or failed; it used to switch Auto on and leave those standing.
 - **A failed DEV step keeps the lane** (failed / ended / stopped by its
   skill: half of it may be on the first branch) until Start again, **Skip**
   (`skipped` = that step's `sentAt`) or **Mark done** (`marked` → watched).
@@ -1720,7 +1780,9 @@ leaves out. Off by default (no tickets); a new computer starts at
   may be asking something in its tab), a session gone, a failed run, a
   result `waiting` (**Paused**: waits on something outside it; keeps the
   DEV lane — unless `verify` is done: DEV passed, so it is watched and the
-  lane is free) → told once per step (`told`), Start offers that phase again.
+  lane is free; also when DEV was checked before a question and the step was
+  sent again with the answer: that send has no `verify` line of its own, and
+  such a ticket held the lane for good) → told once per step (`told`), Start offers that phase again.
   Idle because of its own background command or sub-agent (a deploy it
   watches: `waitsForBackground` reads the transcript's `backgroundTaskId` /
   `isAsync` without their `<task-id>` notification, ≤ 1h) = still working.

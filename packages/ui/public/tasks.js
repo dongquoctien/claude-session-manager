@@ -2619,6 +2619,7 @@ export function createTasks(ctx) {
     pills.get('githubRepos').set(s.githubRepos);
     for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) pills.get(`rules.${k}`).set(s.rules[k]);
     $('set-refresh').value = String(s.refreshMinutes);
+    $('set-pr-every').value = String(s.prMinutes);
     $('set-idle').checked = s.refreshOnIdle;
     $('set-rq-on').checked = s.reviewRemindDays > 0;
     $('set-rq-days').value = String(s.reviewRemindDays || 2);
@@ -2654,6 +2655,9 @@ export function createTasks(ctx) {
     $('set-remerge').value = s.deploys.remerge;
     $('set-askqa').value = s.deploys.askQa;
     $('set-services').value = s.deploys.services.map((x) => `${x.folder} = ${x.runs.join(', ')}`).join('\n');
+    $('set-dep-chat').value = s.deploys.chat || '';
+    $('set-dep-zones').value = (s.deploys.zones || []).map((z) => `${z.name} = ${z.tz}`).join(', ');
+    $('set-dep-affects').value = (s.deploys.affects || []).map((a) => `${a.run} = ${a.who}`).join('\n');
     $('set-batch-post').value = s.batch.post;
     $('set-batch-sections').value = s.batch.sections.join(', ');
     $('set-deploy-every').value = String(s.deploys.every);
@@ -2722,6 +2726,7 @@ export function createTasks(ctx) {
     s.githubLogin = $setGhLogin.value;
     for (const k of ['inProgress', 'merged', 'inReview', 'ready', 'released']) s.rules[k] = pills.get(`rules.${k}`).get(peek);
     s.refreshMinutes = Number($('set-refresh').value);
+    s.prMinutes = Number($('set-pr-every').value) || s.prMinutes;
     s.refreshOnIdle = $('set-idle').checked;
     s.reviewRemindDays = $('set-rq-on').checked ? Number($('set-rq-days').value) || 2 : 0;
     s.approvalsNeeded = Math.min(5, Math.max(1, Math.round(Number($('set-approvals').value) || 1)));
@@ -2758,6 +2763,9 @@ export function createTasks(ctx) {
       services: $('set-services').value.split('\n').map((l) => l.split('=')).filter((p) => p[0].trim())
         .map(([folder, ...runs]) => ({ folder: folder.trim().replace(/^\/+|\/+$/g, ''), runs: runs.join('=').split(',').map((x) => x.trim()).filter(Boolean) })),
       every: Number($('set-deploy-every').value) || 5,
+      chat: $('set-dep-chat').value.trim(),
+      zones: $('set-dep-zones').value.split(',').map((x) => x.split('=').map((y) => y.trim())).filter((p) => p[0]).map(([name, tz]) => ({ name, tz: tz || '' })),
+      affects: $('set-dep-affects').value.split('\n').map((x) => x.split('=')).filter((p) => p[0].trim()).map(([run, ...who]) => ({ run: run.trim(), who: who.join('=').trim() })),
     };
     s.batch = { post: $('set-batch-post').value.trim(), sections: $('set-batch-sections').value.split(',').map((x) => x.trim()).filter(Boolean) };
     if (ctx.hooks && ctx.hooks.settingsCollect) ctx.hooks.settingsCollect(s);
@@ -2814,6 +2822,9 @@ export function createTasks(ctx) {
     for (const e of sent.deploys.envs) if (!saved.deploys.envs.some((x) => x.branch === e.branch)) out.push(`environment “${e.name || e.branch}” (a short name and a branch, each once)`);
     for (const [a, b] of [[sent.deploys.askQa, saved.deploys.askQa], [sent.batch.post, saved.batch.post]]) if (a && !b) out.push(`command “${a}”`);
     for (const x of sent.deploys.services) if (!saved.deploys.services.some((y) => y.folder.toLowerCase() === x.folder.toLowerCase())) out.push(`service folder “${x.folder}”`);
+    if (sent.deploys.chat && !saved.deploys.chat) out.push('link of the team chat (https://…)');
+    for (const z of sent.deploys.zones || []) if (!saved.deploys.zones.some((x) => x.name === z.name)) out.push(`time zone “${z.name} = ${z.tz}” (like CET = Europe/Paris)`);
+    for (const a of sent.deploys.affects || []) if (!saved.deploys.affects.some((x) => x.run === a.run)) out.push(`who is affected “${a.run}” (service = people)`);
     if (sent.deploys.remerge && !saved.deploys.remerge) out.push(`command “${sent.deploys.remerge}”`);
     tab = 'staging';
     if (sent.staging.workbook && !saved.staging.workbook) out.push('workbook (an https://….sharepoint.com/… address, or a full path to an .xlsx file)');
@@ -3260,6 +3271,7 @@ export function createTasks(ctx) {
     /** Select tasks (batch.js): the mode's switch, and Post PR for one ticket. */
     picking: () => batch.on(),
     setPicking: (on) => batch.setMode(on),
+    askQa: (keys, env) => batch.askQa(keys.map(rollupOf), env),
     postPr: (key) => batch.post(rollupOf(key)),
     overlays: [$linkOverlay, $setOverlay, staging.overlay, batch.overlay],
     dialogOpen: () => !$linkOverlay.hidden || !$setOverlay.hidden || staging.open() || batch.open(),

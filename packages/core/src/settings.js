@@ -61,7 +61,8 @@ const MAX_ROUTINES = 20;
  * @property {string} taskCommand      first command of a new session for a task ({key})
  * @property {Routine[]} routines
  * @property {string[]} finishedStatuses  tasks in these statuses fold at the bottom
- * @property {number} refreshMinutes   Jira / PR refresh interval
+ * @property {number} refreshMinutes   Jira refresh interval
+ * @property {number} prMinutes        how often the user's PRs are read from GitHub (5–60)
  * @property {boolean} refreshOnIdle   also refresh a task when one of its sessions goes idle
  * @property {string[]} githubRepos    owner/name, where to look for the user's PRs
  * @property {string} githubLogin      whose PRs: a gh account ('' = gh's active account)
@@ -134,6 +135,9 @@ const MAX_ROUTINES = 20;
  * @property {{ folder: string, runs: string[] }[]} services  which deploy a changed
  *           folder needs: words of the workflow names ("api/" → "deploy api"). None =
  *           any deploy with the commit counts
+ * @property {string} chat       link of the chat told before a staging deploy (opened, never written to)
+ * @property {{ name: string, tz: string }[]} zones  time zones of that message, the first leads
+ * @property {{ run: string, who: string }[]} affects  who a deploy touches: a word of the workflow name → people
  * @property {number} every      minutes between two reads (2–60), while the list is open
  */
 
@@ -202,6 +206,7 @@ export function defaultSettings() {
     routines: [],
     finishedStatuses: ['Done'],
     refreshMinutes: 5,
+    prMinutes: 10,
     refreshOnIdle: true,
     githubRepos: [],
     githubLogin: '',
@@ -232,7 +237,7 @@ export function defaultSettings() {
       list: Object.fromEntries(ACTIVITY_KINDS.map((k) => [k, true])),
     },
     staging: { workbook: '', link: '', name: '', testers: [], every: 15 },
-    deploys: { envs: [], remerge: '', askQa: '', services: [], every: 5 },
+    deploys: { envs: [], remerge: '', askQa: '', services: [], every: 5, chat: '', zones: [], affects: [] },
     comments: { on: true, claude: true, every: 0, replyHours: 4, people: [], fix: '', reply: '' },
     batch: { post: '', sections: [] },
     chat: { site: '', rooms: [] },
@@ -344,6 +349,12 @@ function slugOf(label) {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'routine';
 }
 
+/** A time zone this system knows ("Asia/Seoul"). */
+function isZone(tz) {
+  if (!tz) return false;
+  try { new Intl.DateTimeFormat('en-GB', { timeZone: tz }); return true; } catch { return false; }
+}
+
 /**
  * Validate a settings object (from the file or from the page): anything that
  * is not the right shape falls back to the default. Never throws.
@@ -377,6 +388,8 @@ export function normalizeSettings(raw) {
   if (Array.isArray(r.finishedStatuses)) out.finishedStatuses = cleanList(r.finishedStatuses);
   const mins = Number(r.refreshMinutes);
   if (Number.isFinite(mins)) out.refreshMinutes = Math.min(60, Math.max(1, Math.round(mins)));
+  const prMins = Number(r.prMinutes);
+  if (Number.isFinite(prMins) && prMins > 0) out.prMinutes = Math.min(60, Math.max(5, Math.round(prMins)));
   if (typeof r.refreshOnIdle === 'boolean') out.refreshOnIdle = r.refreshOnIdle;
   out.githubRepos = cleanList(r.githubRepos, (s) => REPO_RE.test(s), 20);
   out.githubLogin = typeof r.githubLogin === 'string' && GH_LOGIN_RE.test(r.githubLogin.trim()) ? r.githubLogin.trim() : '';
@@ -463,6 +476,19 @@ export function normalizeSettings(raw) {
     if (out.deploys.services.some((y) => y.folder.toLowerCase() === folder.toLowerCase())) continue;
     out.deploys.services.push({ folder, runs });
     if (out.deploys.services.length >= MAX_SERVICES) break;
+  }
+  const dChat = cleanStr(dp.chat, 600);
+  if (/^https:\/\/[^\s"'<>\\]+$/i.test(dChat)) out.deploys.chat = dChat;
+  for (const z of Array.isArray(dp.zones) ? dp.zones : []) {
+    const name = cleanStr(z && z.name, 8);
+    const tz = cleanStr(z && z.tz, 50);
+    if (!/^[A-Za-z][A-Za-z0-9+-]*$/.test(name) || !isZone(tz) || out.deploys.zones.length >= 3) continue;
+    out.deploys.zones.push({ name, tz });
+  }
+  for (const a of Array.isArray(dp.affects) ? dp.affects : []) {
+    const run = cleanStr(a && a.run, 80);
+    const who = cleanStr(a && a.who, 200);
+    if (run && who && out.deploys.affects.length < 20) out.deploys.affects.push({ run, who });
   }
   const dEvery = Number(dp.every);
   if (Number.isFinite(dEvery)) out.deploys.every = Math.min(60, Math.max(2, Math.round(dEvery)));

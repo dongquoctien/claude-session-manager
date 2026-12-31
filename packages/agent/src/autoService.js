@@ -349,7 +349,11 @@ export function createAutoService(deps) {
     // a review) is what watching is for. Paused, it held the lane all day and no
     // ticket got its QA / review rounds.
     if (res && res.outcome === 'waiting') {
-      const dev = t.step === 'implement' ? lastResult(results, t.key, since, ['verify']) : null;
+      // Sent again with the user's answers, the step does not check DEV twice:
+      // the check from before the question counts.
+      const answered = (t.answers || []).some((x) => x.phase === 'implement');
+      const from = answered && t.addedAt ? Date.parse(t.addedAt) || since : since;
+      const dev = t.step === 'implement' ? lastResult(results, t.key, from, ['verify']) : null;
       return { ...base, state: dev && dev.outcome === 'done' ? 'watching' : 'paused' };
     }
     // The turn is over (not busy, not waiting) and the last line says done.
@@ -398,6 +402,7 @@ export function createAutoService(deps) {
         summary: issue ? issue.summary : null, status: issue ? issue.status : null,
         sessionId: t.sessionId, rounds: t.rounds, note: t.note, sentAt: t.sentAt,
         start: startPhase(t, st.state),
+        restart: canRestart(t, st),
         questions: st.state === 'asks' ? st.result.questions : [],
         chosen: (st.result && st.result.chosen.length) || 0,
         lane: laneOf(t, st),
@@ -498,7 +503,7 @@ export function createAutoService(deps) {
       d.tickets = d.tickets.filter((t) => !remove.includes(t.key));
       for (const a of add) {
         if (d.tickets.length >= AUTO_MAX_TICKETS || d.tickets.some((t) => t.key === a.key)) continue;
-        d.tickets.push({ key: a.key, mode: AUTO_MODES.includes(a.mode) ? a.mode : 'auto', addedAt: new Date(now()).toISOString(), step: 'queued', sessions: [], sessionId: null, cwd: null, sentAt: null, rounds: 0, tabAt: null, note: null, next: a.from === 'qa' ? 'qa' : null });
+        d.tickets.push(newTicket(a.key, AUTO_MODES.includes(a.mode) ? a.mode : 'auto', a.from === 'qa' ? 'qa' : null));
       }
       for (const m of [...(mode ? [mode] : []), ...modes]) {
         const t = AUTO_MODES.includes(m.mode) && d.tickets.find((x) => x.key === m.key);
@@ -520,6 +525,43 @@ export function createAutoService(deps) {
     if (d.on) arm();
     return d;
   }
+
+  /**
+   * Start a ticket over: its session is stopped and the ticket goes back in
+   * the queue as if just added, so it investigates again in a new
+   * conversation. What was done (branch, comments, the old conversation) stays.
+   */
+  async function restart(key) {
+    if (busy.has(key)) return { error: `${key}: a step is being sent right now. Try again in a moment.` };
+    const t = readDay().tickets.find((x) => x.key === key);
+    if (!t) return { error: `${key} is not in today's Auto list.`, status: 404 };
+    if (!canRestart(t, stateOf(t, live(), readResults()))) return { error: `${key} is past DEV: there is nothing to start over.` };
+    busy.add(key); // no step goes out while it is reset
+    try {
+      if (t.sessionId && liveOf(live(), t.sessionId)) {
+        await stopSession(t).catch(() => {});
+        for (let i = 0; i < 10 && liveOf(live(), t.sessionId); i++) await sleep(300);
+        if (liveOf(live(), t.sessionId)) return { error: `${key}: its session could not be stopped, so it was not started over.` };
+      }
+      await removeTicket(key).catch(() => {});
+      docs.delete(key);
+      await updateDay((d) => {
+        const i = d.tickets.findIndex((x) => x.key === key);
+        if (i >= 0) d.tickets[i] = newTicket(key, t.mode);
+        d.on = true;
+      });
+      if (lastError && lastError.key === key) lastError = null;
+      log(key, 'restarted');
+    } finally { busy.delete(key); }
+    arm();
+    return { ok: true };
+  }
+
+  /** Not once DEV has passed, nor in a QA / review round: those go on from what is there. */
+  const canRestart = (t, st) => st.state !== 'watching'
+    && (['investigate', 'implement'].includes(t.step) || (t.step === 'stopped' && ['investigate', 'implement'].includes(t.stoppedFrom)));
+
+  const newTicket = (key, mode, next = null) => ({ key, mode, addedAt: new Date(now()).toISOString(), step: 'queued', sessions: [], sessionId: null, cwd: null, sentAt: null, rounds: 0, tabAt: null, note: null, next });
 
   async function stopSession(t) {
     const cs = await status();
@@ -675,7 +717,7 @@ export function createAutoService(deps) {
     const from = now() - 60 * 86_400_000;
     const rows = [
       ...readLog(now()),
-      ...readResults().filter((r) => r.at >= from).map((r) => ({ at: r.at, key: r.key, what: 'result', phase: r.phase, round: r.card ? r.card.round : null, outcome: r.outcome, card: r.card ? r.card.decision : null, text: r.note, chosen: r.chosen, left: r.left.map((id) => (AUTO_ITEMS.find((i) => i.id === id || (i.gives || []).includes(id)) || { label: id }).label).filter((l, i, all) => all.indexOf(l) === i) })),
+      ...readResults().filter((r) => r.at >= from).map((r) => ({ at: r.at, key: r.key, what: 'result', phase: r.phase, round: r.card ? r.card.round : null, outcome: r.outcome, card: r.card ? r.card.decision : null, text: r.note, plan: r.plan, chosen: r.chosen, left: r.left.map((id) => (AUTO_ITEMS.find((i) => i.id === id || (i.gives || []).includes(id)) || { label: id }).label).filter((l, i, all) => all.indexOf(l) === i) })),
     ].filter((e) => !key || e.key === key).sort((a, b) => a.at - b.at);
     return rows.slice(key ? -200 : -2000).map((e) => ({ ...e, day: localDay(e.at) }));
   }
@@ -1067,7 +1109,7 @@ export function createAutoService(deps) {
   if (readDay().on) arm();
 
   return {
-    info, edit, answer, send, start, stop, markDone, skip, history, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
+    info, edit, answer, send, start, restart, stop, markDone, skip, history, tab, tick, ensureFiles, stateOf, roundFor, taskOf, tampered,
     close() { if (timer) clearInterval(timer); timer = null; },
   };
 }

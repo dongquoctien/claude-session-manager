@@ -7,6 +7,7 @@ import { createCardView } from './cardView.js';
 import { createFront } from './front.js';
 import { createToTop } from './toTop.js';
 import { createAuto } from './auto.js';
+import { createEnvDeploy } from './envDeploy.js';
 import { createClaude } from './claude.js';
 import { createSetup } from './setup.js';
 
@@ -391,7 +392,7 @@ const MODAL_DEFAULTS = { heading: $modalHeading.textContent, label: $modalConfir
  * @param {{ title: string, path: string, heading?: string, confirmLabel?: string, note?: string }} info
  * @returns {Promise<boolean>}
  */
-function confirmModal({ title, path, heading, confirmLabel, note }) {
+function confirmModal({ title, path, heading, confirmLabel, note, icon: iconName = 'trash' }) {
   return new Promise((resolve) => {
     $modalTitle.textContent = title;
     $modalPath.textContent = path;
@@ -400,6 +401,7 @@ function confirmModal({ title, path, heading, confirmLabel, note }) {
     $modalConfirmLabel.textContent = confirmLabel || MODAL_DEFAULTS.label;
     $modalNote.textContent = note === undefined ? MODAL_DEFAULTS.note : note;
     $modalNote.hidden = note === '';
+    for (const u of $modalOverlay.querySelectorAll('.modal-icon use, #modal-confirm use')) u.setAttribute('href', `#i-${iconName}`);
     $modalOverlay.hidden = false;
     $modalConfirm.focus();
     const doc = $modalOverlay.ownerDocument; // the page, or the floating window
@@ -754,7 +756,14 @@ const comments = createComments({ api, el, icon });
 // Claude Code missing / signed out: a strip and how to install it (claude.js).
 claudeUi = createClaude({ api, el, icon, toast });
 // Auto: today's tickets in background Claude sessions (auto.js).
+const envDeploy = createEnvDeploy({
+  api, el, icon, toast,
+  rerender: () => { if (autoUi) autoUi.repaint(); },
+  reload: () => { tasks.load({ now: true }).catch(() => {}); },
+  askQa: (keys, env) => tasks.askQa(keys, env),
+});
 const auto = createAuto({
+  envDeploy,
   api, el, icon, toast, tasks, confirmModal, claude: claudeUi,
   plan: () => plan,
   sessions: () => lastSessions,
@@ -763,6 +772,7 @@ const auto = createAuto({
   rerender: () => { if (viewMode === 'tasks' && selected.size === 0 && !tasks.menuOpen()) render(lastSessions); },
 });
 autoUi = auto;
+envDeploy.load();
 // Set up csm + setup pack (setup.js).
 const setup = createSetup({
   api, el, icon, toast, claude: claudeUi,
@@ -780,7 +790,7 @@ front = createFront({
     : (document.visibilityState === 'visible' || !!pipWin) && !$views.sessions.hidden),
   // Using the list: a menu, popup or dialog is open, or the search box has the focus.
   busy: () => tasks.menuOpen() || plan.menuOpen() || activity.isOpen() || !$filtersPop.hidden
-    || !$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen() || auto.dialogOpen()
+    || !$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen() || auto.dialogOpen() || envDeploy.dialogOpen()
     // (the search keeps the focus inside a window the user has left: only typing counts)
     || ($search.ownerDocument.hasFocus() && $search.ownerDocument.activeElement === $search) || selected.size > 0,
   titleOf: (id) => shortTitle(seenTitles.get(id) || 'a conversation not in this list'),
@@ -1556,7 +1566,7 @@ function setActive(i) {
 function onListKeydown(e) {
   if (e.currentTarget !== $list.ownerDocument) return;
   // A dialog is up: its keys (Enter, Escape, `/` in a path) are its own.
-  if (!$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen()) return;
+  if (!$modalOverlay.hidden || !$newOverlay.hidden || tasks.dialogOpen() || plan.dialogOpen() || envDeploy.dialogOpen()) return;
   if (e.key === '/' && $list.ownerDocument.activeElement !== $search) {
     e.preventDefault();
     $search.focus();

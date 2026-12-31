@@ -76,7 +76,7 @@ export {
 export { cachedBranches, cachedCwds, cachedTyped, typedText, typedKeys, MAX_KEYS_PER_PROMPT, updateBranchHistory, resetBranchCache, branchCachePath } from './branchHistory.js';
 export { nextStep, inMaster } from './nextStep.js';
 export { saveJiraToken, loadJiraToken, deleteJiraToken, hasJiraToken, jiraTokenPath } from './secrets.js';
-export { jiraGet, fetchIssues, fetchUpdated, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from './jira.js';
+export { jiraGet, fetchIssues, fetchUpdated, fetchOwners, testJira, fetchFilter, searchFilter, fetchPersonFields, fetchTicketFacts } from './jira.js';
 export { readSheet, writeSheet } from './excel.js';
 export { readXlsxBuffer, xlsxSheets, stagingTable } from './xlsx.js';
 export { branchPushState } from './gitPushed.js';
@@ -101,12 +101,12 @@ export { readReviewLog, parseReviewLog, appendReviewLog, reviewLogStats, reviewL
 export { deleteSession, restoreSession, listTrash, emptyTrash, trashStats, trashDir } from './trash.js';
 export { generateChatter, parseChatter, resolveClaudeBin, CHATTER_LANGS } from './chatter.js';
 export {
-  worstState, aheadOfReset, commitOf, keyDates, ancestorsIn, runOf, matchesWorkflow, workflowsOf, envCell, prodCell, droppedKeys, branchRef, deployReader,
+  worstState, aheadOfReset, commitOf, keyDates, ancestorsIn, runOf, matchesWorkflow, workflowsOf, envCell, prodCell, droppedKeys, branchRef, deployReader, serviceName,
   DEPLOY_STATES, MAX_COMMITS, LOST_KEEP_DAYS,
 } from './deploys.js';
 export { taskProgress, attachProgress, approvalCount, approvedEnough, envRoles } from './progress.js';
 export {
-  fetchComments, fetchMyself, searchUsers, adfText, jiraTime, workingDue, envOfText, readByRules, answeredBy, commentUrl,
+  fetchComments, fetchDescription, fetchMyself, searchUsers, adfText, jiraTime, workingDue, envOfText, readByRules, answeredBy, commentUrl,
   RESULTS, BAD_RESULTS, ASKS, ENVS, ACCOUNT_RE, COMMENT_TEXT_MAX, WORK_START, WORK_END,
 } from './jiraComments.js';
 export { readComment, parseRead, readInput, claudeAvailable, READ_MODEL } from './claudeRead.js';
@@ -118,6 +118,7 @@ export {
   autoDir, ticketFile, resultsFile, readDay, updateDay, ticketDoc, writeTicket, writeLocked, removeLocked, removeTicket, stepCommand, autoName,
   readResults, lastResult, waitsForBackground, autoLogFile, appendLog, readLog, parseLog, inMentionHours, localDay,
 } from './auto.js';
+export { readBrief, parseBrief, briefHash, loadBriefs, saveBrief } from './ticketBrief.js';
 export { hookArgs } from './autoGuard.js';
 export { fetchPrFacts, postGates, askGates, headingsOf } from './prGates.js';
 export { matchWork, isThere, isCopyBranch, workBranchesOf, isQuiet, neededWorkflows } from './envCommits.js';

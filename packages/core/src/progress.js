@@ -194,6 +194,12 @@ export function taskProgress(t, rules, o = {}) {
   const behindOf = (c) => (c && c.state === 'behind' && c.commits ? c.commits.behind : 0);
   const behindNote = (c, name) => [{ t: `${c.commits.have} of ${c.commits.total} commits on ${name}` }];
   const onNote = (c, name) => [{ t: `On ${name}` }, ...(c.at ? [{ at: c.at }] : []), ...(c.commits && c.commits.total > 1 && !c.commits.behind && c.commits.have === c.commits.total ? [{ t: ` · all ${c.commits.total} commits` }] : [])];
+  /** On some of the services a change needs, not on all: "On STG (api)", and which wait. */
+  const partOf = (c) => {
+    const x = ((c && c.repos) || []).filter((r) => r.part);
+    if (!x.length || c.repos.some((r) => ['wait', 'run', 'fail'].includes(r.state) && !r.part)) return null;
+    return { on: [{ t: `On ${N.stg} (${[...new Set(x.flatMap((r) => r.part.on))].join(', ')})` }, { at: Math.max(...x.map((r) => r.part.at)) }], lacking: [...new Set(x.flatMap((r) => r.part.lacking))].join(', ') };
+  };
   /**
    * After QA's failure: where is the fix? null = no commit written since.
    * 'behind' not merged there (all of it) · 'way' merged, not deployed yet ·
@@ -345,7 +351,10 @@ export function taskProgress(t, rules, o = {}) {
       if (s2.st === 'x') s2.sub = 'Removed';
     } else if (sc === 'run' || sc === 'wait') {
       s2.st = past('stg') ? 'ok' : 'cur';
-      s2.note = [{ t: sc === 'run' ? 'Deploying' : 'Merged, not deployed yet' }];
+      const part = partOf(stgCell);
+      s2.note = part ? [...part.on, { t: sc === 'run' ? ` · deploying ${part.lacking}` : ` · ${part.lacking} not deployed yet` }] : [{ t: sc === 'run' ? 'Deploying' : 'Merged, not deployed yet' }];
+      // There for some of its services: QA can look at those (Auto's list says so).
+      if (part) s2.part = true;
       if (s2.st === 'cur') s2.sub = 'Deploying';
     } else if (sc === 'in') {
       // Merged, and no deploy workflow is set for it: nothing more to know.
@@ -409,7 +418,7 @@ export function taskProgress(t, rules, o = {}) {
         add({ phase: 'stg', src: 'own', id: 'qaTesting', kind: 'wait', short: [{ t: `On ${N.stg}` }, ...(stgCell && stgCell.at ? [{ at: stgCell.at }] : []), { t: ` · QA testing${tester ? ` (${tester})` : ''}` }] });
       } else if (s2.st === 'cur') {
         add({ phase: 'stg', src: 'own', id: 'stgDeploying', kind: 'wait',
-          short: [{ t: sc === 'run' ? `Deploying to ${N.stg}` : sc === 'wait' ? 'Merged to staging, not deployed yet' : `Not on ${N.stg} now` }] });
+          short: s2.part ? s2.note : [{ t: sc === 'run' ? `Deploying to ${N.stg}` : sc === 'wait' ? 'Merged to staging, not deployed yet' : `Not on ${N.stg} now` }] });
       } else if (s1.st === 'cur') {
         add({ phase: 'stg', src: 'own', id: 'notOnStg', kind: 'wait', short: [{ t: rows.length ? `In the staging sheet: ${rows.map((x) => x.status).join(', ')}` : `Not on ${N.stg} yet` }] });
       }

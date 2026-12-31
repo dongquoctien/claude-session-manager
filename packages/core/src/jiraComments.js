@@ -256,3 +256,22 @@ export function commentUrl(site, key, commentId) {
   if (!/^https:\/\/[^/]+$/.test(String(site || '')) || !KEY_RE.test(String(key))) return null;
   return `${site}/browse/${key}${commentId && /^\d{1,15}$/.test(commentId) ? `?focusedCommentId=${commentId}` : ''}`;
 }
+
+/**
+ * A ticket's title and description as plain text; null = no such ticket.
+ * @param {{ site: string, email: string, token: string }} cred
+ * @param {string} key
+ * @returns {Promise<{ summary: string, text: string }|null>}
+ */
+export async function fetchDescription(cred, key, deps = {}) {
+  if (!/^[A-Z][A-Z0-9]{1,9}-\d{1,7}$/.test(key)) return null;
+  let it;
+  try {
+    it = await jiraGet(cred, `/rest/api/3/issue/${key}?fields=summary,description`, deps);
+  } catch (e) {
+    if (e.status === 404) return null;
+    throw e;
+  }
+  const f = (it && it.fields) || {};
+  return { summary: typeof f.summary === 'string' ? f.summary.slice(0, 300) : '', text: adfText(f.description).text.slice(0, 40_000) };
+}
