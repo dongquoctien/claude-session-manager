@@ -86,7 +86,7 @@ export function watchOf(t, task) {
   const ready = p.phase === 'prod' || p.phase === 'done' || !!(p.items || []).some((i) => i.id === 'approved');
   if (['pr', 'prod', 'done'].includes(p.phase)) return { group: 'pr', text, ready };
   const stg = (p.phases || []).find((x) => x.id === 'stg');
-  const deployed = stg && (stg.steps || []).some((x) => x.id === 'stgDeployed' && (x.st === 'ok' || x.part));
+  const deployed = stg && (stg.steps || []).some((x) => x.id === 'stgDeployed' && x.st === 'ok');
   const qa = t.step === 'qa' || (p.items || []).some((i) => i.id === 'qaFix' || i.id === 'qaFixing');
   return { group: qa || deployed ? 'qa' : 'stg', text, ready: false };
 }
@@ -576,11 +576,17 @@ export function createAuto(ctx) {
   function chips(rk) {
     const t = ticketOf(rk);
     if (!t) return [];
+    const how = t.mode === 'auto' ? 'does what the checklist says Do it to, without asking' : 'asks before every step';
+    // Watched: one tag, not two (a card's head has the status and the due date too).
+    if (t.lane === 'watch' || t.step === 'qa' || t.step === 'review') {
+      const w = el('span', 'au-pill info');
+      w.append(icon('bot'), el('span', null, `Watching${t.rounds ? ` · fix ${t.rounds} of ${info.maxRounds}` : ''}`));
+      w.title = `Auto watches it for QA and review comments: ${how}`;
+      return [w];
+    }
     const c = el('span', `au-pill ${t.mode === 'auto' ? 'fast' : 'appr'}`, t.mode === 'auto' ? 'AUTO' : 'AUTO · Approve');
-    c.title = t.mode === 'auto' ? 'In Auto: does what the checklist says Do it to, without asking' : 'In Auto: asks before every step';
-    const out = [c];
-    if (t.lane === 'watch' || t.step === 'qa' || t.step === 'review') out.push(el('span', 'au-pill info', `Watching${t.rounds ? ` · fix ${t.rounds} of ${info.maxRounds}` : ''}`));
-    return out;
+    c.title = `In Auto: ${how}`;
+    return [c];
   }
 
   /** What its session is doing, for a card's line (null = the task's own line says it). */

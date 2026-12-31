@@ -46,6 +46,7 @@ test('watchOf / daysOf / logText', () => {
   const stg = (st) => ({ progress: { phase: 'stg', items: [{ short: [{ t: 'On STG' }] }], phases: [{ id: 'stg', steps: [{ id: 'stgDeployed', st }] }] } });
   assert.equal(watchOf(T({}), stg('')).group, 'stg');
   assert.equal(watchOf(T({}), stg('ok')).group, 'qa');
+  assert.equal(watchOf(T({}), { progress: { phase: 'stg', items: [], phases: [{ id: 'stg', steps: [{ id: 'stgDeployed', st: 'cur', part: true }] }] } }).group, 'stg', 'one of its services is missing: Deploy stays in reach');
   assert.equal(watchOf(T({}), { progress: { phase: 'pr', items: [{ id: 'approved', short: [{ t: 'Approved' }] }] } }).ready, true);
   const d = daysOf([
     { day: '2026-01-01', key: 'ABC-1', at: 1, what: 'sent', phase: 'investigate' },

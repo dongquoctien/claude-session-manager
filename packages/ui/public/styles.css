@@ -2532,7 +2532,11 @@ a.pp-mini { text-decoration: none; }
 /* Narrow (pinned window ~480px, desktop widget 440px): same breakpoint as the app. */
 @media (max-width: 600px) {
   .task-head { margin: 0 -10px; padding: 10px 12px 6px; }
-  .task-sum { flex-basis: 100%; order: 9; font-size: 13px; }
+  /* The title's line also has the count and +: with many tags they were left
+     alone on a line between the tags and the title. */
+  .task-line { gap: 6px; }
+  .task-sum, .task-line > .grow-gap { flex: 1 1 calc(100% - 84px); order: 9; font-size: 13px; }
+  .task-line > .group-count, .task-line > .task-new { flex: none; order: 10; }
   .task-repos { display: none; }
   /* its buttons on one line of their own, under the text */
   .tf-acts { flex: 1 1 100%; padding-left: 26px; }
@@ -3714,6 +3718,7 @@ body.widget .modal.modal-auto, body.pip .modal.modal-auto { width: calc(100% - 1
 .au-ok { width: 14px; height: 14px; color: var(--ok-fg); justify-self: center; }
 .au-pill { flex: none; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--dim-2); box-shadow: inset 0 0 0 1px var(--border); }
 .au-pill:empty { display: none; }
+.au-pill .icon { width: 12px; height: 12px; margin-right: 4px; }
 .au-pill.fast { background: var(--warn); color: #1a1815; box-shadow: none; }
 .au-pill.appr { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .au-pill.info { color: var(--info-fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--info) 45%, transparent); }
