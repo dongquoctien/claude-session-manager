@@ -447,7 +447,7 @@ export function createProgress(h) {
     if (p.pending) {
       // GitHub not read yet (just started): nothing to tell from the PRs.
       b.classList.add('pending');
-      b.title = `${g.rk}: reading GitHub…`;
+      b.title = ctx.quiet && ctx.quiet() ? `${g.rk}: GitHub was not read since csm started (quiet mode)` : `${g.rk}: reading GitHub…`;
       return wrap;
     }
     const it = p.items[0];

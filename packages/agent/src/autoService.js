@@ -173,6 +173,7 @@ export function createAutoService(deps) {
   const status = deps.status || (() => claudeStatus());
   const live = deps.live || (() => liveSessionMap());
   const trusted = deps.trusted || folderTrusted;
+  const isQuiet = () => !!(deps.isQuiet && deps.isQuiet());
   const sleep = deps.sleep || ((ms) => new Promise((res) => setTimeout(res, ms)));
   const agentPort = () => { try { return deps.agentPort ? deps.agentPort() : null; } catch { return null; } };
   /** Keys with a step being sent (no second one meanwhile). */
@@ -417,6 +418,7 @@ export function createAutoService(deps) {
     const todays = tickets.filter((x) => !(x.carried && ['watch', 'done'].includes(x.lane)));
     return {
       on: day.on,
+      quiet: isQuiet(),
       tickets,
       devLane: devLane ? devLane.key : null,
       claude: { state: cs.state, version: cs.version, auto: cs.features.auto, shim: cs.shim },
@@ -945,6 +947,9 @@ export function createAutoService(deps) {
           tell(t.key, 'failed', `${t.key}: ${(st.result && st.result.note) || 'the step failed'}`);
         }
       }
+
+      // Quiet mode: what runs goes on and is told, nothing new is sent.
+      if (isQuiet()) return;
 
       if (settings.auto.items.sheet === 'do' && deps.sheet && list.some(({ t, st }) => t.mode === 'auto' && st.state === 'watching')) {
         const data = deps.taskData ? await deps.taskData().catch(() => null) : null;

@@ -241,7 +241,7 @@
       <!-- Tasks: when Jira statuses were last read (P2), and Task settings. -->
       <span class="task-tools">
         <button type="button" id="jira-sync" class="sync" hidden title="Jira statuses — click for Task settings">
-          <svg class="icon" viewBox="0 0 24 24"><use href="#i-ticket"/></svg><span id="jira-sync-text">Jira</span>
+          <svg class="icon" viewBox="0 0 24 24"><use id="jira-sync-icon" href="#i-ticket"/></svg><span id="jira-sync-text">Jira</span>
         </button>
         <!-- GitHub activity on your PRs and the PRs you reviewed (activity.js);
              hidden until GitHub repositories are set in Task settings. -->
@@ -284,6 +284,7 @@
 
   <section id="view-sessions" class="view">
     <div id="claude-banner" class="cl-banner" hidden></div>
+    <div id="quiet-strip" class="cl-banner quiet" hidden></div>
     <div class="filterbar">
       <!-- Only the filters pinned in the "Filters" popover show here (default:
            All, Running, Favorites; saved in localStorage). Every control keeps
@@ -1196,6 +1197,22 @@
           <button type="button" id="set-pack-export" class="btn btn-ghost"><svg class="icon" viewBox="0 0 24 24"><use href="#i-download"/></svg> Export setup pack…</button>
         </div>
         <p class="hint">A pack never holds the Jira token, your e-mail, GitHub login, name in the staging sheet, plan files or notifications. Importing one changes nothing until you confirm.</p>
+      </section>
+      <section class="set-sec" id="set-quiet-sec">
+        <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-moon"/></svg> Quiet mode</h3>
+        <p class="desc">For when you are not working: csm only manages your sessions. Jira, GitHub, the staging sheet, deploys and the team chat are not read by themselves, and Auto sends no new step. What was read last stays in the list.</p>
+        <div class="field-label">Quiet on these days</div>
+        <div class="checks" id="set-quiet-days">
+            <label class="toggle"><input type="checkbox" value="1" /> Mon</label>
+            <label class="toggle"><input type="checkbox" value="2" /> Tue</label>
+            <label class="toggle"><input type="checkbox" value="3" /> Wed</label>
+            <label class="toggle"><input type="checkbox" value="4" /> Thu</label>
+            <label class="toggle"><input type="checkbox" value="5" /> Fri</label>
+            <label class="toggle"><input type="checkbox" value="6" /> Sat</label>
+            <label class="toggle"><input type="checkbox" value="0" /> Sun</label>
+        </div>
+        <div class="inline-row set-quiet-now"><span id="set-quiet-text" class="grow"></span><button type="button" id="set-quiet-btn" class="btn btn-ghost btn-sm"></button></div>
+        <p class="hint">The button works at once, without Save. Turned off on a quiet day, it is quiet again the next one. A session that waits for you is still notified, and Read now or a Refresh button still reads.</p>
       </section>
       <section class="set-sec">
         <h3><svg class="icon" viewBox="0 0 24 24"><use href="#i-app-window"/></svg> Terminal window</h3>

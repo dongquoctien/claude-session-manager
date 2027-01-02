@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('csmDesktop', {
     onPlan: (fn) => { ipcRenderer.on('widget:plan', () => fn()); },
     // the button's menu: Auto…
     onAuto: (fn) => { ipcRenderer.on('widget:auto', () => fn()); },
+    // the button's menu: Quiet mode on / off
+    onQuiet: (fn) => { ipcRenderer.on('widget:quiet', (_e, on) => fn(!!on)); },
     // a GitHub notification / the menu: the activity popup (at one event), or its settings
     onActivity: (fn) => { ipcRenderer.on('widget:activity', (_e, d) => fn(d && typeof d === 'object' ? d : {})); },
     // the button's menu: "New session…" / a routine with no session yet

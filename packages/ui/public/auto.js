@@ -474,6 +474,7 @@ export function createAuto(ctx) {
     if (info.on) h.append(btn('btn-ghost', 'ban', 'Stop', 'Nothing new starts; a session that is working finishes its step', stopAll));
     box.append(h);
     if (info.error && info.error.text) box.append(el('div', 'au-info err', `${info.error.key ? `${info.error.key}: ` : ''}${info.error.text}`));
+    if (info.on && info.quiet) box.append(el('div', 'au-info', 'Quiet mode is on: what runs finishes its step, nothing new is sent until you turn it off.'));
     if (!info.on) {
       const m = el('div', 'au-info');
       const two = el('span', 'au-two');

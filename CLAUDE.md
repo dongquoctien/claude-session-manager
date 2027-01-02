@@ -41,7 +41,8 @@ packages/
                          (claudeRead.js),
                          Claude Code on this computer (claudeCli.js),
                          Auto: checklist, day list, ticket files,
-                         results (auto.js) + its hook (autoGuard.js)
+                         results (auto.js) + its hook (autoGuard.js),
+                         quiet mode: no reads by itself (quiet.js)
   cli/      @csm/cli   — `csm` bin (list/search/open/fav/rm/restore/trash)
   agent/    @csm/agent — zero-dep node:http server + static web UI host
   ui/       @csm/ui    — static HTML/JS/CSS (inline Lucide SVG icons);
@@ -67,7 +68,8 @@ packages/
                          auto.js = Auto: the tab of Today's plan, the strips on the
                          Tasks layout, card chip + line, log, history, Task settings › Auto;
                          claude.js = "Claude Code is not installed" strip + dialog;
-                         setup.js = Set up csm dialog + Export setup pack
+                         setup.js = Set up csm dialog + Export setup pack;
+                         quiet.js = quiet mode: strip, switch, days
   desktop/  @csm/desktop — Electron app = the floating widget only: starts the
                          agent, shows its pages (widget.js, widgetLayout.js,
                          ghToast.js = GitHub notification text,
@@ -438,6 +440,7 @@ user's **open PRs in the last list** and writes GitHub's URL for it, never
 one from the request; its Undo (`cancel`) only takes the time of a request
 already in the log.
 `/api/startup` takes nothing from the request: it reads what is due.
+`/api/quiet` takes `{on: true|false}` only.
 `/api/front` takes nothing either: it says which live conversation is in
 front (a session id from the registry).
 `/api/settings/check` (Import) only returns `normalizeSettings` of the
@@ -1986,6 +1989,24 @@ one landed in the phase the user put it in by hand; a 464px card went
 - Pure and tested (`core/test/progress.test.js`); attached last in
   `/api/tasks` (after the sheet and the deploys), not for the floating
   button's summary.
+
+## Quiet mode (`core/quiet.js`, `/api/quiet`, `ui/public/quiet.js`)
+
+On days off csm only manages sessions: nothing outside is read by itself
+(Jira, GitHub, sheet, deploys, chat, comments + Claude reading them, activity,
+the update check), no plan reminder, and Auto sends no new step (what runs
+goes on and is told). Days: `settings.quiet.days` (Task settings › App, none
+by default, never in a setup pack); the switch (strip, settings, the button's
+menu) = csm-state `quiet` `{on, at}`, its end worked out from `at`
+(`quietState`): on = until switched off or the next quiet days end; off on a
+quiet day = until midnight.
+- **One gate, in server.js** (`quiet(settings).on`) before every `ensureFresh`
+  / `maybeRead` / `maybeCheck` / `startup.begin`; **a new source that is read
+  by itself needs it too** (`agent/test/quiet.test.js` counts the readers).
+  Clicks still read: Read now = `?force=1`, the Refresh buttons, dialogs.
+- The last data stays on screen; the PRs are not kept on disk, so an app
+  started on a quiet day has none until Read now (greyed bars, the strip says so).
+- The floating button then counts sessions only (no next step, no bell).
 
 ## Show on cards (`ui/public/cardView.js`, Task settings › Cards)
 

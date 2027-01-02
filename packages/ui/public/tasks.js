@@ -100,9 +100,16 @@ export function createTasks(ctx) {
     // settings…): the last list is kept, the label says from when.
     const g = (info && info.github) || {};
     const ghErr = !!(info && info.configured && info.configured.github && g.error);
+    const quiet = !!(info && info.quiet && info.quiet.on);
     $sync.hidden = !jira && !ghErr;
+    $('jira-sync-icon').setAttribute('href', quiet ? '#i-moon' : '#i-ticket');
+    if (ctx.quiet) ctx.quiet().paint(info);
     const j = (info && info.jira) || {};
-    if (jira && j.error) {
+    if (quiet) {
+      $syncText.textContent = 'Quiet';
+      $sync.classList.remove('err');
+      $sync.title = `Quiet mode: csm reads nothing by itself${j.at ? ` (Jira was read ${new Date(j.at).toLocaleString()})` : ''} — click for Task settings`;
+    } else if (jira && j.error) {
       $syncText.textContent = 'Jira · error';
       $sync.classList.add('err');
       $sync.title = `Jira: ${j.error} — click for Task settings`;
@@ -784,6 +791,7 @@ export function createTasks(ctx) {
   /** Where each task is (DEV / STG / PR / PROD): the bar, the line under it, its popup. */
   const progress = createProgress({
     el, icon, closeMenu,
+    quiet: () => !!(info && info.quiet && info.quiet.on),
     openPop: togglePop,
     prPop: (g) => prPop(g),
     deployPop: (g) => (g.t && g.t.deploy && g.t.deploy.cells && g.t.deploy.cells.length ? deploys.pop(g) : null),
@@ -2663,6 +2671,7 @@ export function createTasks(ctx) {
     $('set-deploy-every').value = String(s.deploys.every);
     paintGhLogin(s.githubLogin || '');
     if (ctx.hooks && ctx.hooks.settingsOpen) ctx.hooks.settingsOpen(s);
+    if (ctx.quiet) ctx.quiet().settingsOpen(s, current && current.quiet);
   }
 
   /** Task settings › Review requests: what the log holds. */
@@ -2769,6 +2778,7 @@ export function createTasks(ctx) {
     };
     s.batch = { post: $('set-batch-post').value.trim(), sections: $('set-batch-sections').value.split(',').map((x) => x.trim()).filter(Boolean) };
     if (ctx.hooks && ctx.hooks.settingsCollect) ctx.hooks.settingsCollect(s);
+    if (ctx.quiet) ctx.quiet().settingsCollect(s);
     return s;
   }
   const setTabs = createSettingsTabs($setForm, {

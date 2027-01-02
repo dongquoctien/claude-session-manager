@@ -84,6 +84,8 @@ const MAX_ROUTINES = 20;
  * @property {{ dark: string, light: string }} terminalSchemes  scheme names used
  * @property {boolean} terminalTabs  open every session as a tab of ONE Windows
  *           Terminal window (named `CSM_WT_WINDOW`) instead of a window each
+ * @property {{ days: number[] }} quiet  days (0 = Sunday … 6 = Saturday) csm reads
+ *           nothing from outside by itself (quiet.js)
  * @property {PlanSettings} plan  "Today's plan": where the day's list is read from
  * @property {ActivitySettings} activity  GitHub activity: what to be told about, how often to look
  * @property {StagingSettings} staging  the team's staging sheet (a shared Excel workbook)
@@ -242,6 +244,7 @@ export function defaultSettings() {
     batch: { post: '', sections: [] },
     chat: { site: '', rooms: [] },
     auto: defaultAuto(),
+    quiet: { days: [] },
   };
 }
 
@@ -434,6 +437,8 @@ export function normalizeSettings(raw) {
     if (v) out.terminalSchemes[k] = v;
   }
   if (typeof r.terminalTabs === 'boolean') out.terminalTabs = r.terminalTabs;
+  const qd = r.quiet && Array.isArray(r.quiet.days) ? r.quiet.days : [];
+  out.quiet.days = [0, 1, 2, 3, 4, 5, 6].filter((d) => qd.includes(d));
   const pl = r.plan && typeof r.plan === 'object' ? r.plan : {};
   out.plan.files = cleanList(pl.files, (s) => s.length <= 300 && /\.(md|txt)$/i.test(s), 5);
   if (typeof pl.remind === 'boolean') out.plan.remind = pl.remind;

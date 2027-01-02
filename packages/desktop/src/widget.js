@@ -149,6 +149,7 @@ export function createWidget(opts) {
       shortcut: shortcutOk ? accelLabel(prefs.shortcut) : null,
       download: downloadState(),
       gh: ghUnread,
+      quietAt, // quiet mode was switched: ask for the tasks again
     };
     if (!button.isDestroyed()) button.webContents.send('widget:state', state);
     if (!peek.isDestroyed()) peek.webContents.send('widget:state', state);
@@ -388,6 +389,17 @@ export function createWidget(opts) {
       if (!r.ok) tell("Couldn't change how sessions open", r.body.error || `HTTP ${r.status}`);
     } catch (e) { tell("Couldn't change how sessions open", e.message); }
   }
+  /** Quiet mode's switch: csm reads nothing from outside by itself. */
+  async function setQuiet(on) {
+    try {
+      const r = await agent('/api/quiet', { method: 'POST', body: JSON.stringify({ on }) });
+      if (!r.ok) { tell("Couldn't change quiet mode", r.body.error || `HTTP ${r.status}`); return; }
+      panel.webContents.send('widget:quiet', on);
+      quietAt = Date.now();
+      tellButton();
+      ghTick().catch(() => {});
+    } catch (e) { tell("Couldn't change quiet mode", e.message); }
+  }
   /** Windows Terminal's theme: its tab bar takes the colour of the terminal in front, or the old theme back. */
   async function setTabBar(follow) {
     try {
@@ -493,6 +505,9 @@ export function createWidget(opts) {
     const quiet = async () => {
       // What an earlier update left in the temp folder (cut off, or the installer that ran).
       if (!download) cleanDownloads().catch(() => {});
+      // Quiet mode: looked for when the user asks (Check for updates…).
+      const qm = await agent('/api/quiet').then((x) => (x.ok ? x.body : null)).catch(() => null);
+      if (qm && qm.on) return;
       const r = await updater.check(app.getVersion()).catch(() => null);
       if (!r || !r.ok) return;
       update = r.available ? r : null;
@@ -593,6 +608,7 @@ export function createWidget(opts) {
       ...(autoInfo.on ? [{ label: 'Stop auto', click: () => { agent('/api/auto/edit', { method: 'POST', body: JSON.stringify({ on: false }) }).catch(() => {}); } }] : []),
     ] : [];
 
+    const qm = settings && settings.quiet ? { on: settings.quiet.on, label: `Quiet mode${settings.quiet.on && settings.quiet.until ? ` (until ${new Date(settings.quiet.until).toLocaleDateString('en-US', { weekday: 'long' })})` : ''}: only my sessions` } : null;
     const notifyOk = Notification.isSupported();
     // GitHub activity: what other people did on the user's PRs / the PRs they reviewed.
     const ghOn = !!(gh && gh.configured);
@@ -634,6 +650,7 @@ export function createWidget(opts) {
       ...autoItems,
       { label: 'New session…', click: () => newSession() },
       { type: 'separator' },
+      ...(qm ? [{ label: qm.label, type: 'checkbox', checked: qm.on, click: (mi) => setQuiet(mi.checked) }] : []),
       {
         label: 'After opening a session',
         submenu: [[false, 'Keep the list open'], [true, 'Close the list']].map(([v, label]) => ({
@@ -797,8 +814,9 @@ export function createWidget(opts) {
     const d = new Date();
     const today = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     if (remindedOn === today) return;
-    const s = await agent('/api/settings').then((r) => (r.ok ? r.body.settings : null)).catch(() => null);
-    const p = s && s.plan;
+    const body = await agent('/api/settings').then((r) => (r.ok ? r.body : null)).catch(() => null);
+    if (body && body.quiet && body.quiet.on) return;
+    const p = body && body.settings && body.settings.plan;
     if (!p || !p.remind || `${pad2(d.getHours())}:${pad2(d.getMinutes())}` < p.remindAt) return;
     remindedOn = today;
     const r = await agent('/api/plan?summary=1').then((x) => (x.ok ? x.body : null)).catch(() => null);
@@ -821,10 +839,11 @@ export function createWidget(opts) {
   // 3. The last one told is kept in widget.json: the first run tells nothing
   // from before.
   let ghUnread = 0;
+  let quietAt = 0;
   async function ghTick() {
     const r = await agent('/api/activity?summary=1').then((x) => (x.ok ? x.body : null)).catch(() => null);
     if (!r) return;
-    const unread = r.configured ? Number(r.unread) || 0 : 0;
+    const unread = r.configured && !r.quiet ? Number(r.unread) || 0 : 0;
     if (unread !== ghUnread) { ghUnread = unread; tellButton(); }
     if (!r.configured || !r.at || !Number.isInteger(r.seq)) return;
     if (!Number.isInteger(prefs.ghSeq) || prefs.ghSeq > r.seq) {

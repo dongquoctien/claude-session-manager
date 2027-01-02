@@ -35,6 +35,7 @@ export {
   MAX_NAME_LENGTH,
 } from './newSession.js';
 export { pickFolder } from './folderPicker.js';
+export { quietState, quietSwitch } from './quiet.js';
 export { readState, writeState, updateState, toggleFavorite, favoriteSet, statePath } from './state.js';
 export {
   readSettings,
