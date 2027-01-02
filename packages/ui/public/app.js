@@ -10,6 +10,7 @@ import { createAuto } from './auto.js';
 import { createEnvDeploy } from './envDeploy.js';
 import { createClaude } from './claude.js';
 import { createSetup } from './setup.js';
+import { createQuiet } from './quiet.js';
 
 const TOKEN = window.CSM_TOKEN;
 
@@ -100,6 +101,8 @@ if (isWidget) {
   if (desktop.widget.onPlan) desktop.widget.onPlan(() => { skipStartup(); plan.openPlan(); });
   // The button's menu: Auto…
   if (desktop.widget.onAuto) desktop.widget.onAuto(() => { skipStartup(); plan.openAuto(); });
+  // The button's menu: Quiet mode on / off.
+  if (desktop.widget.onQuiet) desktop.widget.onQuiet((on) => { quiet.switched(on); });
   // A GitHub notification was clicked: the bell's popup, at that item.
   // Or its menu: GitHub activity… / Notify me › Notification settings…
   if (desktop.widget.onActivity) desktop.widget.onActivity((d) => {
@@ -713,8 +716,15 @@ function buildRow(s, { showFolder, syncGroupCheck, inTask }) {
 const taskHooks = {}; // Task settings › Today's plan (plan.js fills it)
 /** auto.js, made further down (plan.js and tasks.js show parts of it). */
 let autoUi = null;
+// Quiet mode: the strip above the list, its switch (quiet.js).
+const quiet = createQuiet({
+  api, el, icon, toast,
+  reload: (o) => tasks.load(o).then(() => { if (selected.size === 0 && !tasks.menuOpen()) render(lastSessions); }),
+  changed: () => { if (autoUi) autoUi.load(); },
+});
 const tasks = createTasks({
   auto: () => autoUi,
+  quiet: () => quiet,
   hooks: taskHooks,
   cardView, // Task settings › Cards
   api, el, icon, toast, timeAgo, buildRow, doOpen, confirmModal, placement, placedWhere, doneOpening,

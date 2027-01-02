@@ -3664,6 +3664,10 @@ body.widget:has(.front-pill) .to-top, body.widget:has(.toast.show) .to-top { bot
 /* Claude Code missing: a strip above the filters. */
 .cl-banner { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 7px 8px 7px 11px; border-radius: 9px; font-size: 12.5px; color: var(--warn-fg); background: color-mix(in srgb, var(--warn) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
 .cl-banner[hidden] { display: none; }
+.cl-banner.quiet { color: var(--text-dim); background: color-mix(in srgb, var(--text-dim) 9%, transparent); border-color: color-mix(in srgb, var(--text-dim) 24%, transparent); }
+.cl-banner.quiet b { color: var(--text); font-weight: 600; }
+.cl-banner.quiet .btn { background: var(--bg-elev); }
+.set-quiet-now { margin-top: 10px; font-size: 12.5px; }
 .cl-banner > .icon { width: 15px; height: 15px; flex: none; }
 .cl-banner .grow { flex: 1 1 auto; min-width: 0; }
 .cl-banner .btn { flex: none; white-space: nowrap; }

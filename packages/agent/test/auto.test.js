@@ -67,6 +67,7 @@ function harness(o = {}) {
     sleep: async () => {},
     timer: false,
     ...(o.sheet ? { sheet: o.sheet } : {}),
+    isQuiet: () => !!o.quiet,
     ...(o.clock ? { now: () => o.clock.now } : {}),
   });
   return { svc, calls, liveMap, tabs, settings };
@@ -96,6 +97,26 @@ test('bypass on: the session starts in bypassPermissions, with the same guard', 
   const conf = JSON.parse(fs.readFileSync(args[6], 'utf8'));
   assert.ok(guardOfConf(JSON.stringify(conf), autoDir()), 'the guard is still the only thing in it');
   for (const t of ['Monitor', 'WebFetch', 'RemoteTrigger', 'Bash', 'mcp__x__y']) assert.match(t, new RegExp(conf.hooks.PreToolUse[0].matcher));
+});
+
+test('quiet mode: nothing new is sent, what waits is still told; off again it goes on', async () => {
+  reset();
+  const o = { quiet: false, events: [] };
+  const h = harness(o);
+  await h.svc.edit({ add: [{ key: 'ABC-1' }, { key: 'ABC-2' }], on: true });
+  await h.svc.tick();
+  const bg = () => h.calls.filter((c) => c.args[0] === '--bg').length;
+  assert.equal(bg(), 1);
+  o.quiet = true;
+  h.liveMap.set(ID(1), { status: 'idle' });
+  result({ key: 'ABC-1', phase: 'investigate', outcome: 'failed', note: 'no access' });
+  await h.svc.tick();
+  assert.equal(bg(), 1);
+  assert.ok(o.events.some((e) => e.key === 'ABC-1' && e.what === 'failed'));
+  assert.equal((await h.svc.info()).quiet, true);
+  o.quiet = false;
+  await h.svc.tick();
+  assert.equal(bg(), 2);
 });
 
 test('a day: prep lane → planned → DEV lane → watching → a QA round with its card lock', async () => {

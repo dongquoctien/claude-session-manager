@@ -22,8 +22,12 @@ export function createStartupService({ getSessions, branchesRead, taskService, s
   /** @type {{ done: boolean, sources: Record<string, Source> }|null} */
   let run = null;
 
-  /** Start reading; a start that is still going is joined. @param {import('@csm/core').Settings} settings */
-  function begin(settings) {
+  /**
+   * Start reading; a start that is still going is joined.
+   * @param {import('@csm/core').Settings} settings
+   * @param {{ quiet?: boolean }} [o]  quiet mode: the conversations only
+   */
+  function begin(settings, o = {}) {
     if (run && !run.done) return;
     const mine = { done: false, sources: /** @type {Record<string, Source>} */ ({}) };
     run = mine;
@@ -34,8 +38,8 @@ export function createStartupService({ getSessions, branchesRead, taskService, s
         .then((r) => { mine.sources[id] = r; });
     };
     const sessions = getSessions();
-    const tasks = taskService.startRead(settings, sessions, () => extraKeys(settings));
-    const sheet = staging.startRead(settings);
+    const tasks = o.quiet ? { jira: null, github: null, rest: Promise.resolve() } : taskService.startRead(settings, sessions, () => extraKeys(settings));
+    const sheet = o.quiet ? null : staging.startRead(settings);
     const listed = follow('conversations', sessions.then(async (list) => { await branchesRead(); return { state: 'ok', n: list.length }; }));
     const all = [listed];
     if (tasks.jira) all.push(follow('jira', tasks.jira));
@@ -47,7 +51,7 @@ export function createStartupService({ getSessions, branchesRead, taskService, s
       const before = listed.then(() => prepare(settings)).catch(() => {});
       all.push(Promise.all([before, read]).then(() => prepare(settings)).catch(() => {}));
     }
-    const dep = deploys ? deploys.startRead(settings) : null;
+    const dep = deploys && !o.quiet ? deploys.startRead(settings) : null;
     if (dep) {
       all.push(follow('deploys', dep.then(() => {
         const error = deploys.error();

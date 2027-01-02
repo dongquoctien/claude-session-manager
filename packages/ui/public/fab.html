@@ -125,6 +125,7 @@
     let size = 56;
     let fade = false;
     let actionable = 0;
+    let quietAt = 0;
     let gh = 0; // unread GitHub activity (from the app)
     let last = {};
     let dl = null; // an update downloading: { version, pct, text } from the app
@@ -235,7 +236,7 @@
         const r = await fetch('/api/tasks?summary=1', { headers: { 'x-csm-token': TOKEN } });
         if (!r.ok) return;
         const d = await r.json();
-        actionable = Number(d.actionable) || 0;
+        actionable = d.quiet ? 0 : Number(d.actionable) || 0; // quiet mode: only the sessions count
         paint();
       } catch (err) { /* agent restarting */ }
     }
@@ -252,6 +253,7 @@
         fade = !!s.fade;
         dl = s.download || null;
         gh = Number(s.gh) || 0;
+        if (s.quietAt && s.quietAt !== quietAt) { quietAt = s.quietAt; loadTasks(); }
         fab.classList.toggle('open', open);
         fab.classList.toggle('docked', !!s.docked);
         fab.classList.toggle('dock-left', s.docked === 'left');

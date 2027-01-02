@@ -29,6 +29,8 @@ import {
   parseTaskInput,
   updateState,
   readState,
+  quietState,
+  quietSwitch,
   updateBranchHistory,
   localDate,
   saveJiraToken,
@@ -178,8 +180,13 @@ export function createServer(opts = {}) {
   const batch = createBatchService({ tasks: () => lastTasks.data, activity, ...(opts.batchDeps || {}) });
   const envDeploy = createEnvDeployService({ taskService, deploys, ...(opts.deployDeps && opts.deployDeps.deployReader ? { deployReader: opts.deployDeps.deployReader } : {}), ...(opts.envDeployDeps || {}) });
   const briefs = createBriefService({ taskService, ...(opts.briefDeps || {}) });
+  // Quiet mode (core quiet.js): nothing is read from outside by itself. What
+  // the user clicks (Refresh, Read now, a dialog) still is.
+  const clock = opts.quietNow || Date.now;
+  const quiet = (settings = readSettings()) => quietState(settings, readState().quiet, clock());
   const auto = createAutoService({
     readSettings,
+    isQuiet: () => quiet().on,
     // the port this agent answers on (a session must never call it)
     agentPort: () => { const ad = server.address(); return ad && typeof ad === 'object' ? ad.port : null; },
     getSessions: () => getSessions(),
@@ -217,11 +224,12 @@ export function createServer(opts = {}) {
   });
   /** /api/tasks' data with everything attached (Auto reads it while watching). */
   async function fullTaskData(settings, all, o = {}) {
-    await taskService.ensureFresh(settings, all, { wait: o.wait !== false, extraKeys: planService.keys(settings) });
+    const q = quiet(settings).on;
+    if (!q) await taskService.ensureFresh(settings, all, { wait: o.wait !== false, extraKeys: planService.keys(settings) });
     const data = taskService.info(all, settings);
-    comments.maybeRead(settings, data);
+    if (!q) comments.maybeRead(settings, data);
     await staging.attach(data, all, settings, {});
-    deploys.maybeRead(settings);
+    if (!q) deploys.maybeRead(settings);
     comments.attach(data, settings, all);
     deploys.attach(data, settings, {});
     attachProgress(data, settings);
@@ -559,7 +567,7 @@ export function createServer(opts = {}) {
       if (url.pathname === '/api/startup' && (req.method === 'POST' || req.method === 'GET')) {
         // The desktop app's start screen. POST reads what is due (the same
         // sources and intervals as /api/tasks); GET says how far it is.
-        if (req.method === 'POST') startup.begin(readSettings());
+        if (req.method === 'POST') startup.begin(readSettings(), { quiet: quiet().on });
         return send(res, 200, startup.view());
       }
 
@@ -570,9 +578,13 @@ export function createServer(opts = {}) {
         // The sheet is read while a page shows its tasks, not for the
         // floating button's own polling (it would start Excel all day). Not
         // after GitHub (~4s): beside it.
-        if (url.searchParams.get('summary') !== '1') staging.maybeRead(settings);
-        await taskService.ensureFresh(settings, all, {
-          force: url.searchParams.get('force') === '1',
+        // Quiet: only when the user asked (Read now, the From Jira sync button).
+        const qm = quiet(settings);
+        const force = url.searchParams.get('force') === '1';
+        const read = !qm.on || force;
+        if (read && url.searchParams.get('summary') !== '1') staging.maybeRead(settings);
+        if (read || url.searchParams.get('queue') === '1') await taskService.ensureFresh(settings, all, {
+          force,
           key: key && TASK_KEY_RE.test(key) ? key : undefined,
           queue: url.searchParams.get('queue') === '1',
           wait: url.searchParams.get('now') !== '1',
@@ -581,12 +593,13 @@ export function createServer(opts = {}) {
         const data = taskService.info(all, settings);
         // Jira comments: read again when a ticket changed (Jira's refresh
         // brings its `updated`), in the background like the deploys.
-        comments.maybeRead(settings, data);
+        if (read) comments.maybeRead(settings, data);
         await staging.attach(data, all, settings, { fresh: !!key });
         // Deploys: gh only (no Excel), so the floating button's polling reads
         // them too: a reset that takes a ticket out is told even with no page open.
         // (QA's results first: a fix that reached the environment is told after a failure.)
-        deploys.maybeRead(settings);
+        if (read) deploys.maybeRead(settings);
+        data.quiet = qm;
         comments.attach(data, settings, all);
         deploys.attach(data, settings, url.searchParams.get('summary') === '1' ? {} : {
           extra: planService.keys(settings).filter((k) => !data.tasks[taskService.rollupOf(k)]).map((k) => ({ key: k, prs: taskService.prsOfKey(k) })),
@@ -601,7 +614,7 @@ export function createServer(opts = {}) {
             items: q.items.slice(0, 8).map((it) => ({ key: it.key, summary: it.summary, filter: it.filter, due: it.dueLabel ? it.dueLabel.text : null, command: it.command })),
             filters: q.filters.map((f) => ({ id: f.id, name: f.name, run: f.run, session: f.session, target: f.target, folder: f.folder })),
           } : null;
-          return send(res, 200, { actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
+          return send(res, 200, { quiet: qm.on, actionable: data.actionable, configured: data.configured, routines: data.routines, queue });
         }
         // Where each task is (DEV / STG / PR / PROD) and what to do now: from
         // everything above, so it goes last.
@@ -699,8 +712,9 @@ export function createServer(opts = {}) {
         // GitHub activity (bell, floating button). Asking is what keeps it
         // checked: a check runs when the last one is older than the interval.
         const settings = readSettings();
-        activity.maybeCheck(settings);
-        return send(res, 200, activity.view(settings, { summary: url.searchParams.get('summary') === '1' }));
+        const q = quiet(settings).on;
+        if (!q) activity.maybeCheck(settings);
+        return send(res, 200, { ...activity.view(settings, { summary: url.searchParams.get('summary') === '1' }), quiet: q });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/activity/check') {
@@ -833,7 +847,7 @@ export function createServer(opts = {}) {
         // and each ticket's state against the conversations.
         const all = await getSessions();
         const settings = readSettings();
-        await taskService.ensureFresh(settings, all, { extraKeys: planService.keys(settings) });
+        if (!quiet(settings).on) await taskService.ensureFresh(settings, all, { extraKeys: planService.keys(settings) });
         const data = planService.info(settings, all);
         if (url.searchParams.get('summary') === '1') {
           // The floating button: its menu item and the reminder.
@@ -1091,6 +1105,7 @@ export function createServer(opts = {}) {
         const gh = url.searchParams.get('gh') === '1' ? await taskService.githubStatus() : null;
         return send(res, 200, {
           settings: readSettings(),
+          quiet: quiet(),
           version: APP_VERSION,
           hasJiraToken: hasJiraToken(),
           canStoreToken: process.platform === 'win32',
@@ -1120,6 +1135,18 @@ export function createServer(opts = {}) {
         dropCache();
         taskService.reset();
         return send(res, 200, { ok: true, settings: saved });
+      }
+
+      if (url.pathname === '/api/quiet' && (req.method === 'GET' || req.method === 'POST')) {
+        // Quiet mode's switch: on / off, nothing else is taken.
+        const settings = readSettings();
+        if (req.method === 'POST') {
+          const body = (await readJson(req)) || {};
+          if (typeof body.on !== 'boolean') return send(res, 400, { error: 'on must be true or false' });
+          const sw = quietSwitch(settings, body.on, clock());
+          await updateState((st) => { if (sw) st.quiet = sw; else delete st.quiet; });
+        }
+        return send(res, 200, quiet(settings));
       }
 
       if (req.method === 'POST' && url.pathname === '/api/chat/test') {
